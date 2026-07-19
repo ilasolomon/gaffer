@@ -98,6 +98,7 @@ IECORECYCLES_API void convertUSDShaders( IECoreScene::ShaderNetwork *shaderNetwo
 
 /// Returns a modified set of attributes conforming to the USDMeshLight specification.
 IECORECYCLES_API IECore::ConstCompoundObjectPtr convertUSDMeshLightAttributes( const IECore::CompoundObject *attributes );
+IECORECYCLES_API void convertMtlxShaders( IECoreScene::ShaderNetwork *shaderNetwork );
 
 } // namespace ShaderNetworkAlgo
 
