@@ -362,6 +362,14 @@ void replaceMtlxShader( ShaderNetwork *network, InternedString handle, ShaderPtr
 				);
 			}
 		}
+		else if( parameterName != c.source.name )
+		{
+			// Plain (non-struct) output that was renamed, eg. USD `result` -> MaterialX `out`.
+			// Mirrors the network output handling above.
+			network->removeConnection( c );
+			c.source.name = parameterName;
+			network->addConnection( c );
+		}
 	}
 	IECore::msg(
 		IECore::Msg::Debug, "IECoreMaterialX::ShaderNetworkAlgo",
