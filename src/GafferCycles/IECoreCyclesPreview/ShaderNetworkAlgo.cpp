@@ -1609,7 +1609,9 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 			// with a little compare/multiply network.
 
 			float opacity = parameterValue( shader.get(), g_opacityParameter, 1.0f );
-			const string opacityMode = parameterValue( shader.get(), g_opacityModeParameter, string( "transparent" ) );
+			// When `opacityMode` isn't authored, default to "presence" so that opacity maps to
+			// `alpha` as it always has in Gaffer. Only an explicit "transparent" uses transmission.
+			const string opacityMode = parameterValue( shader.get(), g_opacityModeParameter, string( "presence" ) );
 			const float opacityThreshold = parameterValue( shader.get(), g_opacityThresholdParameter, 0.0f );
 			if( const ShaderNetwork::Parameter opacityInput = shaderNetwork->input( { handle, g_opacityParameter } ) )
 			{
