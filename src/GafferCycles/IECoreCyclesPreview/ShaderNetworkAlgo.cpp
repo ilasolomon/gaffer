@@ -1523,6 +1523,39 @@ std::pair<ShaderNetwork::Parameter, ShaderNetwork::Parameter> surfaceGlowParamet
 	return { emissionColorParameter, emissionColorInput };
 }
 
+// The `missing` and `missing_alpha` fallback sockets on the `attribute` and `image_texture`
+// nodes don't exist before Cycles 5.2. With older versions, strip them (and any connections
+// into them) so that Cycles doesn't warn about unknown sockets. Missing primvars and textures
+// then fall back to Cycles' own defaults, as they did before MaterialX support was added.
+void removeUnsupportedMissingParameters( ShaderNetwork *shaderNetwork )
+{
+#if CYCLES_VERSION_MAJOR < 5 || ( CYCLES_VERSION_MAJOR == 5 && CYCLES_VERSION_MINOR < 2 )
+	vector<InternedString> handles;
+	for( const auto &[handle, shader] : shaderNetwork->shaders() )
+	{
+		if( shader->getName() == "attribute" || shader->getName() == "image_texture" )
+		{
+			handles.push_back( handle );
+		}
+	}
+
+	for( const auto &handle : handles )
+	{
+		removeInput( shaderNetwork, { handle, g_missingParameter } );
+		removeInput( shaderNetwork, { handle, g_missingAlphaParameter } );
+
+		const Shader *shader = shaderNetwork->getShader( handle );
+		if( shader->parameters().count( g_missingParameter ) || shader->parameters().count( g_missingAlphaParameter ) )
+		{
+			ShaderPtr newShader = shader->copy();
+			newShader->parameters().erase( g_missingParameter );
+			newShader->parameters().erase( g_missingAlphaParameter );
+			shaderNetwork->setShader( handle, std::move( newShader ) );
+		}
+	}
+#endif
+}
+
 } // namespace
 
 void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNetwork )
@@ -1779,6 +1812,7 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 	}
 
 	IECoreScene::ShaderNetworkAlgo::removeUnusedShaders( shaderNetwork );
+	removeUnsupportedMissingParameters( shaderNetwork );
 }
 
 ConstCompoundObjectPtr IECoreCycles::ShaderNetworkAlgo::convertUSDMeshLightAttributes( const CompoundObject *attributes )
@@ -2059,4 +2093,5 @@ void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderN
 	}
 
 	IECoreScene::ShaderNetworkAlgo::removeUnusedShaders( shaderNetwork );
+	removeUnsupportedMissingParameters( shaderNetwork );
 }
