@@ -918,8 +918,10 @@ signatures = {
 	"UsdPreviewSurface" : [ "surfaceshader" ],
 	"UsdTransform2d" : None,
 	"UsdUVTexture" : None,
-	"UsdPrimvarReader" : [ 
-		"float", "float2", "float3", "float4", "point", "vector", "normal", "int", "string"
+	# MaterialX nodedef signatures (ND_UsdPrimvarReader_<type>), not USD type names.
+	# IECoreMaterialX::ShaderNetworkAlgo maps the USD names onto these.
+	"UsdPrimvarReader" : [
+		"float", "vector2", "vector3", "vector4", "integer", "string"
 	],
 	"anisotropic" : [ "vdf" ],
 
