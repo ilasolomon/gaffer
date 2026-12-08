@@ -341,7 +341,8 @@ ShaderRemap &shaderNameSpace()
 	return g_shaderNameSpace;
 }
 
-/*
+// Maps an SdrShaderNode's sourceType and context to a Gaffer shader type,
+// eg. `mtlx` + `surface` -> `mtlx:surface`, `glslfx` + anything -> `surface`.
 const std::string remapShaderType( const TfToken sourceType, const TfToken context )
 {
 	const IECore::InternedString stype( sourceType.GetString() );
@@ -372,11 +373,13 @@ const std::string remapShaderType( const TfToken sourceType, const TfToken conte
 
 	return nameSpace + ":" + outputType;
 }
-*/
 
 // Ideally this one should translate to `gl` however USDPreviewSurface and friends
 // have their sourceType set to `glslfx` so we leave these without a namespace.
 const bool g_glslfxShaderNameSpaceRegistration = USDShader::registerShaderNameSpace( "glslfx", "" );
+// UsdLux lights registered in Sdr have a `USD` sourceType. They are normally loaded via the
+// UsdSchemaRegistry instead, but keep them un-namespaced if they ever come through Sdr.
+const bool g_usdShaderNameSpaceRegistration = USDShader::registerShaderNameSpace( "USD", "" );
 // Prman tends to register their built-in OSL shaders as `OSL` sourceType, which might
 // need to be re-looked at if we don't want Prman built-in shaders to be used in
 // other OSL-compatible renderers or in other GafferOSL functionality.
@@ -462,6 +465,7 @@ void USDShader::loadShader( const std::string &shaderName, bool keepExistingValu
 		{
 			throw Exception( fmt::format( "Shader \"{}\" not found in SdrRegistry or UsdSchemaRegistry", shaderName ) );
 		}
+		shaderType = remapShaderType( shader->GetSourceType(), shader->GetContext() );
 	}
 
 	// Set name and type and delete old parameters if necessary.
