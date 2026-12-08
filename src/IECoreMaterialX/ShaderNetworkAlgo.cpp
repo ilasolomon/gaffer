@@ -159,6 +159,7 @@ const string g_mtlxSeparate3Vector3Shader( "ND_separate3_vector3" );
 const string g_mtlxGltfImageColor4Shader( "ND_gltf_image_color4_color4_1_0" );
 
 const string g_usdTransform2dShader( "UsdTransform2d" );
+const string g_usdPrimvarReaderPrefix( "UsdPrimvarReader_" );
 const string g_usdPrimvarReaderFloat2Shader( "UsdPrimvarReader_float2" );
 const string g_usdPrimvarReaderFloat4Shader( "UsdPrimvarReader_float4" );
 
@@ -490,6 +491,15 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 		if( !usdNodes && isUsdPrefix )
 		{
 			// Skip USD node conversion early if usdNodes isn't set and has a USD prefix.
+			continue;
+		}
+
+		if( renderer == g_cyclesRendererName && boost::starts_with( shader->getName(), g_usdPrimvarReaderPrefix ) )
+		{
+			// Leave UsdPrimvarReaders for IECoreCycles::ShaderNetworkAlgo::convertUSDShaders() to turn
+			// into native `attribute` nodes. The MaterialX implementations read primvars with OSL's
+			// `getattribute()`, which doesn't see Gaffer's `user:` object attributes in Cycles,
+			// whereas the native node requests them from the scene.
 			continue;
 		}
 
