@@ -1717,6 +1717,7 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 		else if( shader->getName() == "UsdPrimvarReader_float4" )
 		{
 			newShader = new Shader( "attribute", "cycles:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_varnameParameter, newShader.get(), g_attributeParameter, string() );
 			const Color4f rgba = parameterValue( shader.get(), g_fallbackParameter, Color4f( 0.0f ) );
 			newShader->parameters()[g_missingParameter] = new Color3fData( Color3f( rgba.r, rgba.g, rgba.b ) );
 			newShader->parameters()[g_missingAlphaParameter] = new FloatData( rgba.a );
