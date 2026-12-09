@@ -65,6 +65,8 @@
 #include "fmt/format.h"
 
 #include <array>
+#include <tuple>
+#include <unordered_map>
 
 using namespace std;
 using namespace IECore;
@@ -100,6 +102,8 @@ const InternedString g_outDotzParameter( "out.z" );
 const InternedString g_outDotwParameter( "out.w" );
 
 const InternedString g_resultParameter( "result" );
+const InternedString g_attributeParameter( "attribute" );
+const InternedString g_UVParameter( "UV" );
 const InternedString g_surfaceParameter( "surface" );
 const InternedString g_opacityModeParameter( "opacityMode" );
 
@@ -191,6 +195,8 @@ array<InternedString, 4> g_inComponents = { { g_in1Parameter, g_in2Parameter, g_
 
 using ParamMap = std::map<InternedString, vector<const OSL::OSLQuery::Parameter*>>;
 using StructParamMap = std::map<InternedString, const OSL::OSLQuery::Parameter*>;
+// Component parameter names of struct outputs, keyed by the struct name.
+using OutParamNames = std::map<InternedString, vector<InternedString>>;
 
 fs::path shaderCacheGetter( const std::string &shaderName, size_t &cost )
 {
@@ -268,7 +274,7 @@ const InternedString getParameterName( const InternedString &shaderName, const I
 	return parameterName;
 }
 
-void replaceMtlxShader( ShaderNetwork *network, InternedString handle, ShaderPtr &&newShader, ParamMap &outParamMap )
+void replaceMtlxShader( ShaderNetwork *network, InternedString handle, ShaderPtr &&newShader, const OutParamNames &outParamMap )
 {
 	const InternedString shaderName = network->getShader( handle )->getName();
 
@@ -286,7 +292,7 @@ void replaceMtlxShader( ShaderNetwork *network, InternedString handle, ShaderPtr
 		if( typeIt != outParamMap.end() )
 		{
 			// color4 has out.rgb + out.a form, so just use out.rgb
-			if( typeIt->second.size() == 2 && InternedString( typeIt->second[0]->name.c_str() ) == g_outDotrgbParameter )
+			if( typeIt->second.size() == 2 && typeIt->second[0] == g_outDotrgbParameter )
 			{
 				outParameter.name = g_outDotrgbParameter;
 			}
@@ -297,7 +303,7 @@ void replaceMtlxShader( ShaderNetwork *network, InternedString handle, ShaderPtr
 				InternedString combineHandle = network->addShader( g_combineColorShaderName, std::move( combine ) );
 				for( size_t i = 0; i < typeIt->second.size() && i < g_inComponents.size(); ++i )
 				{
-					network->addConnection( { { outParameter.shader, typeIt->second[i]->name.c_str() }, { combineHandle, g_inComponents[i] } } );
+					network->addConnection( { { outParameter.shader, typeIt->second[i] }, { combineHandle, g_inComponents[i] } } );
 				}
 				outParameter.shader = combineHandle;
 				outParameter.name = g_outParameter;
@@ -310,6 +316,21 @@ void replaceMtlxShader( ShaderNetwork *network, InternedString handle, ShaderPtr
 		network->setOutput( outParameter );
 	}
 
+	IECore::msg(
+		IECore::Msg::Debug, "IECoreMaterialX::ShaderNetworkAlgo",
+		fmt::format(
+			"Replaced MaterialX node `{}` with an OSL implementation.",
+			shaderName
+		)
+	);
+}
+
+// Remaps the connections from the outputs of a replaced shader, splitting struct outputs into
+// their components and renaming plain outputs. This must run after _all_ shaders have been
+// replaced, because a converted downstream shader remaps its own input connections from the
+// original network, and would fail to find connections that had already been changed here.
+void remapOutputConnections( ShaderNetwork *network, InternedString handle, InternedString shaderName, const OutParamNames &outParamMap )
+{
 	// Iterating over a copy because we will modify the range during iteration.
 	ShaderNetwork::ConnectionRange range = network->outputConnections( handle );
 	vector<ShaderNetwork::Connection> outputConnections( range.begin(), range.end() );
@@ -322,7 +343,7 @@ void replaceMtlxShader( ShaderNetwork *network, InternedString handle, ShaderPtr
 			// color4 has out.rgb + out.a form, so just use out.rgb (unless it has been done already)
 			if( c.source.name != g_outDotrgbParameter &&
 				typeIt->second.size() == 2 &&
-				InternedString( typeIt->second[0]->name.c_str() ) == g_outDotrgbParameter )
+				typeIt->second[0] == g_outDotrgbParameter )
 			{
 				IECore::msg(
 					IECore::Msg::Debug, "IECoreMaterialX::ShaderNetworkAlgo",
@@ -339,7 +360,7 @@ void replaceMtlxShader( ShaderNetwork *network, InternedString handle, ShaderPtr
 				c.source.name = g_outDotrgbParameter;
 				network->addConnection( c );
 			}
-			else if( typeIt->second.size() == 2 && InternedString( typeIt->second[0]->name.c_str() ) == g_outDotxParameter )
+			else if( typeIt->second.size() == 2 && typeIt->second[0] == g_outDotxParameter )
 			{
 				// vector2 .x/y -> vector3
 				fs::path combinePath = g_shaderSearchPathCache.get( g_mtlxCombine3Vector3Shader ) ;
@@ -347,7 +368,7 @@ void replaceMtlxShader( ShaderNetwork *network, InternedString handle, ShaderPtr
 				InternedString combineHandle = network->addShader( g_combineVectorShaderName, std::move( combine ) );
 				for( size_t i = 0; i < typeIt->second.size() && i < g_inComponents.size(); ++i )
 				{
-					network->addConnection( { { outParameter.shader, typeIt->second[i]->name.c_str() }, { combineHandle, g_inComponents[i] } } );
+					network->addConnection( { { handle, typeIt->second[i] }, { combineHandle, g_inComponents[i] } } );
 				}
 				network->removeConnection( c );
 				c.source.shader = combineHandle;
@@ -372,13 +393,6 @@ void replaceMtlxShader( ShaderNetwork *network, InternedString handle, ShaderPtr
 			network->addConnection( c );
 		}
 	}
-	IECore::msg(
-		IECore::Msg::Debug, "IECoreMaterialX::ShaderNetworkAlgo",
-		fmt::format(
-			"Replaced MaterialX node `{}` with an OSL implementation.",
-			shaderName
-		)
-	);
 }
 
 std::vector<InternedString> getMtlxNodeParameterNames( const std::string &mxNodeName )
@@ -406,6 +420,88 @@ std::vector<InternedString> getMtlxNodeParameterNames( const std::string &mxNode
 	msg( Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo", fmt::format( "Node definition '{}' not found in MaterialX Library.", mxNodeName ) );
 	std::vector<InternedString> empty;
 	return empty;
+}
+
+using UV0InputMap = std::unordered_map<std::string, vector<InternedString>>;
+
+// Maps the names of all MaterialX node definitions to the names of their inputs that
+// default to the `UV0` geometric property (eg. `texcoord` on `ND_image_*`).
+const UV0InputMap &uv0Inputs()
+{
+	static const UV0InputMap g_uv0Inputs = [] {
+		UV0InputMap result;
+		mx::FileSearchPath searchPath = mx::FileSearchPath( getenv( "PXR_MTLX_STDLIB_SEARCH_PATHS" ) );
+		mx::DocumentPtr mxDoc = mx::createDocument();
+		mx::loadLibraries( { "libraries" }, searchPath, mxDoc );
+		for( const mx::NodeDefPtr &nodeDef : mxDoc->getNodeDefs() )
+		{
+			for( const mx::InputPtr &input : nodeDef->getActiveInputs() )
+			{
+				if( input->getDefaultGeomPropString() == "UV0" )
+				{
+					result[nodeDef->getName()].push_back( input->getName() );
+				}
+			}
+		}
+		return result;
+	}();
+	return g_uv0Inputs;
+}
+
+// The OSL code generated for an unconnected input with `defaultgeomprop="UV0"` reads the
+// OSL `u` and `v` globals. In Cycles these are the barycentric coordinates of the triangle
+// rather than the mesh's UVs, so we connect a native Cycles `uvmap` node instead. This also
+// matches the SVM backend, where the native `image_texture` uses the default UVs whenever its
+// `vector` input is unconnected. Like it, an unconnected input's value is ignored.
+void addDefaultUVReaders( ShaderNetwork *network, const bool usdNodes )
+{
+	const UV0InputMap &inputMap = uv0Inputs();
+
+	// Iterating over a copy because we add shaders as we go.
+	vector<std::pair<InternedString, ConstShaderPtr>> shaders;
+	for( const auto &[h, s] : network->shaders() )
+	{
+		shaders.push_back( { h, s } );
+	}
+	for( const auto &[handle, shader] : shaders )
+	{
+		std::string nodeDefName = shader->getName();
+		if( boost::starts_with( nodeDefName, g_usdNamePrefix ) )
+		{
+			auto it = g_nameOverrides.find( nodeDefName );
+			if( !usdNodes || it == g_nameOverrides.end() || boost::starts_with( nodeDefName, g_usdPrimvarReaderPrefix ) )
+			{
+				// Converted to native Cycles shaders rather than MaterialX ones.
+				continue;
+			}
+			nodeDefName = it->second;
+		}
+
+		auto inputsIt = inputMap.find( nodeDefName );
+		if( inputsIt == inputMap.end() )
+		{
+			continue;
+		}
+
+		for( const auto &inputName : inputsIt->second )
+		{
+			const InternedString parameterName = getParameterName( nodeDefName, inputName );
+			if( network->input( { handle, parameterName } ) )
+			{
+				continue;
+			}
+
+			ShaderPtr uvMap = new Shader( "uvmap", "cycles:shader" );
+			uvMap->parameters()[g_attributeParameter] = new StringData( "uv" );
+			const InternedString uvMapHandle = network->addShader( handle.string() + "DefaultUV", std::move( uvMap ) );
+			network->addConnection( { { uvMapHandle, g_UVParameter }, { handle, parameterName } } );
+
+			IECore::msg(
+				IECore::Msg::Debug, "IECoreMaterialX::ShaderNetworkAlgo",
+				fmt::format( "Connected default UVs to `{}.{}`", handle.string(), parameterName.string() )
+			);
+		}
+	}
 }
 
 }; // namespace
@@ -482,8 +578,17 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 		IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( network, g_mtlxPrefix );
 	}
 
+	if( renderer == g_cyclesRendererName )
+	{
+		addDefaultUVReaders( network, usdNodes );
+	}
+
 	// Make a const copy to reference from as we change the network coming in
 	ConstShaderNetworkPtr originalNetwork = network->copy();
+
+	// Shaders that were replaced, with the component names of their struct outputs,
+	// for remapping their output connections once everything has been replaced.
+	vector<std::tuple<InternedString, InternedString, OutParamNames>> replaced;
 
 	for( const auto &[handle, shader] : originalNetwork->shaders() )
 	{
@@ -1027,6 +1132,20 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 			}
 		}
 
-		replaceMtlxShader( network, handle, std::move( oslShader ), outParamMap );
+		OutParamNames outParamNames;
+		for( const auto &[name, parameters] : outParamMap )
+		{
+			for( const auto parameter : parameters )
+			{
+				outParamNames[name].push_back( parameter->name.c_str() );
+			}
+		}
+		replaceMtlxShader( network, handle, std::move( oslShader ), outParamNames );
+		replaced.push_back( { handle, shader->getName(), std::move( outParamNames ) } );
+	}
+
+	for( const auto &[handle, shaderName, outParamNames] : replaced )
+	{
+		remapOutputConnections( network, handle, shaderName, outParamNames );
 	}
 }

@@ -453,11 +453,9 @@ std::unique_ptr<ccl::ShaderGraph> convertGraph( const IECoreScene::ShaderNetwork
 		/// required - even though OSL now supports component connections, the Cycles API AFAIK doesn't.
 		IECoreScene::ShaderNetworkAlgo::convertToOSLConventions( toConvert.get(), 10900 );
 		// Convert MaterialX nodes that are better suited to native Cycles shaders eg.
-		// ND_geomparamvalue_*/ND_image_*. Only in SVM mode.
-		if( !scene->shader_manager->use_osl() )
-		{
-			IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( toConvert.get() );
-		}
+		// ND_geompropvalue_*/ND_image_*. Images only in SVM mode, OSL mode keeps the
+		// MaterialX OSL implementations.
+		IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( toConvert.get(), /* convertTextures */ !scene->shader_manager->use_osl() );
 		// Convert all MaterialX nodes to OSL nodes, component connection adapters have already been added above.
 		// For the OSL backend, use the MaterialX OSL implementations of UsdPreviewSurface/UsdUVTexture/etc.
 		// as these would be a better match to the specification, and then pass to convertUSDShaders for the rest.
@@ -1959,14 +1957,17 @@ ConstCompoundObjectPtr IECoreCycles::ShaderNetworkAlgo::convertUSDMeshLightAttri
 	return result;
 }
 
-void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderNetwork )
+void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderNetwork, bool convertTextures )
 {
 	// Must convert these first.
 	// Cycles doesn't allow us to use UDIMs on any other shaders except
 	// the built-in `image_texture` node, so we convert those.
 	// Unfortunately the biggest drawback here is there's no `default`
 	// or `missingColor` fallback so those cases will fail...
-	convertMtlxTextures( shaderNetwork );
+	if( convertTextures )
+	{
+		convertMtlxTextures( shaderNetwork );
+	}
 
 	for( const auto &[handle, shader] : shaderNetwork->shaders() )
 	{
