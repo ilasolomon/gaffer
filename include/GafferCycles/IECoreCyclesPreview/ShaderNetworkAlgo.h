@@ -98,7 +98,12 @@ IECORECYCLES_API void convertUSDShaders( IECoreScene::ShaderNetwork *shaderNetwo
 
 /// Returns a modified set of attributes conforming to the USDMeshLight specification.
 IECORECYCLES_API IECore::ConstCompoundObjectPtr convertUSDMeshLightAttributes( const IECore::CompoundObject *attributes );
-IECORECYCLES_API void convertMtlxShaders( IECoreScene::ShaderNetwork *shaderNetwork );
+/// Converts MaterialX nodes that are better suited to native Cycles shaders. Geometric property
+/// readers (`ND_geompropvalue_*`, `ND_texcoord_*`) are always converted, because OSL's `getattribute()`
+/// can't read mesh UVs or user attributes in Cycles. `ND_image_*` nodes are only converted when
+/// `convertTextures` is true, as the native `image_texture` supports UDIMs but not all of the
+/// MaterialX parameters.
+IECORECYCLES_API void convertMtlxShaders( IECoreScene::ShaderNetwork *shaderNetwork, bool convertTextures = true );
 
 } // namespace ShaderNetworkAlgo
 

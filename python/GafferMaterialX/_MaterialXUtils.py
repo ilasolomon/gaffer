@@ -462,6 +462,11 @@ signatures = {
 	"combine2" : [ "color4CF", "vector2", "vector4VF", "vector4VV" ],
 	"combine3" : [ "color3", "vector3" ],
 	"combine4" : [ "color4", "vector4" ],
+	# Not necessarily in the menu, but IECoreMaterialX::ShaderNetworkAlgo uses separate3
+	# as a component adapter (eg. native Cycles UVs into vector2 texcoord inputs).
+	"separate2" : [ "vector2" ],
+	"separate3" : [ "color3", "vector3" ],
+	"separate4" : [ "color4", "vector4" ],
 	"convert" : [ 
 		"boolean_float",
 		"color3_color4",
