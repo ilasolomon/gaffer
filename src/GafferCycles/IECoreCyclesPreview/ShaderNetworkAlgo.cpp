@@ -456,7 +456,8 @@ std::unique_ptr<ccl::ShaderGraph> convertGraph( const IECoreScene::ShaderNetwork
 		// ND_geompropvalue_*/ND_image_*. Images only in SVM mode, OSL mode keeps the
 		// MaterialX OSL implementations.
 		IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( toConvert.get(), /* convertTextures */ !scene->shader_manager->use_osl() );
-		// Convert all MaterialX nodes to OSL nodes, component connection adapters have already been added above.
+		// Convert all MaterialX nodes to OSL nodes. `convertToOSLConventions()` above only adds component
+		// connection adapters for `osl:` shaders, so let `convertToOSLNodes()` add them for `mtlx:` ones.
 		// For the OSL backend, use the MaterialX OSL implementations of UsdPreviewSurface/UsdUVTexture/etc.
 		// as these would be a better match to the specification, and then pass to convertUSDShaders for the rest.
 		// GAFFERCYCLES_DISABLE_MATERIALX_USD_SHADERS environment variable disables this and uses the same
@@ -464,12 +465,16 @@ std::unique_ptr<ccl::ShaderGraph> convertGraph( const IECoreScene::ShaderNetwork
 		const bool usdNodes = scene->shader_manager->use_osl() && !g_disableMaterialxUSDShaders;
 		if( scene->shader_manager->use_osl() )
 		{
-			IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( toConvert.get(), "cycles", /* usdNodes */ usdNodes, /* addAdapters */ false );
+			IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( toConvert.get(), "cycles", /* usdNodes */ usdNodes, /* addAdapters */ true );
 		}
 		IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( toConvert.get() );
-		// The above only added component connection adaptors for OSL. Now add them for native
-		// Cycles shaders, as well as MaterialX ones.
-		IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( toConvert.get() );
+		// The above only added component connection adaptors for OSL and MaterialX. Now add them for
+		// native Cycles shaders. In OSL mode this is limited to `cycles:` shaders, because the converted
+		// MaterialX shaders are `osl:` shaders whose struct inputs are connected per member (eg.
+		// `texcoord.x` on a `vector2`), which must not be mistaken for color/vector components.
+		IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters(
+			toConvert.get(), scene->shader_manager->use_osl() ? "cycles:" : ""
+		);
 		ShaderMap converted;
 		ccl::ShaderNode *node = convertWalk( toConvert->getOutput(), toConvert.get(), namePrefix, scene, graph.get(), converted );
 
