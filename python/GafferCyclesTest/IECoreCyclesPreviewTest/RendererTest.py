@@ -2003,6 +2003,77 @@ class RendererTest( GafferTest.TestCase ) :
 
 		del plane
 
+	def testFullPurposeSurfaceAttribute( self ) :
+
+		# USD material bindings with the `full` purpose are loaded with a `:full` suffix.
+		# Cycles should fall back to them, but shaders without the suffix (eg. assigned
+		# in Gaffer) take precedence.
+
+		def emission( color ) :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader(
+						"principled_bsdf", "cycles:shader",
+						{ "emission_color" : color, "emission_strength" : 1, "base_color" : imath.Color3f( 0 ) }
+					),
+				},
+				output = "output",
+			)
+
+		for name, attributes, expected in [
+			( "fullOnly", { "mtlx:surface:full" : emission( imath.Color3f( 1, 0, 1 ) ) }, imath.Color3f( 1, 0, 1 ) ),
+			(
+				"plainAndFull",
+				{
+					"surface" : emission( imath.Color3f( 0, 1, 0 ) ),
+					"mtlx:surface:full" : emission( imath.Color3f( 1, 0, 1 ) ),
+				},
+				imath.Color3f( 0, 1, 0 )
+			),
+		] :
+
+			with self.subTest( name = name ) :
+
+				renderer = self.createRenderer()
+
+				handle = "testFullPurposeSurfaceAttribute" + name
+				renderer.output(
+					"testOutput",
+					IECoreScene.Output(
+						"test",
+						"ieDisplay",
+						"rgba",
+						{
+							"driverType" : "ImageDisplayDriver",
+							"handle" : handle,
+						}
+					)
+				)
+
+				plane = renderer.object(
+					"/plane",
+					IECoreScene.MeshPrimitive.createPlane(
+						imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ),
+					),
+					renderer.attributes( IECore.CompoundObject( attributes ) )
+				)
+				plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+				renderer.render()
+
+				image = IECoreImage.ImageDisplayDriver.storedImage( handle )
+				self.assertIsInstance( image, IECoreImage.ImagePrimitive )
+
+				# Slightly off-centre, to avoid triangle edge artifact in centre of image.
+				testPixel = self.__colorAtUV( image, imath.V2f( 0.55 ) )
+				self.assertAlmostEqual( testPixel.r, expected.r, delta = 0.01 )
+				self.assertAlmostEqual( testPixel.g, expected.g, delta = 0.01 )
+				self.assertAlmostEqual( testPixel.b, expected.b, delta = 0.01 )
+
+				del plane
+				del renderer
+
 	def __valueAtUV( self, image, uv, channelName ) :
 
 		dimensions = image.dataWindow.size() + imath.V2i( 1 )

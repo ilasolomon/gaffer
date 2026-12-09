@@ -170,6 +170,38 @@ IECore::InternedString g_mtlxSurfaceShaderAttributeName( "mtlx:surface" );
 IECore::InternedString g_mtlxDisplacementShaderAttributeName( "mtlx:displacement" );
 IECore::InternedString g_mtlxVolumeShaderAttributeName( "mtlx:volume" );
 IECore::InternedString g_cyclesDisplacementShaderAttributeName( "cycles:displacement" );
+
+// Shader attribute names in the order they are searched, followed by the same names with
+// the `:full` suffix. USD material bindings with the `full` purpose are loaded with that
+// suffix (eg. `mtlx:surface:full`), and are what a final render should use when there is
+// no all-purpose binding. Plain names come first, so that shaders assigned in Gaffer win
+// over purpose bindings loaded from USD.
+struct ShaderAttributeNames
+{
+	ShaderAttributeNames( std::initializer_list<IECore::InternedString> plainNames )
+		:	names( plainNames )
+	{
+		for( const auto &name : plainNames )
+		{
+			names.push_back( name.string() + ":full" );
+		}
+	}
+	std::vector<IECore::InternedString> names;
+};
+
+// `mtlx:displacement` and `mtlx:volume` are used as surface shader fallbacks, as in the
+// original MaterialX implementation.
+const ShaderAttributeNames g_surfaceShaderAttributeNames = {
+	g_cyclesSurfaceShaderAttributeName,
+	g_mtlxSurfaceShaderAttributeName,
+	g_mtlxDisplacementShaderAttributeName,
+	g_mtlxVolumeShaderAttributeName,
+	g_oslSurfaceShaderAttributeName,
+	g_oslShaderAttributeName,
+	g_surfaceShaderAttributeName
+};
+
+const ShaderAttributeNames g_volumeShaderAttributeNames = { g_cyclesVolumeShaderAttributeName };
 // Ray visibility
 IECore::InternedString g_cameraVisibilityAttributeName( "cycles:visibility:camera" );
 IECore::InternedString g_diffuseVisibilityAttributeName( "cycles:visibility:diffuse" );
@@ -274,6 +306,18 @@ IECoreScene::ConstShaderNetworkPtr g_facingRatio = []() {
 	return result;
 
 } ();
+
+const IECoreScene::ShaderNetwork *shaderAttribute( const ShaderAttributeNames &names, const IECore::CompoundObject *attributes )
+{
+	for( const auto &name : names.names )
+	{
+		if( auto shaderNetwork = attribute<IECoreScene::ShaderNetwork>( name, attributes ) )
+		{
+			return shaderNetwork;
+		}
+	}
+	return nullptr;
+}
 
 } // namespace
 
@@ -598,14 +642,8 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, ShaderCache *s
 	m_automaticInstancing = attributeValue<bool>( g_automaticInstancingAttributeName, attributes, true );
 
 	// Surface shader
-	const IECoreScene::ShaderNetwork *volumeShaderAttribute = attribute<IECoreScene::ShaderNetwork>( g_cyclesVolumeShaderAttributeName, attributes );
-	const IECoreScene::ShaderNetwork *surfaceShaderAttribute = attribute<IECoreScene::ShaderNetwork>( g_cyclesSurfaceShaderAttributeName, attributes );
-	surfaceShaderAttribute = surfaceShaderAttribute ? surfaceShaderAttribute : attribute<IECoreScene::ShaderNetwork>( g_mtlxSurfaceShaderAttributeName, attributes );
-	surfaceShaderAttribute = surfaceShaderAttribute ? surfaceShaderAttribute : attribute<IECoreScene::ShaderNetwork>( g_mtlxDisplacementShaderAttributeName, attributes );
-	surfaceShaderAttribute = surfaceShaderAttribute ? surfaceShaderAttribute : attribute<IECoreScene::ShaderNetwork>( g_mtlxVolumeShaderAttributeName, attributes );
-	surfaceShaderAttribute = surfaceShaderAttribute ? surfaceShaderAttribute : attribute<IECoreScene::ShaderNetwork>( g_oslSurfaceShaderAttributeName, attributes );
-	surfaceShaderAttribute = surfaceShaderAttribute ? surfaceShaderAttribute : attribute<IECoreScene::ShaderNetwork>( g_oslShaderAttributeName, attributes );
-	surfaceShaderAttribute = surfaceShaderAttribute ? surfaceShaderAttribute : attribute<IECoreScene::ShaderNetwork>( g_surfaceShaderAttributeName, attributes );
+	const IECoreScene::ShaderNetwork *volumeShaderAttribute = shaderAttribute( g_volumeShaderAttributeNames, attributes );
+	const IECoreScene::ShaderNetwork *surfaceShaderAttribute = shaderAttribute( g_surfaceShaderAttributeNames, attributes );
 	if( !surfaceShaderAttribute && !volumeShaderAttribute )
 	{
 		surfaceShaderAttribute = g_facingRatio.get();
