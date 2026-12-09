@@ -977,12 +977,19 @@ const string g_cyclesNamespace( "cycles:" );
 
 const InternedString g_lightAttributeName( "light" );
 
+// Followed by the `:full` variants of USD material bindings with the `full` purpose, as
+// searched by `Attributes.cpp` for the shaders themselves.
 const std::vector<InternedString> g_surfaceShaderAttributeNames = {
 	"cycles:surface",
 	"mtlx:surface",
 	"osl:surface",
 	"osl:shader",
-	"surface"
+	"surface",
+	"cycles:surface:full",
+	"mtlx:surface:full",
+	"osl:surface:full",
+	"osl:shader:full",
+	"surface:full"
 };
 
 /// \todo This is copied from `IECoreCyclesPreview/Renderer`. Should
