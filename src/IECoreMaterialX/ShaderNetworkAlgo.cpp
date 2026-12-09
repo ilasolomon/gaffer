@@ -126,6 +126,7 @@ const InternedString g_fileColorspaceParameter( "file_colorspace" );
 const InternedString g_mtlxVector2Type( "vector2" );
 const InternedString g_mtlxVector4Type( "vector4" );
 const InternedString g_mtlxColor4Type( "color4" );
+const InternedString g_mtlxSurfaceShaderType( "surfaceshader" );
 
 // For backwards-compatibility translation
 const InternedString g_inxParameter( "inx" );
@@ -932,6 +933,34 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 					else if( typeName == g_mtlxColor4Type )
 					{
 						type = IECore::Color4fDataTypeId;
+					}
+					else if( typeName == g_mtlxSurfaceShaderType )
+					{
+						// Inputs such as `ND_mix_surfaceshader.fg` are `surfaceshader` structs of
+						// `bsdf`, `edf` and `opacity`, but the shaders that feed them output one
+						// closure with opacity already applied (eg. `ND_standard_surface_surfaceshader`
+						// or another mix). Closures combine linearly, so connecting that to `bsdf`,
+						// with `edf` left empty and `opacity` at its default of 1, gives the same result.
+						const string bsdfMember = structIt->second->name.string() + ".bsdf";
+						auto member = std::find_if(
+							it->second.begin(), it->second.end(),
+							[&bsdfMember] ( const OSL::OSLQuery::Parameter *p ) { return p->name == bsdfMember; }
+						);
+						if( member != it->second.end() )
+						{
+							network->removeConnection( c );
+							network->addConnection( { c.source, { handle, InternedString( bsdfMember ) } } );
+							continue;
+						}
+						IECore::msg(
+							IECore::Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo",
+							fmt::format(
+								"No `bsdf` member in struct parameter `{}` on `{}`",
+								destinationName.string(), c.destination.shader.string()
+							)
+						);
+						network->removeConnection( c );
+						continue;
 					}
 					else
 					{
