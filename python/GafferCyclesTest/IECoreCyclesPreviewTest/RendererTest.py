@@ -2074,6 +2074,99 @@ class RendererTest( GafferTest.TestCase ) :
 				del plane
 				del renderer
 
+	def testMaterialXImageUDIM( self ) :
+
+		# MaterialX `image` nodes flip V for OSL. For UDIM files the flip must stay
+		# within the tile, otherwise tiles above the first row (1011 and up) are
+		# looked up in the wrong row.
+
+		tiles = {
+			# Tile : ( top half colour, bottom half colour )
+			1001 : ( imath.Color3f( 1, 0, 0 ), imath.Color3f( 0, 1, 0 ) ),
+			1011 : ( imath.Color3f( 0, 0, 1 ), imath.Color3f( 1, 1, 0 ) ),
+		}
+
+		size = 16
+		for tile, ( top, bottom ) in tiles.items() :
+			buffer = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( size, size, 3, OpenImageIO.UINT8 ) )
+			# OpenImageIO rows start at the top of the image.
+			OpenImageIO.ImageBufAlgo.fill( buffer, tuple( top ), OpenImageIO.ROI( 0, size, 0, size // 2 ) )
+			OpenImageIO.ImageBufAlgo.fill( buffer, tuple( bottom ), OpenImageIO.ROI( 0, size, size // 2, size ) )
+			buffer.write( str( pathlib.Path( self.temporaryDirectory() ) / "udim.{}.png".format( tile ) ) )
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader(
+					"ND_standard_surface_surfaceshader", "mtlx:surface",
+					{ "base" : 0.0, "specular" : 0.0, "emission" : 1.0 }
+				),
+				"image" : IECoreScene.Shader(
+					"ND_image_color3", "mtlx:shader",
+					{
+						"file" : ( pathlib.Path( self.temporaryDirectory() ) / "udim.<UDIM>.png" ).as_posix(),
+						"filtertype" : "closest",
+						# Magenta if a tile can't be found.
+						"default" : imath.Color3f( 1, 0, 1 ),
+					}
+				),
+			},
+			connections = [
+				( ( "image", "out" ), ( "surface", "emission_color" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		for tile, ( top, bottom ) in tiles.items() :
+
+			with self.subTest( tile = tile ) :
+
+				renderer = self.createRenderer()
+
+				handle = "testMaterialXImageUDIM{}".format( tile )
+				renderer.output(
+					"testOutput",
+					IECoreScene.Output(
+						"test",
+						"ieDisplay",
+						"rgba",
+						{
+							"driverType" : "ImageDisplayDriver",
+							"handle" : handle,
+						}
+					)
+				)
+
+				# Move the plane's UVs into the tile.
+				mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) )
+				offset = imath.V2f( ( tile - 1001 ) % 10, ( tile - 1001 ) // 10 )
+				uvs = mesh["uv"].data.copy()
+				for i in range( len( uvs ) ) :
+					uvs[i] += offset
+				mesh["uv"] = IECoreScene.PrimitiveVariable( mesh["uv"].interpolation, uvs, mesh["uv"].indices )
+
+				plane = renderer.object(
+					"/plane", mesh,
+					renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : network } ) )
+				)
+				plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+				renderer.render()
+
+				image = IECoreImage.ImageDisplayDriver.storedImage( handle )
+				self.assertIsInstance( image, IECoreImage.ImagePrimitive )
+
+				# Image rows also start at the top.
+				for uv, expected in [
+					( imath.V2f( 0.55, 0.3 ), top ),
+					( imath.V2f( 0.55, 0.7 ), bottom ),
+				] :
+					pixel = self.__colorAtUV( image, uv )
+					for c in "rgb" :
+						self.assertAlmostEqual( getattr( pixel, c ), getattr( expected, c ), delta = 0.01, msg = "{} at {}".format( c, uv ) )
+
+				del plane
+				del renderer
+
 	def __valueAtUV( self, image, uv, channelName ) :
 
 		dimensions = image.dataWindow.size() + imath.V2i( 1 )
