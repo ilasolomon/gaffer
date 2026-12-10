@@ -1272,6 +1272,8 @@ libraries = {
 		},
 		"requiredOptions" : [ "MATERIALX_ROOT" ],
 		"mtlxShaders" : mtlxShaders,
+		# OSL implementation overrides, see `materialX/gaffer/genosl/README.md`.
+		"additionalFiles" : glob.glob( "materialX/gaffer/genosl/*.osl" ) + glob.glob( "materialX/gaffer/genosl/lib/*.osl" ),
 	},
 
 	"IECoreMaterialXTest" : {
