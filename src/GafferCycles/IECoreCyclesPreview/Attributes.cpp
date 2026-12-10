@@ -689,7 +689,11 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, ShaderCache *s
 	for( const auto &attr : customMap )
 	{
 		ccl::ParamValue paramValue = SocketAlgo::setParamValue( attr.first, attr.second.get() );
-		if( paramValue.data() )
+		// Unsupported types return a default-constructed ParamValue. Its `data()` is
+		// never null (it points at the ParamValue's own local storage), so we test the
+		// name instead. Passing the empty ParamValue to Cycles adds an unnamed object
+		// attribute, which breaks geometry attribute lookups (eg `uv`) in OSL mode.
+		if( !paramValue.name().empty() )
 		{
 			m_custom.push_back( paramValue );
 		}

@@ -45,7 +45,12 @@ conflict resolutions), and the later commits build on it.
 - `surfaceshader` struct inputs (eg. `mix_surfaceshader`) are connected.
 - Fixed OSL code generation signatures for MaterialX 1.39, and dropped Cycles 5.2-only sockets
   when building against Cycles 5.1.
-- Tests for the `full` purpose fallback and UDIM tiles (`GafferCyclesTest` `RendererTest`).
+- Fix (also affects upstream Gaffer) : `user:` and `render:` attributes of a type Cycles doesn't
+  support (eg. strings, such as Houdini's `render:visualizer`) are skipped with a warning. Before,
+  they were passed to Cycles unnamed, which could make OSL lookups of geometry attributes like `uv`
+  fail, leaving MaterialX textures untextured.
+- Tests for the `full` purpose fallback, UDIM tiles and unsupported custom attribute types
+  (`GafferCyclesTest` `RendererTest`).
 
 ### Requirements and limitations ###
 

@@ -653,7 +653,8 @@ ccl::ParamValue setParamValue( const IECore::InternedString &name, const IECore:
 			break;
 		default :
 			{
-				// A ParamValue that we can test with .data() to see if it's a nullptr.
+				// An unnamed ParamValue, so callers can test `name().empty()`. Note that
+				// `data()` is not null for a default-constructed ParamValue.
 				return ccl::ParamValue();
 			}
 	}
