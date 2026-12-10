@@ -1,5 +1,67 @@
 ![Gaffer Logo](resources/GafferLogo.svg)
 
+> [!NOTE]
+> **This is the `materialx-1.7.6.0` branch of a personal fork, not an official Gaffer release.**
+> It is a step towards a MaterialX-centric look-dev tool built on Gaffer : Gaffer 1.7.6.0 plus
+> MaterialX shading, rendered with Cycles. See [About this branch](#about-this-branch) below.
+
+## About this branch ##
+
+Based on upstream Gaffer tag `1.7.6.0`.
+
+### Credit ###
+
+The MaterialX integration is the work of **Alex Fuller ([boberfly](https://github.com/boberfly))**,
+from the "MaterialX WIP" commit on
+[boberfly/gaffer `wip/cycles52_materialx`](https://github.com/boberfly/gaffer/tree/wip/cycles52_materialx)
+(`cf0892356`). It was rebased onto 1.7.6.0 here (the first commit on this branch, which lists the
+conflict resolutions), and the later commits build on it.
+
+### What differs from Gaffer 1.7.6.0 ###
+
+**MaterialX (from boberfly's commit)**
+
+- New `IECoreMaterialX` library and `GafferMaterialX` module. MaterialX nodes are converted to OSL
+  shaders using MaterialX's OSL code generator, which runs at build time for the node definitions
+  Gaffer supports, and on demand for any others.
+- A *USD > MaterialX* section in the node menu, which creates MaterialX nodes as `USDShader` nodes.
+- MaterialX shaders are assigned as `mtlx:surface`, `mtlx:displacement` and `mtlx:volume`
+  attributes, alongside each renderer's own attributes.
+- Cycles renders MaterialX surfaces. Displacement and volume assignments are supported too, but have
+  not been render-checked on this branch.
+- Arnold and RenderMan conversion code is included, but has **not been tested** on this branch.
+
+**Later commits on this branch**
+
+- `USDShader` gives MaterialX nodes `mtlx:` shader types, so the `mtlx:*` attributes above are used.
+- Cycles reads MaterialX texture coordinates and primitive variables with Cycles' own nodes. OSL
+  `getattribute()` can't see mesh UVs or Gaffer's `user:` attributes in Cycles.
+- `UsdPrimvarReader` shaders are left to Cycles' own conversion.
+- UDIM textures in MaterialX `image` nodes read the right tiles, backporting the upstream MaterialX
+  fix (see [materialX/gaffer/genosl/README.md](materialX/gaffer/genosl/README.md)).
+- USD material bindings with the `full` purpose (as authored by Houdini) are used when there is no
+  plain binding. Bindings without a purpose take precedence.
+- `UsdPreviewSurface` `opacityMode` defaults to `presence`.
+- `surfaceshader` struct inputs (eg. `mix_surfaceshader`) are connected.
+- Fixed OSL code generation signatures for MaterialX 1.39, and dropped Cycles 5.2-only sockets
+  when building against Cycles 5.1.
+- Tests for the `full` purpose fallback and UDIM tiles (`GafferCyclesTest` `RendererTest`).
+
+### Requirements and limitations ###
+
+- **MaterialX only renders with Cycles' OSL shading system** (CPU, or OptiX). With SVM, MaterialX
+  surfaces are ignored.
+- **USD export needs a patched Cortex** : [ilasolomon/cortex `mtlx-shader-ids`](https://github.com/ilasolomon/cortex/tree/mtlx-shader-ids).
+  Without it, exported MaterialX shaders get `mtlx:ND_*` ids that other applications can't find.
+  With it, exports have standard `ND_*` ids and render in Houdini (Karma).
+- Build with `MATERIALX_ROOT` set, running SCons with a Python that has MaterialX's Python bindings
+  (eg. the dependency bundle's), because `SConstruct` generates the OSL shaders.
+- Tested on Linux only, with the Cortex 10.7.4.0 `linux-platform25` dependency bundle (Cycles 5.1.0,
+  MaterialX 1.39.4) and gcc 13.
+- Known gaps : `lama_surface` doesn't compile to OSL. MaterialX 1.39.4 has no OSL implementation
+  for `hextiledimage`, `hextilednormalmap`, the `*_vdf` nodes, `mix_displacementshader` or
+  `mix_volumeshader`. Cycles' SVM mode is untested.
+
 # Gaffer #
 
 Gaffer is a VFX application that enables look developers, lighters, and compositors to easily build, tweak, iterate, and render scenes. Gaffer supports in-application scripting in Python and [OSL](https://github.com/AcademySoftwareFoundation/OpenShadingLanguage), so VFX artists and technical directors can design shaders, automate processes, and build production workflows.
