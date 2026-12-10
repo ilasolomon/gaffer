@@ -1888,6 +1888,100 @@ class RendererTest( GafferTest.TestCase ) :
 					{ m.message for m in messages }
 				)
 
+	def testImageColorSpace( self ) :
+
+		# The colour space authored on a texture (as `file_colorspace` by IECoreUSD,
+		# or `sourceColorSpace` on `UsdUVTexture`) must be applied, in OSL for the
+		# MaterialX implementations, and in SVM for the native `image_texture`.
+
+		textureFileName = self.temporaryDirectory() / "grey128.png"
+		spec = OpenImageIO.ImageSpec( 4, 4, 3, "uint8" )
+		texture = OpenImageIO.ImageBuf( spec )
+		OpenImageIO.ImageBufAlgo.fill( texture, ( 128 / 255.0, ) * 3 )
+		self.assertTrue( texture.write( str( textureFileName ) ) )
+
+		srgbDecoded = ( 128 / 255.0 / 1.055 + 0.055 / 1.055 ) ** 2.4
+		raw = 128 / 255.0
+
+		def mtlxImage( colorSpace ) :
+			parameters = { "file" : str( textureFileName ) }
+			if colorSpace is not None :
+				parameters["file_colorspace"] = IECore.InternedStringData( colorSpace )
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0 } ),
+					"image" : IECoreScene.Shader( "ND_image_color3", "shader", parameters ),
+				},
+				connections = [ ( ( "image", "out" ), ( "output", "color" ) ) ],
+				output = "output",
+			)
+
+		def usdTexture( sourceColorSpace, fileColorSpace = None, output = "rgb" ) :
+			parameters = { "file" : str( textureFileName ), "sourceColorSpace" : sourceColorSpace }
+			if fileColorSpace is not None :
+				parameters["file_colorspace"] = IECore.InternedStringData( fileColorSpace )
+			if output == "rgb" :
+				connection = ( ( "texture", "rgb" ), ( "output", "color" ) )
+			else :
+				# Single channel outputs drive the strength of a white emission.
+				connection = ( ( "texture", output ), ( "output", "strength" ) )
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0, "color" : imath.Color3f( 1 ) } ),
+					"texture" : IECoreScene.Shader( "UsdUVTexture", "shader", parameters ),
+				},
+				connections = [ connection ],
+				output = "output",
+			)
+
+		for shadingSystem, name, network, expected in [
+			( "OSL", "mtlxSRGB", mtlxImage( "srgb_texture" ), srgbDecoded ),
+			( "OSL", "mtlxRaw", mtlxImage( "raw" ), raw ),
+			( "OSL", "mtlxUnauthored", mtlxImage( None ), raw ),
+			( "OSL", "usdSRGB", usdTexture( "sRGB" ), srgbDecoded ),
+			( "OSL", "usdRaw", usdTexture( "raw", "srgb_texture" ), raw ),
+			( "OSL", "usdAutoFileSRGB", usdTexture( "auto", "sRGB" ), srgbDecoded ),
+			( "OSL", "usdChannel", usdTexture( "sRGB", output = "g" ), srgbDecoded ),
+			( "SVM", "usdSRGB", usdTexture( "sRGB" ), srgbDecoded ),
+			( "SVM", "usdAutoFileSRGB", usdTexture( "auto", "srgb_texture" ), srgbDecoded ),
+			( "SVM", "usdRaw", usdTexture( "raw" ), raw ),
+		] :
+			with self.subTest( shadingSystem = shadingSystem, name = name ) :
+
+				renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( shadingSystem ) } )
+
+				renderer.camera(
+					"testCamera",
+					IECoreScene.Camera(
+						parameters = {
+							"resolution" : imath.V2i( 16, 16 ),
+							"projection" : "orthographic",
+							"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+						}
+					)
+				)
+				renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+				fileName = self.temporaryDirectory() / "imageColorSpace.exr"
+				renderer.output(
+					"testOutput",
+					IECoreScene.Output( str( fileName ), "exr", "rgba", {} )
+				)
+
+				plane = renderer.object(
+					"/plane",
+					IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) ),
+					renderer.attributes( IECore.CompoundObject( { "cycles:surface" : network } ) )
+				)
+				plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+				renderer.render()
+				del plane
+
+				color = self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+				self.assertAlmostEqual( color.r, expected, delta = 0.01 )
+				self.assertAlmostEqual( color.g, expected, delta = 0.01 )
+
 	def testCustomAttributePrecedence( self ) :
 
 		renderer = self.createRenderer()

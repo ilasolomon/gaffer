@@ -34,11 +34,150 @@
 #
 ##########################################################################
 
-import GafferTest
 import unittest
 
+import IECore
+import IECoreScene
+
+import GafferTest
+import IECoreMaterialX
+
 class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
-	pass
+
+	@staticmethod
+	def __shaderName( network, handle ) :
+
+		# Converted shaders are named by the path to their `.oso` file, whose
+		# name has a `__` prefix.
+		return network.getShader( handle ).name.split( "/" )[-1].lstrip( "_" )
+
+	def __imageNetwork( self, name, colorSpace ) :
+
+		parameters = { "file" : "test.png" }
+		if colorSpace is not None :
+			parameters["file_colorspace"] = IECore.InternedStringData( colorSpace )
+
+		return IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ),
+				"image" : IECoreScene.Shader( name, "shader", parameters ),
+			},
+			connections = [ ( ( "image", "out" ), ( "surface", "base_color" ) ) ],
+			output = "surface",
+		)
+
+	def testImageColorSpace( self ) :
+
+		for imageName, transformName in [
+			( "ND_image_color3", "ND_srgb_texture_to_lin_rec709_color3" ),
+			( "ND_tiledimage_color3", "ND_srgb_texture_to_lin_rec709_color3" ),
+			( "ND_image_color4", "ND_srgb_texture_to_lin_rec709_color4" ),
+		] :
+			with self.subTest( imageName = imageName ) :
+
+				network = self.__imageNetwork( imageName, "srgb_texture" )
+				if imageName.endswith( "color4" ) :
+					network.removeConnection( ( ( "image", "out" ), ( "surface", "base_color" ) ) )
+					network.addShader( "convert", IECoreScene.Shader( "ND_convert_color4_color3", "shader" ) )
+					network.addConnection( ( ( "image", "out" ), ( "convert", "in" ) ) )
+					network.addConnection( ( ( "convert", "out" ), ( "surface", "base_color" ) ) )
+					consumer = "convert"
+				else :
+					consumer = "surface"
+
+				IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "cycles", True, True )
+
+				# Struct (color4) connections are made per member, so there may be
+				# several connections from the transform.
+				transform = list( { c.source.shader for c in network.inputConnections( consumer ) } )
+				self.assertEqual( len( transform ), 1 )
+				self.assertEqual( self.__shaderName( network, transform[0] ), transformName )
+				self.assertEqual(
+					{ c.source.shader for c in network.inputConnections( transform[0] ) }, { "image" }
+				)
+				self.assertEqual( { c.destination.shader for c in network.outputConnections( "image" ) }, { transform[0] } )
+
+	def testImageWithoutColorConversion( self ) :
+
+		for colorSpace in [ None, "", "raw", "lin_rec709", "auto" ] :
+			with self.subTest( colorSpace = colorSpace ) :
+				network = self.__imageNetwork( "ND_image_color3", colorSpace )
+				IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "cycles", True, True )
+				self.assertFalse( any( "_to_lin_rec709" in s.name for s in network.shaders().values() ) )
+				self.assertEqual( network.input( ( "surface", "base_color" ) ).shader, "image" )
+
+	def testNonColorImageIgnoresColorSpace( self ) :
+
+		# MaterialX only applies colour spaces to colour images.
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ),
+				"image" : IECoreScene.Shader( "ND_image_float", "shader", { "file" : "test.png", "file_colorspace" : IECore.InternedStringData( "srgb_texture" ) } ),
+			},
+			connections = [ ( ( "image", "out" ), ( "surface", "base" ) ) ],
+			output = "surface",
+		)
+		IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "cycles", True, True )
+		self.assertEqual( network.input( ( "surface", "base" ) ).shader, "image" )
+
+	def testUnsupportedImageColorSpace( self ) :
+
+		network = self.__imageNetwork( "ND_image_color3", "notAColorSpace" )
+		with IECore.CapturingMessageHandler() as mh :
+			IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "cycles", True, True )
+
+		self.assertEqual( network.input( ( "surface", "base_color" ) ).shader, "image" )
+		self.assertIn(
+			'Unsupported colour space "notAColorSpace" on shader "image". The texture will not be converted.',
+			[ m.message for m in mh.messages ]
+		)
+
+	def testUSDUVTextureColorSpace( self ) :
+
+		def network( sourceColorSpace, fileColorSpace = None ) :
+			parameters = { "file" : "test.png", "sourceColorSpace" : sourceColorSpace }
+			if fileColorSpace is not None :
+				parameters["file_colorspace"] = IECore.InternedStringData( fileColorSpace )
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader( "UsdPreviewSurface", "surface" ),
+					"texture" : IECoreScene.Shader( "UsdUVTexture", "shader", parameters ),
+				},
+				connections = [
+					( ( "texture", "rgb" ), ( "surface", "diffuseColor" ) ),
+					( ( "texture", "g" ), ( "surface", "roughness" ) ),
+					( ( "texture", "a" ), ( "surface", "opacity" ) ),
+				],
+				output = "surface",
+			)
+
+		for sourceColorSpace, fileColorSpace, converted in [
+			( "sRGB", None, True ),
+			( "auto", "srgb_texture", True ),
+			( "auto", "sRGB", True ),
+			( "raw", "srgb_texture", False ),
+			( "auto", None, False ),
+		] :
+			with self.subTest( sourceColorSpace = sourceColorSpace, fileColorSpace = fileColorSpace ) :
+
+				n = network( sourceColorSpace, fileColorSpace )
+				IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( n, "cycles", True, True )
+
+				diffuse = n.input( ( "surface", "diffuseColor" ) )
+				roughness = n.input( ( "surface", "roughness" ) )
+				opacity = n.input( ( "surface", "opacity" ) )
+				# Alpha is never converted.
+				self.assertEqual( opacity.shader, "texture" )
+
+				if converted :
+					self.assertEqual( self.__shaderName( n, diffuse.shader ), "ND_srgb_texture_to_lin_rec709_color3" )
+					self.assertEqual( n.input( ( diffuse.shader, "in" ) ).shader, "texture" )
+					self.assertEqual( self.__shaderName( n, roughness.shader ), "ND_extract_color3" )
+					self.assertEqual( n.getShader( roughness.shader ).parameters["index"].value, 1 )
+					self.assertEqual( n.input( ( roughness.shader, "in" ) ).shader, diffuse.shader )
+				else :
+					self.assertEqual( diffuse.shader, "texture" )
+					self.assertEqual( roughness.shader, "texture" )
 
 if __name__ == "__main__":
 	unittest.main()

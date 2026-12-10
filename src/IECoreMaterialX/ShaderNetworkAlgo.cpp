@@ -67,6 +67,7 @@
 #include <array>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 
 using namespace std;
 using namespace IECore;
@@ -518,6 +519,194 @@ const std::vector<std::pair<std::string, std::string>> g_gafferOSLImplementation
 	{ "IM_image_vector4_genosl", "gaffer/genosl/mx_image_vector4.osl" },
 };
 
+const InternedString g_fileColorspaceParameterName( "file_colorspace" );
+const InternedString g_sourceColorSpaceParameterName( "sourceColorSpace" );
+const InternedString g_scaleParameterName( "scale" );
+const InternedString g_biasParameterName( "bias" );
+const InternedString g_indexParameterName( "index" );
+const InternedString g_rgbParameterName( "rgb" );
+const InternedString g_rParameterName( "r" );
+const InternedString g_gParameterName( "g" );
+const InternedString g_bParameterName( "b" );
+
+// The colour space that MaterialX nodes compute in. This is the MaterialX default for
+// documents that don't specify one.
+const string g_workingColorSpace( "lin_rec709" );
+
+const std::unordered_set<string> &nodeDefNames()
+{
+	static const std::unordered_set<string> g_nodeDefNames = [] {
+		std::unordered_set<string> result;
+		mx::FileSearchPath searchPath = mx::FileSearchPath( getenv( "PXR_MTLX_STDLIB_SEARCH_PATHS" ) );
+		mx::DocumentPtr mxDoc = mx::createDocument();
+		mx::loadLibraries( { "libraries" }, searchPath, mxDoc );
+		for( const mx::NodeDefPtr &nodeDef : mxDoc->getNodeDefs() )
+		{
+			result.insert( nodeDef->getName() );
+		}
+		return result;
+	}();
+	return g_nodeDefNames;
+}
+
+// Returns a string parameter value, which may be held as `InternedStringData` (as
+// IECoreUSD does for `file_colorspace`) or `StringData`.
+string stringParameter( const Shader *shader, InternedString name )
+{
+	const Data *data = shader->parametersData()->member<Data>( name );
+	if( auto s = runTimeCast<const StringData>( data ) )
+	{
+		return s->readable();
+	}
+	if( auto s = runTimeCast<const InternedStringData>( data ) )
+	{
+		return s->readable().string();
+	}
+	return string();
+}
+
+// Maps the USD `sourceColorSpace` tokens to MaterialX colour space names. Returns an
+// empty string when no conversion is needed.
+string mtlxColorSpace( const string &colorSpace )
+{
+	if( colorSpace == "sRGB" )
+	{
+		return "srgb_texture";
+	}
+	if( colorSpace == "raw" || colorSpace == "auto" || colorSpace == g_workingColorSpace )
+	{
+		return "";
+	}
+	return colorSpace;
+}
+
+// Adds a colour transform node to convert from `colorSpace` to the working colour space,
+// returning its handle, or an empty handle if MaterialX has no such transform.
+InternedString addColorTransform( ShaderNetwork *network, const InternedString &handle, const string &colorSpace, const string &type )
+{
+	const string nodeDef = fmt::format( "ND_{}_to_{}_{}", colorSpace, g_workingColorSpace, type );
+	if( !nodeDefNames().count( nodeDef ) )
+	{
+		msg(
+			Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo",
+			fmt::format( "Unsupported colour space \"{}\" on shader \"{}\". The texture will not be converted.", colorSpace, handle.string() )
+		);
+		return InternedString();
+	}
+	return network->addShader( handle.string() + "_colorTransform", new Shader( nodeDef, "mtlx:shader" ) );
+}
+
+// Reroutes the output connections of `source` that read from `outputName` (or one of its
+// components) to read from `newSource` instead.
+void rerouteOutputs( ShaderNetwork *network, const InternedString &source, const InternedString &outputName, const ShaderNetwork::Parameter &newSource )
+{
+	ShaderNetwork::ConnectionRange range = network->outputConnections( source );
+	vector<ShaderNetwork::Connection> connections( range.begin(), range.end() );
+	for( const auto &c : connections )
+	{
+		if( c.source.name != outputName && !boost::starts_with( c.source.name.string(), outputName.string() + "." ) )
+		{
+			continue;
+		}
+		network->removeConnection( c );
+		InternedString name = newSource.name;
+		if( c.source.name != outputName )
+		{
+			name = newSource.name.string() + c.source.name.string().substr( outputName.string().size() );
+		}
+		network->addConnection( { { newSource.shader, name }, c.destination } );
+	}
+
+	ShaderNetwork::Parameter output = network->getOutput();
+	if( output.shader == source && output.name == outputName )
+	{
+		network->setOutput( newSource );
+	}
+}
+
+// Converts colour textures from the colour space authored on them to the working
+// colour space, by inserting the MaterialX colour transform nodes that MaterialX's
+// own shader generation would insert for a document. The authored colour space comes
+// from the `file_colorspace` parameter, which IECoreUSD reads from the `colorSpace`
+// of the `file` input, or from the `sourceColorSpace` input of `UsdUVTexture`.
+void addColorTransforms( ShaderNetwork *network, const bool usdNodes )
+{
+	ConstShaderNetworkPtr original = network->copy();
+	for( const auto &[handle, shader] : original->shaders() )
+	{
+		const string &name = shader->getName();
+		if( name == "ND_image_color3" || name == "ND_image_color4" || name == "ND_tiledimage_color3" || name == "ND_tiledimage_color4" )
+		{
+			const string colorSpace = mtlxColorSpace( stringParameter( shader.get(), g_fileColorspaceParameterName ) );
+			if( colorSpace.empty() )
+			{
+				continue;
+			}
+			const InternedString transform = addColorTransform( network, handle, colorSpace, name.substr( name.size() - 6 ) );
+			if( transform.string().empty() )
+			{
+				continue;
+			}
+			rerouteOutputs( network, handle, g_outParameter, { transform, g_outParameter } );
+			network->addConnection( { { handle, g_outParameter }, { transform, g_inParameter } } );
+		}
+		else if( usdNodes && name == "UsdUVTexture" )
+		{
+			// `sourceColorSpace` takes precedence, unless it is `auto`.
+			string authored = stringParameter( shader.get(), g_sourceColorSpaceParameterName );
+			if( authored.empty() || authored == "auto" )
+			{
+				authored = stringParameter( shader.get(), g_fileColorspaceParameterName );
+			}
+			const string colorSpace = mtlxColorSpace( authored );
+			if( colorSpace.empty() )
+			{
+				continue;
+			}
+
+			// The MaterialX `UsdUVTexture` has no colour space input and is a single OSL
+			// shader, so we can only convert its outputs, after `scale` and `bias`.
+			const auto *scale = shader->parametersData()->member<Color4fData>( g_scaleParameterName );
+			const auto *bias = shader->parametersData()->member<Color4fData>( g_biasParameterName );
+			if( ( scale && scale->readable() != Imath::Color4f( 1 ) ) || ( bias && bias->readable() != Imath::Color4f( 0 ) ) )
+			{
+				msg(
+					Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo",
+					fmt::format( "Colour space \"{}\" on shader \"{}\" is applied after its scale and bias.", authored, handle.string() )
+				);
+			}
+
+			const InternedString transform = addColorTransform( network, handle, colorSpace, "color3" );
+			if( transform.string().empty() )
+			{
+				continue;
+			}
+			rerouteOutputs( network, handle, g_rgbParameterName, { transform, g_outParameter } );
+			network->addConnection( { { handle, g_rgbParameterName }, { transform, g_inParameter } } );
+
+			// The single channel outputs are extracted from the converted colour.
+			int index = 0;
+			for( const auto &channel : { g_rParameterName, g_gParameterName, g_bParameterName } )
+			{
+				bool used = false;
+				for( const auto &c : network->outputConnections( handle ) )
+				{
+					used = used || c.source.name == channel;
+				}
+				if( used )
+				{
+					ShaderPtr extract = new Shader( "ND_extract_color3", "mtlx:shader" );
+					extract->parameters()[g_indexParameterName] = new IntData( index );
+					const InternedString extractHandle = network->addShader( handle.string() + "_" + channel.string(), std::move( extract ) );
+					network->addConnection( { { transform, g_outParameter }, { extractHandle, g_inParameter } } );
+					rerouteOutputs( network, handle, channel, { extractHandle, g_outParameter } );
+				}
+				index++;
+			}
+		}
+	}
+}
+
 void useGafferOSLImplementations( mx::DocumentPtr mxDoc )
 {
 	for( const auto &[implementationName, file] : g_gafferOSLImplementations )
@@ -608,6 +797,8 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 	{
 		addDefaultUVReaders( network, usdNodes );
 	}
+
+	addColorTransforms( network, usdNodes );
 
 	// Make a const copy to reference from as we change the network coming in
 	ConstShaderNetworkPtr originalNetwork = network->copy();

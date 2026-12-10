@@ -49,8 +49,14 @@ conflict resolutions), and the later commits build on it.
   strings, such as Houdini's `render:visualizer`). Gaffer 1.7.8.0 fixed them being passed to Cycles
   unnamed (#6315), which in OSL mode could make lookups of geometry attributes like `uv` fail,
   leaving MaterialX textures untextured.
-- Tests for the `full` purpose fallback, UDIM tiles and unsupported custom attribute types
-  (`GafferCyclesTest` `RendererTest`).
+- Texture colour spaces are applied : the `colorSpace` authored on a texture's file (read by Cortex
+  as `file_colorspace`, see below) and `UsdUVTexture`'s `sourceColorSpace`. With OSL, MaterialX's own
+  colour transform nodes convert `image`, `tiledimage` and `UsdUVTexture` colours to `lin_rec709`.
+  With Cycles' own `image_texture` (SVM), the name is looked up in the OCIO config, and USD's `sRGB`
+  token is mapped to `srgb_texture`.
+- Tests for the `full` purpose fallback, UDIM tiles, unsupported custom attribute types and
+  texture colour spaces (`GafferCyclesTest` `RendererTest`), and for the colour transforms
+  (`IECoreMaterialXTest`).
 
 ### Requirements and limitations ###
 
@@ -59,6 +65,9 @@ conflict resolutions), and the later commits build on it.
 - **USD export needs a patched Cortex** : [ilasolomon/cortex `mtlx-shader-ids`](https://github.com/ilasolomon/cortex/tree/mtlx-shader-ids).
   Without it, exported MaterialX shaders get `mtlx:ND_*` ids that other applications can't find.
   With it, exports have standard `ND_*` ids and render in Houdini (Karma).
+  [ilasolomon/cortex `mtlx-usd-prs`](https://github.com/ilasolomon/cortex/tree/mtlx-usd-prs) adds
+  ImageEngine/cortex#1453 (texture colour spaces), #1521 (Material prims and bindings) and #1530
+  (GeomSubsets) on top. Texture colour spaces from USD files need it.
 - Build with `MATERIALX_ROOT` set, running SCons with a Python that has MaterialX's Python bindings
   (eg. the dependency bundle's), because `SConstruct` generates the OSL shaders.
 - Tested on Linux only, with the Cortex 10.7.4.0 `linux-platform25` dependency bundle (Cycles 5.1.0,

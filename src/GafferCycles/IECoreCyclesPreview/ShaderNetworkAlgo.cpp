@@ -1295,6 +1295,35 @@ void replaceUSDShader( ShaderNetwork *network, InternedString handle, ShaderPtr 
 	}
 }
 
+// Returns the colour space to give the Cycles `image_texture` shader, which looks it
+// up in the OCIO config. The colour space authored on the file is held in the
+// `file_colorspace` parameter by IECoreUSD. For `UsdUVTexture`, `sourceColorSpace`
+// takes precedence unless it is `auto` (which is passed on if nothing else is
+// authored). USD's `sRGB` token is mapped to the
+// MaterialX `srgb_texture` name, which the OCIO studio configs define.
+string imageColorSpace( const Shader *shader )
+{
+	string colorSpace;
+	if( shader->getName() == "UsdUVTexture" )
+	{
+		colorSpace = parameterValue( shader, g_sourceColorSpaceParameter, string() );
+	}
+	if( colorSpace.empty() || colorSpace == "auto" )
+	{
+		const string fileColorSpace = parameterValue( shader, g_fileColorspaceParameter, string() );
+		if( !fileColorSpace.empty() )
+		{
+			colorSpace = fileColorSpace;
+		}
+	}
+
+	if( colorSpace == "sRGB" )
+	{
+		return "srgb_texture";
+	}
+	return colorSpace;
+}
+
 void convertUSDUVTextures( ShaderNetwork *network )
 {
 	for( const auto &[handle, shader] : network->shaders() )
@@ -1306,7 +1335,7 @@ void convertUSDUVTextures( ShaderNetwork *network )
 
 		ShaderPtr imageShader = new Shader( "image_texture", "cycles:shader" );
 		transferUSDParameter( network, handle, shader.get(), g_fileParameter, imageShader.get(), g_filenameParameter, string() );
-		transferUSDParameter( network, handle, shader.get(), g_sourceColorSpaceParameter, imageShader.get(), g_colorspaceParameter, string() );
+		imageShader->parameters()[g_colorspaceParameter] = new StringData( imageColorSpace( shader.get() ) );
 
 		// Cycles has a single "extension" parameter for wrapping a texture in
 		// both directions, so we take the first wrap parameter with a value.
@@ -1412,7 +1441,9 @@ void convertMtlxTextures( ShaderNetwork *network )
 
 		ShaderPtr imageShader = new Shader( "image_texture", "cycles:shader" );
 		transferUSDParameter( network, handle, shader.get(), g_fileParameter, imageShader.get(), g_filenameParameter, string() );
-		transferUSDParameter( network, handle, shader.get(), g_fileColorspaceParameter, imageShader.get(), g_colorspaceParameter, string() );
+		// MaterialX only applies colour spaces to colour images.
+		const bool isColor = boost::starts_with( shader->getName(), "ND_image_color" );
+		imageShader->parameters()[g_colorspaceParameter] = new StringData( isColor ? imageColorSpace( shader.get() ) : string() );
 
 		// ND_image has the same matching names as Cycles for `closest`, `linear`, `cubic`
 		imageShader->parameters()[g_interpolationParameter] = new StringData( parameterValue( shader.get(), g_filterTypeParameter, string( "linear" ) ) );
