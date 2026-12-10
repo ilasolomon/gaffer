@@ -1034,9 +1034,20 @@ def generateOSLCode( buildDir ) :
 	mxDoc = mx.createDocument()
 	mx.loadLibraries( libraryFolders, searchPath, mxDoc )
 
+	# Use Gaffer's overrides for some OSL implementations. They backport the upstream
+	# MaterialX fix that keeps UDIM tiles when flipping V. See `materialX/gaffer/genosl/README.md`.
+	# Keep in sync with `g_gafferOSLImplementations` in `IECoreMaterialX/ShaderNetworkAlgo.cpp`.
+	for t in ( "float", "color3", "color4", "vector2", "vector3", "vector4" ) :
+		implementation = mxDoc.getImplementation( "IM_image_{}_genosl".format( t ) )
+		if implementation is not None :
+			implementation.setFile( "gaffer/genosl/mx_image_{}.osl".format( t ) )
+	# This runs from the source tree at build time, and the installed tree otherwise.
+	gafferMaterialXDir = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ), "..", "..", "materialX" )
+
 	generator = mxGenOsl.OslShaderGenerator.create()
 	context = mxGenShader.GenContext( generator )
 	context.getOptions().addUpstreamDependencies = False
+	context.registerSourceCodeSearchPath( mx.FileSearchPath( os.path.normpath( gafferMaterialXDir ) ) )
 	context.registerSourceCodeSearchPath( searchPath )
 	context.getOptions().fileTextureVerticalFlip = True
 

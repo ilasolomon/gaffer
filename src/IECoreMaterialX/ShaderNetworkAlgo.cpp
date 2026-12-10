@@ -505,6 +505,30 @@ void addDefaultUVReaders( ShaderNetwork *network, const bool usdNodes )
 	}
 }
 
+// OSL implementations that Gaffer overrides, found in `gaffer/genosl` on the
+// MaterialX source search path (`$GAFFER_ROOT/materialX`). They backport the
+// upstream MaterialX fix that keeps UDIM tiles when flipping V. See
+// `materialX/gaffer/genosl/README.md`. Keep in sync with `_MaterialXUtils.py`.
+const std::vector<std::pair<std::string, std::string>> g_gafferOSLImplementations = {
+	{ "IM_image_float_genosl", "gaffer/genosl/mx_image_float.osl" },
+	{ "IM_image_color3_genosl", "gaffer/genosl/mx_image_color3.osl" },
+	{ "IM_image_color4_genosl", "gaffer/genosl/mx_image_color4.osl" },
+	{ "IM_image_vector2_genosl", "gaffer/genosl/mx_image_vector2.osl" },
+	{ "IM_image_vector3_genosl", "gaffer/genosl/mx_image_vector3.osl" },
+	{ "IM_image_vector4_genosl", "gaffer/genosl/mx_image_vector4.osl" },
+};
+
+void useGafferOSLImplementations( mx::DocumentPtr mxDoc )
+{
+	for( const auto &[implementationName, file] : g_gafferOSLImplementations )
+	{
+		if( mx::ImplementationPtr implementation = mxDoc->getImplementation( implementationName ) )
+		{
+			implementation->setFile( file );
+		}
+	}
+}
+
 }; // namespace
 
 std::string IECoreMaterialX::ShaderNetworkAlgo::convertToOSL( const std::string &shaderName, const std::string &mxNodeName )
@@ -519,6 +543,7 @@ std::string IECoreMaterialX::ShaderNetworkAlgo::convertToOSL( const std::string 
 
 	mx::DocumentPtr mxDoc = mx::createDocument();
 	mx::loadLibraries( libraryFolders, searchPath, mxDoc );
+	useGafferOSLImplementations( mxDoc );
 	mx::NodeDefPtr mxDef;
 	for( const mx::NodeDefPtr& nodeDef : mxDoc->getNodeDefs() )
 	{
