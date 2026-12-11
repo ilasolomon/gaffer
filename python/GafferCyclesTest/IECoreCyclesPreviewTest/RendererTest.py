@@ -2076,6 +2076,61 @@ class RendererTest( GafferTest.TestCase ) :
 					del plane
 					del renderer
 
+	def testMaterialXZeroBase( self ) :
+
+		# With `base` exactly 0, OSL folds `standard_surface`'s diffuse layer to an
+		# empty closure, and Cycles used to crash on the `layer()` over it.
+
+		def render( base ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 16, 16 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "zeroBase.exr"
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			surface = IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "base" : base, "base_color" : imath.Color3f( 0.8 ) } ),
+				},
+				output = "surface",
+			)
+			plane = renderer.object(
+				"/plane", IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : surface } ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "light" : IECoreScene.Shader( "background_light", "cycles:light", { "exposure" : 0.0 } ) },
+						output = "light"
+					)
+				} ) )
+			)
+
+			renderer.render()
+			del plane, light, renderer
+
+			return self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+
+		# Only the specular layer remains, which reflects the white background.
+		self.assertAlmostEqual( render( 0.0 ).r, render( 0.0001 ).r, delta = 0.01 )
+		self.assertLess( render( 0.0 ).r, 0.1 )
+		self.assertGreater( render( 1.0 ).r, 0.7 )
+
 	def testMaterialXThinWalledSubsurface( self ) :
 
 		# `standard_surface` uses `translucent_bsdf` for thin walled subsurface. MaterialX

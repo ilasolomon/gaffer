@@ -116,9 +116,6 @@ const InternedString g_combineVectorShaderName( "combine_vector" );
 const InternedString g_usdPreviewSurfaceShader( "UsdPreviewSurface" );
 const InternedString g_mtlxUsdPreviewSurfaceShader( "ND_UsdPreviewSurface_surfaceshader" );
 
-// TODO: Remove this once we know why base value of 0.0f crashes cycles!
-const InternedString g_baseParameter( "base" );
-const InternedString g_mtlxStandardSurfaceShader( "ND_standard_surface_surfaceshader" );
 
 const InternedString g_mtlxUVTextureShader( "ND_UsdUVTexture" );
 const InternedString g_sourceColorSpaceParameter( "sourceColorSpace" );
@@ -519,6 +516,8 @@ const std::vector<std::pair<std::string, std::string>> g_gafferOSLImplementation
 	{ "IM_image_vector4_genosl", "gaffer/genosl/mx_image_vector4.osl" },
 	// Implemented inline by MaterialX, with a closure that Cycles doesn't provide.
 	{ "IM_translucent_bsdf_genosl", "gaffer/genosl/mx_translucent_bsdf.osl" },
+	// Implemented inline by MaterialX. Cycles crashes on a `layer()` with an empty base.
+	{ "IM_layer_bsdf_genosl", "gaffer/genosl/mx_layer_bsdf.osl" },
 };
 
 const InternedString g_fileColorspaceParameterName( "file_colorspace" );
@@ -1117,23 +1116,7 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 			}
 			else
 			{
-				// TODO: Remove this once we know why base value of 0.0f crashes cycles!
-				if( renderer == g_cyclesRendererName && parameterName == g_baseParameter && shader->getName() == g_mtlxStandardSurfaceShader.string() )
-				{
-					const float base = static_cast<const IECore::FloatData *>( namedParameter.second.get() )->readable();
-					if( base <= 0.0f )
-					{
-						oslShader->parameters()[parameterName] = new FloatData( 0.0001f );
-					}
-					else
-					{
-						oslShader->parameters()[parameterName] = namedParameter.second;
-					}
-				}
-				else
-				{
-					oslShader->parameters()[parameterName] = namedParameter.second;
-				}
+				oslShader->parameters()[parameterName] = namedParameter.second;
 			}
 		}
 
