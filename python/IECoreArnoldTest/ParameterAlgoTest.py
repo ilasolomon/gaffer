@@ -101,6 +101,22 @@ class ParameterAlgoTest( unittest.TestCase ) :
 			self.assertEqual( arnold.AiArrayGetUInt( a, 0 ), 12 )
 			self.assertEqual( arnold.AiArrayGetUInt( a, 1 ), 2147483649 )
 
+	def testBoolFromIntData( self ) :
+
+		# Houdini authors MaterialX booleans such as `thin_walled` as `int` in USD.
+
+		with IECoreArnold.UniverseBlock( writable = True ) as universe :
+
+			n = arnold.AiNode( universe, "standard_surface" )
+
+			with IECore.CapturingMessageHandler() as mh :
+				IECoreArnold.ParameterAlgo.setParameter( n, "thin_walled", IECore.IntData( 1 ) )
+			self.assertEqual( mh.messages, [] )
+			self.assertTrue( arnold.AiNodeGetBool( n, "thin_walled" ) )
+
+			IECoreArnold.ParameterAlgo.setParameter( n, "thin_walled", IECore.IntData( 0 ) )
+			self.assertFalse( arnold.AiNodeGetBool( n, "thin_walled" ) )
+
 	def testVectorFromScalarData( self ) :
 
 		with IECoreArnold.UniverseBlock( writable = True ) as universe :

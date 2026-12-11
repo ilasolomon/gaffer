@@ -195,7 +195,13 @@ void setParameterInternal( AtNode *node, AtString name, int parameterType, bool 
 				}
 				break;
 			case AI_TYPE_BOOLEAN :
-				if( const BoolData *data = dataCast<BoolData>( name, value, messageContext ) )
+				// Accept an int as an alternate, since some DCCs (eg. Houdini)
+				// author MaterialX booleans such as `thin_walled` as `int` in USD.
+				if( const IntData *data = runTimeCast<const IntData>( value ) )
+				{
+					AiNodeSetBool( node, name, data->readable() != 0 );
+				}
+				else if( const BoolData *data = dataCast<BoolData>( name, value, messageContext ) )
 				{
 					AiNodeSetBool( node, name, data->readable() );
 				}
