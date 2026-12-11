@@ -1063,6 +1063,13 @@ def generateOSLCode( buildDir ) :
 		shaderNodeDef = mxNodeDef.getName()
 		if not shaderNodeDef in shaderNodeDefs :
 			continue
+		if any( o.getType() == "material" for o in mxNodeDef.getActiveOutputs() ) :
+			# Nodes that output a `material` (eg. `lama_surface`) can't be
+			# generated as standalone OSL shaders : MaterialX skips the
+			# `surfacematerial` node inside the function, leaving code that
+			# doesn't compile. RenderMan maps `lama_surface` to its native
+			# `LamaSurface` instead.
+			continue
 		uniqueName = shaderNodeDef.removeprefix( "ND_" )
 		mxNode = mxDoc.addNodeInstance( mxNodeDef, uniqueName )
 		try :
