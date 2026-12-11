@@ -1949,6 +1949,100 @@ class RendererTest( GafferTest.TestCase ) :
 				self.assertAlmostEqual( color.r, expected, delta = 0.01 )
 				self.assertAlmostEqual( color.g, expected, delta = 0.01 )
 
+	def testFaceSetShaders( self ) :
+
+		# USD GeomSubsets in the `materialBind` family are loaded as an indexed
+		# `geomSubset:materialBind` primitive variable, with their materials in
+		# `<surfaceAttribute>:geomSubset:<name>` attributes.
+
+		def emission( color ) :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = { "output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0, "color" : color } ) },
+				output = "output",
+			)
+
+		red = imath.Color3f( 1, 0, 0 )
+		green = imath.Color3f( 0, 1, 0 )
+		blue = imath.Color3f( 0, 0, 1 )
+
+		for interpolation in ( "linear", "catmullClark" ) :
+			for edit in ( False, True ) :
+				with self.subTest( interpolation = interpolation, edit = edit ) :
+
+					# Four faces, left to right : no face set, "red", "blue", and a face set
+					# without a material. The last two use the main shader.
+
+					plane = IECoreScene.MeshPrimitive.createPlane(
+						imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) ),
+						imath.V2i( 4, 1 )
+					)
+					plane.setInterpolation( interpolation )
+					plane["geomSubset:materialBind"] = IECoreScene.PrimitiveVariable(
+						IECoreScene.PrimitiveVariable.Interpolation.Uniform,
+						IECore.StringVectorData( [ "", "red", "blue", "noMaterial" ] ),
+						IECore.IntVectorData( [ 0, 1, 2, 3 ] )
+					)
+
+					renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+						"Cycles",
+						GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive if edit else GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch,
+					)
+					renderer.camera(
+						"testCamera",
+						IECoreScene.Camera(
+							parameters = {
+								"resolution" : imath.V2i( 100, 100 ),
+								"projection" : "orthographic",
+								"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+							}
+						)
+					)
+					renderer.option( "camera", IECore.StringData( "testCamera" ) )
+					renderer.output(
+						"testOutput",
+						IECoreScene.Output(
+							"testFaceSets", "ieDisplay", "rgba",
+							{ "driverType" : "ImageDisplayDriver", "handle" : "testFaceSets" }
+						)
+					)
+
+					attributes = {
+						"cycles:surface" : emission( green ),
+						"cycles:surface:geomSubset:red" : emission( red ),
+						# Lower priority than `cycles:surface:geomSubset:blue`.
+						"surface:geomSubset:blue" : emission( red ),
+						"cycles:surface:geomSubset:blue" : emission( blue ),
+					}
+					if edit :
+						# Start with swapped colours, so we test edits too.
+						attributes["cycles:surface:geomSubset:red"] = emission( blue )
+						attributes["cycles:surface:geomSubset:blue"] = emission( red )
+
+					plane = renderer.object( "/plane", plane, renderer.attributes( IECore.CompoundObject( attributes ) ) )
+					plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+					if edit :
+						renderer.render()
+						time.sleep( 1 )
+						renderer.pause()
+						attributes["cycles:surface:geomSubset:red"] = emission( red )
+						attributes["cycles:surface:geomSubset:blue"] = emission( blue )
+						self.assertTrue( plane.attributes( renderer.attributes( IECore.CompoundObject( attributes ) ) ) )
+						renderer.render()
+						time.sleep( 1 )
+						renderer.pause()
+					else :
+						renderer.render()
+
+					image = IECoreImage.ImageDisplayDriver.storedImage( "testFaceSets" )
+					for x, expected in [ ( 0.125, green ), ( 0.375, red ), ( 0.625, blue ), ( 0.875, green ) ] :
+						color = self.__colorAtUV( image, imath.V2f( x, 0.5 ) )
+						self.assertEqualWithAbsError( imath.Color3f( color.r, color.g, color.b ), expected, 0.05 )
+
+					del plane
+					del renderer
+
 	def testMaterialXThinWalledSubsurface( self ) :
 
 		# `standard_surface` uses `translucent_bsdf` for thin walled subsurface. MaterialX

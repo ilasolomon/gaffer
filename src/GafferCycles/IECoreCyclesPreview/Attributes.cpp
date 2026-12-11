@@ -201,6 +201,7 @@ const ShaderAttributeNames g_surfaceShaderAttributeNames = {
 };
 
 const ShaderAttributeNames g_volumeShaderAttributeNames = { g_cyclesVolumeShaderAttributeName };
+const std::string g_geomSubsetAttributeInfix( ":geomSubset:" );
 // Ray visibility
 IECore::InternedString g_cameraVisibilityAttributeName( "cycles:visibility:camera" );
 IECore::InternedString g_diffuseVisibilityAttributeName( "cycles:visibility:diffuse" );
@@ -638,6 +639,45 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, ShaderCache *s
 
 	m_shader = shaderCache->get( surfaceShaderAttribute, displacementShaderAttribute, volumeShaderAttribute, attributes );
 
+	// Face set shaders, loaded from USD GeomSubset material bindings
+	// as `<surfaceAttribute>:geomSubset:<faceSetName>`. As for the main
+	// shader, the first matching name in `g_surfaceShaderAttributeNames`
+	// wins.
+
+	std::map<std::string, std::pair<size_t, const IECoreScene::ShaderNetwork *>> faceSetSurfaces;
+	for( const auto &[name, value] : attributes->members() )
+	{
+		const std::string &nameString = name.string();
+		const size_t pos = nameString.find( g_geomSubsetAttributeInfix );
+		if( pos == std::string::npos )
+		{
+			continue;
+		}
+		const auto shaderNetwork = IECore::runTimeCast<const IECoreScene::ShaderNetwork>( value.get() );
+		if( !shaderNetwork )
+		{
+			continue;
+		}
+		const IECore::InternedString surfaceName( nameString.substr( 0, pos ) );
+		const auto &names = g_surfaceShaderAttributeNames.names;
+		const size_t priority = std::find( names.begin(), names.end(), surfaceName ) - names.begin();
+		if( priority == names.size() )
+		{
+			continue;
+		}
+		const std::string faceSetName = nameString.substr( pos + g_geomSubsetAttributeInfix.size() );
+		auto [it, inserted] = faceSetSurfaces.try_emplace( faceSetName, priority, shaderNetwork );
+		if( !inserted && priority < it->second.first )
+		{
+			it->second = { priority, shaderNetwork };
+		}
+	}
+
+	for( const auto &[faceSetName, surface] : faceSetSurfaces )
+	{
+		m_faceSetShaders[faceSetName] = shaderCache->get( surface.second, displacementShaderAttribute, volumeShaderAttribute, attributes );
+	}
+
 	// Light shader
 
 	m_muteLight = attributeValue<bool>( g_muteLightAttributeName, attributes, false );
@@ -811,20 +851,46 @@ void Attributes::applyGeometry( ccl::Geometry *geometry, ccl::Scene *scene ) con
 void Attributes::hashShader( IECore::MurmurHash &h ) const
 {
 	m_shader->hash( h );
+	for( const auto &[faceSetName, shader] : m_faceSetShaders )
+	{
+		h.append( faceSetName );
+		shader->hash( h );
+	}
 }
 
-void Attributes::applyShader( ccl::Geometry *geometry, ccl::Scene *scene ) const
+void Attributes::applyShader( ccl::Geometry *geometry, ccl::Scene *scene, const std::vector<std::string> &faceSetNames ) const
 {
+	// Shader 0 is the main shader, and shader `1 + i` is for
+	// `faceSetNames[i]`, matching the indices made by `MeshAlgo`.
+	std::vector<const Shader *> newShaders = { m_shader.get() };
+	for( const auto &faceSetName : faceSetNames )
+	{
+		auto it = m_faceSetShaders.find( faceSetName );
+		newShaders.push_back( it != m_faceSetShaders.end() ? it->second.get() : m_shader.get() );
+	}
+
 	const ccl::array<ccl::Node *> oldShaders = geometry->get_used_shaders();
-	if( !oldShaders.size() || oldShaders[0] != m_shader->shader() )
+	bool changed = oldShaders.size() != newShaders.size();
+	for( size_t i = 0; !changed && i < newShaders.size(); ++i )
+	{
+		changed = oldShaders[i] != newShaders[i]->shader();
+	}
+
+	if( changed )
 	{
 		ccl::array<ccl::Node *> shaders;
-		shaders.push_back_slow( m_shader->shader() );
+		for( const auto &shader : newShaders )
+		{
+			shaders.push_back_slow( shader->shader() );
+		}
 		{
 			// We need the scene lock because `tag_used()` will modify the
 			// scene.
 			std::scoped_lock sceneLock( scene->mutex );
-			m_shader->shader()->tag_used( scene );
+			for( const auto &shader : newShaders )
+			{
+				shader->shader()->tag_used( scene );
+			}
 			// But we also use the lock for `set_used_shaders()`, to protect
 			// the non-atomic increment made in `ccl::Node::reference()`.
 			// > Note : because we instance geometry, two objects
