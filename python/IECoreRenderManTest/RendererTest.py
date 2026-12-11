@@ -836,6 +836,88 @@ class RendererTest( GafferTest.TestCase ) :
 			color = image.getpixel( int( covered[0] + ( i + 0.5 ) * faceWidth ), y )
 			self.assertEqual( imath.Color3f( *color[:3] ), expected )
 
+	def testMaterialXNormalMapOrientation( self ) :
+
+		# A MaterialX normal map tilts the normal along +U for +X, and
+		# along +V for +Y (the OpenGL convention), whichever way the UVs run.
+
+		tilt = 0.5
+		normalColor = imath.Color3f( 0.5 + 0.5 * tilt, 0.5, 0.5 + 0.5 * math.sqrt( 1 - tilt * tilt ) )
+		textureFileName = str( self.temporaryDirectory() / "normal.exr" )
+		texture = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 4, 4, 3, "float" ) )
+		OpenImageIO.ImageBufAlgo.fill( texture, tuple( normalColor ) )
+		texture.write( textureFileName )
+
+		def plane( uDirection ) :
+
+			result = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) )
+			vDirection = imath.V3f( 0, 0, 1 ).cross( uDirection )
+			uvs = IECore.V2fVectorData( [
+				imath.V2f( result["P"].data[i].dot( uDirection ), result["P"].data[i].dot( vDirection ) ) for i in result.vertexIds
+			] )
+			uvs.setInterpretation( IECore.GeometricData.Interpretation.UV )
+			result["uv"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.FaceVarying, uvs )
+			return result
+
+		def surface( fromTexture ) :
+
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "base" : 1.0, "base_color" : imath.Color3f( 1 ), "specular" : 0.0 } ),
+				"normalMap" : IECoreScene.Shader( "ND_normalmap", "shader", {} if fromTexture else { "in" : imath.V3f( *normalColor ) } ),
+			}
+			connections = [ ( ( "normalMap", "out" ), ( "surface", "normal" ) ) ]
+			if fromTexture :
+				shaders["texture"] = IECoreScene.Shader( "ND_image_vector3", "shader", { "file" : textureFileName } )
+				connections.append( ( ( "texture", "out" ), ( "normalMap", "in" ) ) )
+
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = "surface" )
+
+		def render( uDirection, fromTexture, lightDirection ) :
+
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				self.renderer,
+				GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+			)
+
+			camera = IECoreScene.Camera()
+			camera.setResolution( imath.V2i( 16 ) )
+			camera.setProjection( "perspective" )
+			renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+			renderer.option( "camera", IECore.StringData( "camera" ) )
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			renderer.object(
+				"plane", plane( uDirection ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : surface( fromTexture ) } ) )
+			).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+			# Light arriving 60 degrees from the plane normal, from `lightDirection`.
+			# PxrDistantLight's irradiance is proportional to its solid angle.
+			renderer.light(
+				"light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"ri:light" : IECoreScene.ShaderNetwork(
+						shaders = { "output" : IECoreScene.Shader( "PxrDistantLight", "ri:light", { "angleExtent" : 1.0, "intensity" : 1.0 / ( 2 * math.pi * ( 1 - math.cos( math.radians( 0.5 ) ) ) ) } ) },
+						output = "output",
+					)
+				} ) )
+			).transform( imath.M44f().rotate( imath.V3f( -lightDirection.y, lightDirection.x, 0 ) * math.radians( 60 ) ) )
+
+			renderer.render()
+			del renderer
+
+			return OpenImageIO.ImageBuf( fileName ).getpixel( 8, 8 )[0]
+
+		for uDirection in ( imath.V3f( 1, 0, 0 ), imath.V3f( 0, 1, 0 ) ) :
+			for fromTexture in ( True, False ) :
+				with self.subTest( uDirection = uDirection, fromTexture = fromTexture ) :
+					# Tilted 30 degrees towards the light from +U, and 90 degrees
+					# away from the light from -U.
+					self.assertAlmostEqual( render( uDirection, fromTexture, uDirection ), math.cos( math.radians( 30 ) ) / math.pi, delta = 0.02 )
+					self.assertLess( render( uDirection, fromTexture, -uDirection ), 0.01 )
+
 	def testArrayConnections( self ) :
 
 		with IECoreRenderManTest.RileyCapture() as capture :
