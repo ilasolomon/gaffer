@@ -43,6 +43,11 @@ conflict resolutions), and the later commits build on it.
   plain binding, in Cycles, Arnold and RenderMan. Bindings without a purpose take precedence.
 - MaterialX `translucent_bsdf` (used by `standard_surface` for `thin_walled` subsurface) is
   implemented with Cycles' `translucent` closure. Before, it rendered black.
+- RenderMan only reads `.tex` textures made by `txmake`. Other images (EXR, PNG, ...), as USD
+  and MaterialX files usually reference, are converted with `txmake` into a cache and reused until
+  the source changes, including `<UDIM>` tiles and dome light maps. The cache is
+  `$GAFFERRENDERMAN_TEXTURE_CACHE`, or `gafferRenderManTextures` in the temporary directory; set the
+  variable to an empty string to turn the conversion off.
 - `UsdPreviewSurface` `opacityMode` defaults to `presence`.
 - `surfaceshader` struct inputs (eg. `mix_surfaceshader`) are connected.
 - Fixed OSL code generation signatures for MaterialX 1.39, and dropped Cycles 5.2-only sockets

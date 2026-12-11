@@ -37,6 +37,7 @@
 #include "IECoreRenderMan/ShaderNetworkAlgo.h"
 
 #include "ParamListAlgo.h"
+#include "TextureAlgo.h"
 
 #include "IECoreScene/ShaderNetworkAlgo.h"
 #include "IECoreMaterialX/ShaderNetworkAlgo.h"
@@ -902,6 +903,65 @@ T parameterValue( const Shader *shader, InternedString parameterName, const T &d
 	return defaultValue;
 }
 
+// RenderMan only reads textures made by `txmake`, so other images are converted.
+// Shader name, parameter name, and whether the texture is an environment map.
+const vector<tuple<InternedString, InternedString, bool>> g_textureParameters = {
+	{ "PxrTexture", "filename", false },
+	{ "PxrNormalMap", "filename", false },
+	{ "PxrBump", "filename", false },
+	{ "PxrMultiTexture", "filename0", false },
+	{ "PxrMultiTexture", "filename1", false },
+	{ "PxrMultiTexture", "filename2", false },
+	{ "PxrMultiTexture", "filename3", false },
+	{ "PxrMultiTexture", "filename4", false },
+	{ "PxrMultiTexture", "filename5", false },
+	{ "PxrMultiTexture", "filename6", false },
+	{ "PxrMultiTexture", "filename7", false },
+	{ "PxrMultiTexture", "filename8", false },
+	{ "PxrMultiTexture", "filename9", false },
+	{ "PxrRectLight", "lightColorMap", false },
+	{ "PxrDomeLight", "lightColorMap", true },
+};
+
+void convertTextures( ShaderNetwork *network )
+{
+	vector<pair<InternedString, ShaderPtr>> newShaders;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		ShaderPtr newShader;
+		for( const auto &[shaderName, parameterName, environment] : g_textureParameters )
+		{
+			if( shader->getName() != shaderName.string() )
+			{
+				continue;
+			}
+			auto fileName = shader->parametersData()->member<StringData>( parameterName );
+			if( !fileName )
+			{
+				continue;
+			}
+			const string texture = TextureAlgo::textureFileName( fileName->readable(), environment );
+			if( texture != fileName->readable() )
+			{
+				if( !newShader )
+				{
+					newShader = shader->copy();
+				}
+				newShader->parameters()[parameterName] = new StringData( texture );
+			}
+		}
+		if( newShader )
+		{
+			newShaders.push_back( { handle, newShader } );
+		}
+	}
+
+	for( auto &[handle, shader] : newShaders )
+	{
+		network->setShader( handle, std::move( shader ) );
+	}
+}
+
 void correctParameters( ShaderNetwork *network )
 {
 	const Shader *shader = network->outputShader();
@@ -929,6 +989,7 @@ ShaderNetworkPtr preprocessedNetwork( const IECoreScene::ShaderNetwork *shaderNe
 	IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( result.get(), "renderman", false );
 	IECoreRenderMan::ShaderNetworkAlgo::resolveVStructs( result.get() );
 	IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( result.get() );
+	convertTextures( result.get() );
 
 	return result;
 }
