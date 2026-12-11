@@ -680,6 +680,65 @@ class RendererTest( GafferTest.TestCase ) :
 				image = OpenImageIO.ImageBuf( fileName )
 				self.assertEqual( image.getpixel( 320, 240, 0 ), ( expected.r, expected.g, expected.b, 1.0 ) )
 
+	def testTextureConversion( self ) :
+
+		# RenderMan only reads textures made by `txmake`, so other images are
+		# converted automatically, into the cache named by GAFFERRENDERMAN_TEXTURE_CACHE.
+
+		cache = self.temporaryDirectory() / "textureCache"
+		os.environ["GAFFERRENDERMAN_TEXTURE_CACHE"] = str( cache )
+
+		images = {}
+		for extension in [ "exr", "png" ] :
+			images[extension] = self.temporaryDirectory() / "grey.{}".format( extension )
+			image = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 16, 16, 3, OpenImageIO.FLOAT ) )
+			OpenImageIO.ImageBufAlgo.fill( image, ( 0.5, 0.5, 0.5 ) )
+			image.write( str( images[extension] ) )
+
+		for extension, imageShader, emissionParameter in [
+			( "exr", "ND_image_color3", "emission_color" ),
+			( "png", "ND_image_color3", "emission_color" ),
+			( "exr", "ND_image_float", "emission" ),
+		] :
+			with self.subTest( extension = extension, imageShader = imageShader ) :
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = str( self.temporaryDirectory() / "test.exr" )
+				renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+				renderer.object(
+					"sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( {
+						"mtlx:surface" : IECoreScene.ShaderNetwork(
+							shaders = {
+								"image" : IECoreScene.Shader( imageShader, "shader", { "file" : str( images[extension] ) } ),
+								"surface" : IECoreScene.Shader(
+									"ND_standard_surface_surfaceshader", "surface",
+									{ "base" : 0.0, "specular" : 0.0, "emission" : 1.0 }
+								),
+							},
+							connections = [ ( ( "image", "out" ), ( "surface", emissionParameter ) ) ],
+							output = "surface",
+						),
+					} ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				image = OpenImageIO.ImageBuf( fileName )
+				for channel in range( 3 ) :
+					self.assertAlmostEqual( image.getpixel( 320, 240, 0 )[channel], 0.5, delta = 0.01 )
+
+				self.assertEqual(
+					len( list( cache.glob( "*/grey.{}.tex".format( extension ) ) ) ), 1
+				)
+
 	def testArrayConnections( self ) :
 
 		with IECoreRenderManTest.RileyCapture() as capture :

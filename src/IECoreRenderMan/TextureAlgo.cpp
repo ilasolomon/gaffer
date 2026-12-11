@@ -1,0 +1,267 @@
+//////////////////////////////////////////////////////////////////////////
+//
+//  Copyright (c) 2026, Gaffer contributors. All rights reserved.
+//
+//  Redistribution and use in source and binary forms, with or without
+//  modification, are permitted provided that the following conditions are
+//  met:
+//
+//      * Redistributions of source code must retain the above
+//        copyright notice, this list of conditions and the following
+//        disclaimer.
+//
+//      * Redistributions in binary form must reproduce the above
+//        copyright notice, this list of conditions and the following
+//        disclaimer in the documentation and/or other materials provided with
+//        the distribution.
+//
+//      * Neither the name of John Haddon nor the names of
+//        any other contributors to this software may be used to endorse or
+//        promote products derived from this software without specific prior
+//        written permission.
+//
+//  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+//  IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+//  THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+//  PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+//  CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+//  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+//  PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+//  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+//  LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+//  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+//  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+//////////////////////////////////////////////////////////////////////////
+
+#include "TextureAlgo.h"
+
+#include "IECore/MessageHandler.h"
+#include "IECore/MurmurHash.h"
+
+#include "boost/algorithm/string/case_conv.hpp"
+#include "boost/algorithm/string/predicate.hpp"
+#include "boost/filesystem.hpp"
+#include "boost/process.hpp"
+
+#include "fmt/format.h"
+
+#include <algorithm>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+using namespace std;
+namespace fs = boost::filesystem;
+namespace bp = boost::process;
+
+namespace
+{
+
+const string g_udimToken = "<UDIM>";
+
+// Images that `txmake` can read. Anything else (`.tex` included) is passed
+// through untouched.
+const unordered_set<string> g_convertibleExtensions = {
+	".exr", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".tga", ".hdr", ".bmp"
+};
+
+bool convertible( const fs::path &path )
+{
+	return g_convertibleExtensions.count( boost::algorithm::to_lower_copy( path.extension().string() ) );
+}
+
+// Returns the cache directory, or an empty path if conversion is turned off.
+fs::path cacheDirectory()
+{
+	if( const char *c = getenv( "GAFFERRENDERMAN_TEXTURE_CACHE" ) )
+	{
+		return fs::path( c );
+	}
+	return fs::temp_directory_path() / "gafferRenderManTextures";
+}
+
+fs::path txmake()
+{
+	const char *rmanTree = getenv( "RMANTREE" );
+	if( !rmanTree )
+	{
+		return fs::path();
+	}
+#ifdef _WIN32
+	return fs::path( rmanTree ) / "bin" / "txmake.exe";
+#else
+	return fs::path( rmanTree ) / "bin" / "txmake";
+#endif
+}
+
+std::mutex g_mutex;
+// Guarded by `g_mutex`.
+unordered_map<string, shared_ptr<std::mutex>> g_fileMutexes;
+
+shared_ptr<std::mutex> fileMutex( const string &fileName )
+{
+	std::lock_guard lock( g_mutex );
+	auto &m = g_fileMutexes[fileName];
+	if( !m )
+	{
+		m = make_shared<std::mutex>();
+	}
+	return m;
+}
+
+// Converts `source` to `destination` unless `destination` is already up to
+// date. Returns true on success.
+bool convert( const fs::path &source, const fs::path &destination, bool environment, bool udim )
+{
+	shared_ptr<std::mutex> m = fileMutex( destination.string() );
+	std::lock_guard lock( *m );
+
+	boost::system::error_code ec;
+	const std::time_t sourceTime = fs::last_write_time( source, ec );
+	if( ec )
+	{
+		// Missing file. Leave it to RenderMan to report, as it would for any
+		// other missing texture.
+		return false;
+	}
+
+	if( fs::exists( destination ) && fs::last_write_time( destination, ec ) >= sourceTime && !ec )
+	{
+		return true;
+	}
+
+	const fs::path txmakePath = txmake();
+	if( txmakePath.empty() || !fs::exists( txmakePath ) )
+	{
+		IECore::msg( IECore::Msg::Warning, "IECoreRenderMan", fmt::format( "Unable to convert texture \"{}\" because `txmake` was not found. Check that RMANTREE is set.", source.string() ) );
+		return false;
+	}
+
+	fs::create_directories( destination.parent_path(), ec );
+	// Write to a temporary file and rename, so that other processes sharing the
+	// cache never see a partially written texture.
+	const fs::path temporary = destination.parent_path() / fs::unique_path( destination.filename().string() + ".%%%%%%%%.tmp" );
+
+	vector<string> arguments;
+	if( environment )
+	{
+		arguments.push_back( "-envlatl" );
+	}
+	else
+	{
+		// MaterialX's default address mode is `periodic`. UDIM tiles are clamped
+		// so they don't bleed into each other at the tile edges.
+		arguments.insert( arguments.end(), { "-mode", udim ? "clamp" : "periodic" } );
+	}
+	arguments.push_back( source.string() );
+	arguments.push_back( temporary.string() );
+
+	int exitCode = -1;
+	string output;
+	try
+	{
+		bp::ipstream outputStream;
+		bp::child child( txmakePath.string(), bp::args( arguments ), ( bp::std_out & bp::std_err ) > outputStream );
+		string line;
+		while( std::getline( outputStream, line ) )
+		{
+			output += line + "\n";
+		}
+		child.wait();
+		exitCode = child.exit_code();
+	}
+	catch( const std::exception &e )
+	{
+		output = e.what();
+	}
+
+	if( exitCode != 0 || !fs::exists( temporary ) )
+	{
+		fs::remove( temporary, ec );
+		IECore::msg( IECore::Msg::Warning, "IECoreRenderMan", fmt::format( "Unable to convert texture \"{}\" with `txmake` : {}", source.string(), output ) );
+		return false;
+	}
+
+	fs::rename( temporary, destination, ec );
+	if( ec )
+	{
+		fs::remove( temporary, ec );
+		IECore::msg( IECore::Msg::Warning, "IECoreRenderMan", fmt::format( "Unable to write texture \"{}\" : {}", destination.string(), ec.message() ) );
+		return false;
+	}
+
+	return true;
+}
+
+string convertedFileName( const string &fileName, bool environment )
+{
+	const fs::path path = fs::absolute( fs::path( fileName ) );
+	if( !convertible( path ) )
+	{
+		return fileName;
+	}
+
+	const fs::path cache = cacheDirectory();
+	if( cache.empty() )
+	{
+		return fileName;
+	}
+
+	// Textures from each source directory go in a directory of their own, keeping
+	// their file names (plus `.tex`) so that `<UDIM>` still works.
+	IECore::MurmurHash h;
+	h.append( path.parent_path().string() );
+	h.append( environment );
+	const fs::path destinationDirectory = cache / h.toString();
+	const string sourceName = path.filename().string();
+
+	const size_t udimPosition = sourceName.find( g_udimToken );
+	if( udimPosition == string::npos )
+	{
+		const fs::path destination = destinationDirectory / ( sourceName + ".tex" );
+		return convert( path, destination, environment, /* udim = */ false ) ? destination.string() : fileName;
+	}
+
+	// Convert every tile matching the `<UDIM>` pattern.
+	const string prefix = sourceName.substr( 0, udimPosition );
+	const string suffix = sourceName.substr( udimPosition + g_udimToken.size() );
+	boost::system::error_code ec;
+	size_t numTiles = 0;
+	for( fs::directory_iterator it( path.parent_path(), ec ), eIt; !ec && it != eIt; it.increment( ec ) )
+	{
+		const string name = it->path().filename().string();
+		if(
+			name.size() != prefix.size() + 4 + suffix.size() ||
+			!boost::starts_with( name, prefix ) || !boost::ends_with( name, suffix ) ||
+			!std::all_of( name.begin() + prefix.size(), name.begin() + prefix.size() + 4, ::isdigit )
+		)
+		{
+			continue;
+		}
+		if( !convert( it->path(), destinationDirectory / ( name + ".tex" ), environment, /* udim = */ true ) )
+		{
+			return fileName;
+		}
+		numTiles++;
+	}
+
+	if( !numTiles )
+	{
+		return fileName;
+	}
+	return ( destinationDirectory / ( sourceName + ".tex" ) ).string();
+}
+
+} // namespace
+
+string IECoreRenderMan::TextureAlgo::textureFileName( const string &fileName, bool environment )
+{
+	if( fileName.empty() )
+	{
+		return fileName;
+	}
+	return convertedFileName( fileName, environment );
+}
