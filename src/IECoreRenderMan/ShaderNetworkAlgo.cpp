@@ -1501,7 +1501,6 @@ const InternedString g_bumpScaleParameter( "bumpScale" );
 
 const InternedString g_tangentParameter( "tangent" );
 const InternedString g_bitangentParameter( "bitangent" );
-const InternedString g_flipYParameter( "flipY" );
 
 const std::vector<std::string> g_mtlxImageShaders = {
 	g_mtlxImageFloatShader.string(),
@@ -2060,9 +2059,16 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 		{
 			newShader = new Shader( "PxrNormalMap", "osl:shader" );
 
-			transferUSDParameter( shaderNetwork, handle, shader.get(), g_inParameter, newShader.get(), g_inputRGBParameter, V3f( 0.0f ) );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_inParameter, newShader.get(), g_inputRGBParameter, V3f( 0.5f, 0.5f, 1.0f ) );
+			// `in` is a `vector3`, but `inputRGB` is a `color`, which RenderMan
+			// won't take a vector value for.
+			const V3f in = static_cast<const V3fData *>( newShader->parameters()[g_inputRGBParameter].get() )->readable();
+			newShader->parameters()[g_inputRGBParameter] = new Color3fData( Color3f( in.x, in.y, in.z ) );
 			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_bumpScaleParameter, 1.0f );
-			newShader->parameters()[g_flipYParameter] = new IntData( 1 );
+			// MaterialX normal maps follow the OpenGL convention : +Y is along
+			// increasing V. The default `Custom` orientation inverts both X
+			// and Y with respect to that, even with `flipY` set.
+			newShader->parameters()[g_orientationParameter] = new IntData( 0 );
 
 			if( const ShaderNetwork::Parameter tangentInput = shaderNetwork->input( { handle, g_tangentParameter } ) )
 			{
