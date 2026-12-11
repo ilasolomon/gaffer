@@ -517,6 +517,8 @@ const std::vector<std::pair<std::string, std::string>> g_gafferOSLImplementation
 	{ "IM_image_vector2_genosl", "gaffer/genosl/mx_image_vector2.osl" },
 	{ "IM_image_vector3_genosl", "gaffer/genosl/mx_image_vector3.osl" },
 	{ "IM_image_vector4_genosl", "gaffer/genosl/mx_image_vector4.osl" },
+	// Implemented inline by MaterialX, with a closure that Cycles doesn't provide.
+	{ "IM_translucent_bsdf_genosl", "gaffer/genosl/mx_translucent_bsdf.osl" },
 };
 
 const InternedString g_fileColorspaceParameterName( "file_colorspace" );
@@ -714,6 +716,12 @@ void useGafferOSLImplementations( mx::DocumentPtr mxDoc )
 		if( mx::ImplementationPtr implementation = mxDoc->getImplementation( implementationName ) )
 		{
 			implementation->setFile( file );
+			if( implementation->hasAttribute( "sourcecode" ) )
+			{
+				// Replace an inline implementation with the function named after the file.
+				implementation->removeAttribute( "sourcecode" );
+				implementation->setFunction( mx::FilePath( file ).getBaseName().substr( 0, mx::FilePath( file ).getBaseName().size() - 4 ) );
+			}
 		}
 	}
 }
