@@ -640,6 +640,46 @@ class RendererTest( GafferTest.TestCase ) :
 				image = OpenImageIO.ImageBuf( fileName )
 				self.assertEqual( image.getpixel( 320, 240, 0 ), ( 1.0, 0.5, 0.25, 1.0 ) )
 
+	def testFullPurposeSurfaceFallback( self ) :
+
+		# USD material bindings with the `full` purpose are loaded with a `:full`
+		# suffix. They are used when there is no plain surface assignment.
+
+		def constant( color ) :
+			return IECoreScene.ShaderNetwork(
+				shaders = { "output" : IECoreScene.Shader( "PxrConstant", "ri:surface", { "emitColor" : color } ) },
+				output = "output",
+			)
+
+		red = imath.Color3f( 1, 0, 0 )
+		green = imath.Color3f( 0, 1, 0 )
+
+		for attributes, expected in [
+			( { "ri:surface:full" : constant( red ) }, red ),
+			( { "ri:surface" : constant( green ), "ri:surface:full" : constant( red ) }, green ),
+		] :
+			with self.subTest( attributes = sorted( attributes.keys() ) ) :
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = str( self.temporaryDirectory() / "test.exr" )
+				renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+				renderer.object(
+					"sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( attributes ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				image = OpenImageIO.ImageBuf( fileName )
+				self.assertEqual( image.getpixel( 320, 240, 0 ), ( expected.r, expected.g, expected.b, 1.0 ) )
+
 	def testArrayConnections( self ) :
 
 		with IECoreRenderManTest.RileyCapture() as capture :

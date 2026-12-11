@@ -1269,20 +1269,35 @@ IECoreScene::ConstShaderNetworkPtr g_facingRatio = []() {
 
 } ();
 
-const std::vector<IECore::InternedString> g_surfaceShaderAttributeNames = {
+// Returns `names` followed by the same names with the `:full` suffix. USD material
+// bindings with the `full` purpose are loaded by IECoreUSD with that suffix (eg.
+// `mtlx:surface:full`), and are what a final render should use when there is no
+// all-purpose binding (Houdini often binds by purpose only). Plain names come first,
+// so that shaders assigned in Gaffer win over purpose bindings loaded from USD.
+std::vector<IECore::InternedString> withFullPurpose( std::initializer_list<IECore::InternedString> names )
+{
+	std::vector<IECore::InternedString> result( names );
+	for( const auto &name : names )
+	{
+		result.push_back( name.string() + ":full" );
+	}
+	return result;
+}
+
+const std::vector<IECore::InternedString> g_surfaceShaderAttributeNames = withFullPurpose( {
 	"ai:surface",
 	"osl:surface",
 	/// \todo Remove support for interpreting "osl:shader" as a surface shader assignment.
 	"osl:shader",
 	"mtlx:surface",
 	"surface"
-};
+} );
 
-const std::vector<IECore::InternedString> g_volumeShaderAttributeNames = {
+const std::vector<IECore::InternedString> g_volumeShaderAttributeNames = withFullPurpose( {
 	"ai:volume",
 	"mtlx:volume",
 	"volume"
-};
+} );
 
 const std::vector<IECore::InternedString> g_filterMapAttributeNames = { "ai:filtermap" };
 const std::vector<IECore::InternedString> g_uvRemapAttributeNames = { "ai:uv_remap" };

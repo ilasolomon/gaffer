@@ -274,6 +274,46 @@ class RendererTest( GafferTest.TestCase ) :
 				self.assertTrue( parts[1] in shader1.shaders() or parts[1] in shader2.shaders() )
 				self.assertRegex( parts[2], "[a-f0-9]{32}" )
 
+	def testFullPurposeSurfaceFallback( self ) :
+
+		# USD material bindings with the `full` purpose are loaded with a `:full`
+		# suffix. They are used when there is no plain surface assignment.
+
+		r = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"Arnold",
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription,
+			str( self.temporaryDirectory() / "test.ass" )
+		)
+
+		def flat( handle ) :
+			return IECoreScene.ShaderNetwork( { handle : IECoreScene.Shader( "flat" ) }, output = ( handle, "out" ) )
+
+		for name, attributes in [
+			( "fullOnly", { "ai:surface:full" : flat( "fullShader" ) } ),
+			( "genericFullOnly", { "surface:full" : flat( "genericFullShader" ) } ),
+			( "plainAndFull", { "ai:surface" : flat( "plainShader" ), "ai:surface:full" : flat( "fullShader" ) } ),
+		] :
+			r.object(
+				name,
+				IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) ),
+				r.attributes( IECore.CompoundObject( attributes ) )
+			)
+
+		r.render()
+		del r
+
+		with IECoreArnold.UniverseBlock( writable = True ) as universe :
+
+			arnold.AiSceneLoad( universe, str( self.temporaryDirectory() / "test.ass" ), None )
+			for name, handle in [
+				( "fullOnly", "fullShader" ),
+				( "genericFullOnly", "genericFullShader" ),
+				( "plainAndFull", "plainShader" ),
+			] :
+				shape = arnold.AiNodeLookUpByName( universe, name )
+				shader = arnold.AiNodeGetPtr( shape, "shader" )
+				self.assertEqual( arnold.AiNodeGetName( shader ).split( ":" )[1], handle )
+
 	def testShaderConnections( self ) :
 
 		r = GafferScene.Private.IECoreScenePreview.Renderer.create(
