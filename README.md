@@ -1,13 +1,14 @@
 ![Gaffer Logo](resources/GafferLogo.svg)
 
 > [!NOTE]
-> **This is the `materialx-1.7.6.0` branch of a personal fork, not an official Gaffer release.**
-> It is a step towards a MaterialX-centric look-dev tool built on Gaffer : Gaffer 1.7.6.0 plus
+> **This is the `materialx-1.7.8.0` branch of a personal fork, not an official Gaffer release.**
+> It is a step towards a MaterialX-centric look-dev tool built on Gaffer : Gaffer 1.7.8.0 plus
 > MaterialX shading, rendered with Cycles. See [About this branch](#about-this-branch) below.
 
 ## About this branch ##
 
-Based on upstream Gaffer tag `1.7.6.0`.
+Based on upstream Gaffer tag `1.7.8.0`. The work started on `1.7.6.0` (branch
+`materialx-1.7.6.0`) and was rebased onto 1.7.8.0, which uses the same dependencies (Cycles 5.1.0).
 
 ### Credit ###
 
@@ -17,7 +18,7 @@ from the "MaterialX WIP" commit on
 (`cf0892356`). It was rebased onto 1.7.6.0 here (the first commit on this branch, which lists the
 conflict resolutions), and the later commits build on it.
 
-### What differs from Gaffer 1.7.6.0 ###
+### What differs from Gaffer 1.7.8.0 ###
 
 **MaterialX (from boberfly's commit)**
 
