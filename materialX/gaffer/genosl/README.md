@@ -32,3 +32,13 @@ Cycles doesn't provide that closure (OSL reports "Closure 'translucent_bsdf' is
 not supported by the current renderer" and the surface renders black), so this
 uses Cycles' `translucent()` closure instead. `standard_surface` uses it for
 `thin_walled` subsurface.
+
+`layer_bsdf`
+------------
+
+`mx_layer_bsdf.osl` replaces MaterialX's inline `layer( top, base )`. When OSL's
+optimiser folds the base to an empty closure, Cycles crashes dereferencing it in
+`flatten_closure_tree()` (Cycles 5.1.0 handles an empty top, but not an empty
+base). `standard_surface` with a `base` of exactly 0 did this, through its
+diffuse layer, and Gaffer used to work around it by clamping `base` to 0.0001.
+A layer over nothing is just the top layer, so the override returns that.
