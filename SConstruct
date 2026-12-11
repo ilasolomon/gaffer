@@ -1515,6 +1515,7 @@ libraries = {
 	},
 
 	"IECoreRenderManTest" : {
+		"additionalFiles" : glob.glob( "python/IECoreRenderManTest/volumes/*" ),
 		"requiredOptions" : [ "RENDERMAN_ROOT" ],
 		"installRoot" : renderManInstallRoot,
 	},

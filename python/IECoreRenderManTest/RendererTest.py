@@ -36,6 +36,7 @@
 
 import math
 import os
+import pathlib
 import time
 import unittest
 import random
@@ -3383,7 +3384,7 @@ class RendererTest( GafferTest.TestCase ) :
 
 		sphere = renderer.object(
 			"sphere",
-			IECoreVDB.VDBObject( "./python/GafferArnoldTest/volumes/sphere.vdb" ),
+			IECoreVDB.VDBObject( str( pathlib.Path( __file__ ).parent / "volumes" / "sphere.vdb" ) ),
 			renderer.attributes( IECore.CompoundObject( {
 				"ri:surface" : IECoreScene.ShaderNetwork(
 					shaders = {
