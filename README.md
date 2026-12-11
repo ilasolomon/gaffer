@@ -56,6 +56,13 @@ conflict resolutions), and the later commits build on it.
 - `surfaceshader` struct inputs (eg. `mix_surfaceshader`) are connected.
 - Fixed OSL code generation signatures for MaterialX 1.39, and dropped Cycles 5.2-only sockets
   when building against Cycles 5.1.
+- MaterialX normal maps and bump follow the UVs in Cycles. MaterialX's OSL defaults for tangents
+  (`dPdu`/`dPdv`) and for the texture coordinates inside `bump` (`u`/`v`) follow each triangle in
+  Cycles, not the UVs. At render time, unconnected `Tworld`/`Bworld` inputs are connected to
+  MikkTSpace tangents that Cycles computes from the FaceVarying `uv` (or `uv.tangent` and
+  `uv.tangent_sign` if the mesh has them), and `bump` is expanded into its `heighttonormal` and
+  `normalmap` nodes so it gets the UVs too. Surface shaders only get tangents when a specular or coat
+  anisotropy is used. Meshes without FaceVarying `uv` get no tangent.
 - Regression test for `user:` and `render:` attributes of a type Cycles doesn't support (eg.
   strings, such as Houdini's `render:visualizer`). Gaffer 1.7.8.0 fixed them being passed to Cycles
   unnamed (#6315), which in OSL mode could make lookups of geometry attributes like `uv` fail,

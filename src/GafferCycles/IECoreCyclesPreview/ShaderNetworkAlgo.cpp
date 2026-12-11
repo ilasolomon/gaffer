@@ -67,6 +67,8 @@ IECORE_PUSH_DEFAULT_VISIBILITY
 #include "util/version.h"
 IECORE_POP_DEFAULT_VISIBILITY
 
+#include "OSL/oslquery.h"
+
 #include "fmt/format.h"
 
 #include <filesystem>
@@ -102,7 +104,179 @@ ShaderSearchPathCache g_shaderSearchPathCache( shaderCacheGetter, 10000 );
 
 using ShaderMap = boost::unordered_map<ShaderNetwork::Parameter, ccl::ShaderNode *>;
 
-ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, const IECoreScene::ShaderNetwork *shaderNetwork, const std::string &namePrefix, ccl::Scene *scene, ccl::ShaderGraph *shaderGraph, ShaderMap &converted )
+// MaterialX default geometric properties
+// ======================================
+//
+// MaterialX's OSL code generator tags inputs that default to a geometric property
+// with `mtlx_defaultgeomprop` metadata, eg. `"Tworld"` for the `tangent` input of
+// `ND_normalmap`. When such an input is unconnected, the OSL code falls back to its
+// own default, which is `dPdu` for `Tworld` and `dPdv` for `Bworld`. In Cycles
+// those follow the parameterisation of each triangle rather than the UVs, so
+// normal maps (and anisotropy) point in arbitrary directions.
+//
+// Cycles 5.2 connects some of these inputs itself, but Cycles 5.1 only
+// recognises the old `defaultgeomprop` name, and even 5.2 uses the radial
+// `geometry.Tangent`, which isn't derived from the UVs either. So at render
+// time we connect unconnected `Tworld` and `Bworld` inputs to a UV tangent
+// frame built from Cycles' own nodes. Cycles then computes MikkTSpace tangents
+// for meshes that use the shader, from their FaceVarying `uv`, unless the mesh
+// provides `uv.tangent` and `uv.tangent_sign` itself.
+
+struct GeomPropDefaults
+{
+	// Pairs of input name and default geometric property.
+	std::vector<std::pair<std::string, std::string>> inputs;
+	// True for shaders that output closures (ie. surface shaders).
+	bool closure = false;
+};
+
+using GeomPropDefaultsPtr = std::shared_ptr<const GeomPropDefaults>;
+
+GeomPropDefaultsPtr geomPropDefaultsGetter( const std::string &shaderFileName, size_t &cost )
+{
+	cost = 1;
+	auto result = std::make_shared<GeomPropDefaults>();
+	OSL::OSLQuery query;
+	if( !query.open( shaderFileName ) )
+	{
+		return result;
+	}
+
+	for( size_t i = 0; i < query.nparams(); ++i )
+	{
+		const OSL::OSLQuery::Parameter *parameter = query.getparam( i );
+		if( parameter->isoutput )
+		{
+			result->closure = result->closure || parameter->isclosure;
+			continue;
+		}
+		for( const auto &metadata : parameter->metadata )
+		{
+			if( metadata.name == "mtlx_defaultgeomprop" && metadata.type == OIIO::TypeDesc::STRING && metadata.sdefault.size() )
+			{
+				result->inputs.push_back( { parameter->name.string(), metadata.sdefault[0].string() } );
+			}
+		}
+	}
+
+	return result;
+}
+
+using GeomPropDefaultsCache = IECore::LRUCache<std::string, GeomPropDefaultsPtr>;
+GeomPropDefaultsCache g_geomPropDefaultsCache( geomPropDefaultsGetter, 10000 );
+
+// A world space UV tangent frame, shared by all the nodes of a graph.
+struct TangentFrame
+{
+
+	ccl::ShaderOutput *tangent( ccl::ShaderGraph *graph )
+	{
+		if( !m_tangent )
+		{
+			// Orthogonal to the shading normal, like the `tangent` input of
+			// Cycles' `normal_map`.
+			auto tangentNode = graph->create_node<ccl::TangentNode>();
+			tangentNode->set_direction_type( ccl::NODE_TANGENT_UVMAP );
+			m_tangent = tangentNode->output( "Tangent" );
+		}
+		return m_tangent;
+	}
+
+	ccl::ShaderOutput *bitangent( ccl::ShaderGraph *graph )
+	{
+		if( !m_bitangent )
+		{
+			// `tangent_sign * cross( N, T )`, the MikkTSpace bitangent, as used by
+			// Cycles' `normal_map`.
+			auto sign = graph->create_node<ccl::AttributeNode>();
+			sign->set_attribute( ccl::ustring( "tangent_sign" ) );
+			auto geometry = graph->create_node<ccl::GeometryNode>();
+			auto cross = graph->create_node<ccl::VectorMathNode>();
+			cross->set_math_type( ccl::NODE_VECTOR_MATH_CROSS_PRODUCT );
+			graph->connect( geometry->output( "Normal" ), cross->input( "Vector1" ) );
+			graph->connect( tangent( graph ), cross->input( "Vector2" ) );
+			auto scale = graph->create_node<ccl::VectorMathNode>();
+			scale->set_math_type( ccl::NODE_VECTOR_MATH_SCALE );
+			graph->connect( cross->output( "Vector" ), scale->input( "Vector1" ) );
+			graph->connect( sign->output( "Fac" ), scale->input( "Scale" ) );
+			m_bitangent = scale->output( "Vector" );
+		}
+		return m_bitangent;
+	}
+
+	private :
+
+		ccl::ShaderOutput *m_tangent = nullptr;
+		ccl::ShaderOutput *m_bitangent = nullptr;
+
+};
+
+// Surface shaders only use their tangent for anisotropic specular, and computing
+// tangents has a cost for every mesh using the shader. So we only provide them
+// when an anisotropy that depends on the tangent is non-zero or connected. Scattering
+// anisotropies are phase function parameters, which don't.
+bool usesTangent( const IECoreScene::Shader *shader, const IECoreScene::ShaderNetwork *shaderNetwork, const ShaderNetwork::Parameter &shaderParameter )
+{
+	for( const auto &[name, value] : shader->parameters() )
+	{
+		const std::string &n = name.string();
+		if(
+			!boost::ends_with( n, "nisotropy" ) ||
+			boost::icontains( n, "scatter" ) || boost::icontains( n, "subsurface" )
+		)
+		{
+			continue;
+		}
+		const FloatData *f = runTimeCast<const FloatData>( value.get() );
+		if( ( f && f->readable() != 0.0f ) || shaderNetwork->input( { shaderParameter.shader, name } ) )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void connectGeomPropDefaults( ccl::ShaderNode *node, const std::string &shaderFileName, const IECoreScene::Shader *shader, const IECoreScene::ShaderNetwork *shaderNetwork, const ShaderNetwork::Parameter &shaderParameter, ccl::ShaderGraph *shaderGraph, TangentFrame &tangentFrame )
+{
+	const GeomPropDefaultsPtr defaults = g_geomPropDefaultsCache.get( shaderFileName );
+	if( defaults->inputs.empty() )
+	{
+		return;
+	}
+
+	bool checkedTangentUse = false;
+	bool tangentUsed = true;
+	for( const auto &[inputName, geomProp] : defaults->inputs )
+	{
+		if( geomProp != "Tworld" && geomProp != "Bworld" )
+		{
+			continue;
+		}
+
+		ccl::ShaderInput *input = node->input( ccl::ustring( inputName ) );
+		if( !input || input->link )
+		{
+			continue;
+		}
+
+		if( defaults->closure && !checkedTangentUse )
+		{
+			tangentUsed = usesTangent( shader, shaderNetwork, shaderParameter );
+			checkedTangentUse = true;
+		}
+		if( !tangentUsed )
+		{
+			return;
+		}
+
+		shaderGraph->connect(
+			geomProp == "Tworld" ? tangentFrame.tangent( shaderGraph ) : tangentFrame.bitangent( shaderGraph ),
+			input
+		);
+	}
+}
+
+ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, const IECoreScene::ShaderNetwork *shaderNetwork, const std::string &namePrefix, ccl::Scene *scene, ccl::ShaderGraph *shaderGraph, ShaderMap &converted, TangentFrame &tangentFrame )
 {
 	// Reuse previously created node if we can.
 	const IECoreScene::Shader *shader = shaderNetwork->getShader( outputParameter.shader );
@@ -125,11 +299,12 @@ ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, c
 		( !boost::starts_with( shader->getType(), "cycles:" ) && !nodeType )
 	;
 
+	std::string shaderFileName;
 	if( isOSLShader )
 	{
 		if( scene->shader_manager->use_osl() )
 		{
-			std::string shaderFileName = g_shaderSearchPathCache.get( shader->getName() );
+			shaderFileName = g_shaderSearchPathCache.get( shader->getName() );
 			node = ccl::OSLShaderManager::osl_node( shaderGraph, scene, shaderFileName.c_str() );
 		}
 		else
@@ -233,7 +408,7 @@ ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, c
 
 	for( const auto &connection : shaderNetwork->inputConnections( outputParameter.shader ) )
 	{
-		ccl::ShaderNode *sourceNode = convertWalk( connection.source, shaderNetwork, namePrefix, scene, shaderGraph, converted );
+		ccl::ShaderNode *sourceNode = convertWalk( connection.source, shaderNetwork, namePrefix, scene, shaderGraph, converted, tangentFrame );
 		if( !sourceNode )
 		{
 			continue;
@@ -252,6 +427,11 @@ ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, c
 				shaderGraph->connect( shaderOutput, shaderInput );
 			}
 		}
+	}
+
+	if( isOSLShader )
+	{
+		connectGeomPropDefaults( node, shaderFileName, shader, shaderNetwork, outputParameter, shaderGraph, tangentFrame );
 	}
 
 	return node;
@@ -434,6 +614,9 @@ std::unique_ptr<ccl::ShaderGraph> convertGraph( const IECoreScene::ShaderNetwork
 {
 	std::unique_ptr<ccl::ShaderGraph> graph = std::make_unique<ccl::ShaderGraph>();
 
+	// Shared by the surface, displacement and volume networks.
+	TangentFrame tangentFrame;
+
 	using NamedNetwork = std::pair<std::string, const IECoreScene::ShaderNetwork *>;
 	for( const auto &[name, network] : { NamedNetwork( "surface", surfaceShader ), NamedNetwork( "displacement", displacementShader ), NamedNetwork( "volume", volumeShader ) } )
 	{
@@ -476,7 +659,7 @@ std::unique_ptr<ccl::ShaderGraph> convertGraph( const IECoreScene::ShaderNetwork
 			toConvert.get(), scene->shader_manager->use_osl() ? "cycles:" : ""
 		);
 		ShaderMap converted;
-		ccl::ShaderNode *node = convertWalk( toConvert->getOutput(), toConvert.get(), namePrefix, scene, graph.get(), converted );
+		ccl::ShaderNode *node = convertWalk( toConvert->getOutput(), toConvert.get(), namePrefix, scene, graph.get(), converted, tangentFrame );
 
 		if( node )
 		{
@@ -495,7 +678,8 @@ std::unique_ptr<ccl::ShaderGraph> convertGraph( const IECoreScene::ShaderNetwork
 void convertAOV( const IECoreScene::ShaderNetwork *shaderNetwork, ccl::ShaderGraph *graph, ccl::Scene *scene, const std::string &namePrefix )
 {
 	ShaderMap converted;
-	convertWalk( shaderNetwork->getOutput(), shaderNetwork, namePrefix, scene, graph, converted );
+	TangentFrame tangentFrame;
+	convertWalk( shaderNetwork->getOutput(), shaderNetwork, namePrefix, scene, graph, converted, tangentFrame );
 }
 
 void setSingleSided( ccl::ShaderGraph *graph )
@@ -887,6 +1071,7 @@ const InternedString g_filenameParameter( "filename" );
 const InternedString g_gParameter( "g" );
 const InternedString g_heightParameter( "height" );
 const InternedString g_inParameter( "in" );
+const InternedString g_outParameter( "out" );
 const InternedString g_intensityParameter( "intensity" );
 const InternedString g_iorParameter( "ior" );
 const InternedString g_lengthParameter( "length" );
@@ -1568,6 +1753,49 @@ std::pair<ShaderNetwork::Parameter, ShaderNetwork::Parameter> surfaceGlowParamet
 // nodes don't exist before Cycles 5.2. With older versions, strip them (and any connections
 // into them) so that Cycles doesn't warn about unknown sockets. Missing primvars and textures
 // then fall back to Cycles' own defaults, as they did before MaterialX support was added.
+// MaterialX's `ND_bump_vector3` is implemented by a nodegraph of `heighttonormal` and
+// `normalmap`, and the OSL code generated for it reads the texture coordinates of
+// `heighttonormal` from OSL's `u` and `v` globals. In Cycles those are per-triangle
+// barycentrics rather than the mesh's UVs, so the bump direction was skewed. We
+// expand the nodegraph into its two MaterialX nodes instead, so that the default
+// `texcoord` and `tangent`/`bitangent` inputs are connected to the mesh's UVs and
+// UV tangents like those of any other node.
+void expandMtlxBump( ShaderNetwork *network )
+{
+	std::vector<InternedString> bumps;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( shader->getName() == "ND_bump_vector3" )
+		{
+			bumps.push_back( handle );
+		}
+	}
+
+	for( const auto &handle : bumps )
+	{
+		const Shader *bump = network->getShader( handle );
+
+		ShaderPtr heightToNormal = new Shader( "ND_heighttonormal_vector3", bump->getType() );
+		auto heightIt = bump->parameters().find( g_heightParameter );
+		if( heightIt != bump->parameters().end() )
+		{
+			heightToNormal->parameters()[g_inParameter] = heightIt->second->copy();
+		}
+		const InternedString heightToNormalHandle = network->addShader( handle.string() + "HeightToNormal", std::move( heightToNormal ) );
+
+		if( const ShaderNetwork::Parameter heightInput = network->input( { handle, g_heightParameter } ) )
+		{
+			network->removeConnection( { heightInput, { handle, g_heightParameter } } );
+			network->addConnection( { heightInput, { heightToNormalHandle, g_inParameter } } );
+		}
+
+		ShaderPtr normalMap = new Shader( "ND_normalmap_float", bump->getType(), bump->parameters() );
+		normalMap->parameters().erase( g_heightParameter );
+		network->setShader( handle, std::move( normalMap ) );
+		network->addConnection( { { heightToNormalHandle, g_outParameter }, { handle, g_inParameter } } );
+	}
+}
+
 void removeUnsupportedMissingParameters( ShaderNetwork *shaderNetwork )
 {
 #if CYCLES_VERSION_MAJOR < 5 || ( CYCLES_VERSION_MAJOR == 5 && CYCLES_VERSION_MINOR < 2 )
@@ -2015,6 +2243,8 @@ ConstCompoundObjectPtr IECoreCycles::ShaderNetworkAlgo::convertUSDMeshLightAttri
 
 void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderNetwork, bool convertTextures )
 {
+	expandMtlxBump( shaderNetwork );
+
 	// Must convert these first.
 	// Cycles doesn't allow us to use UDIMs on any other shaders except
 	// the built-in `image_texture` node, so we convert those.

@@ -2131,6 +2131,116 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertLess( render( 0.0 ).r, 0.1 )
 		self.assertGreater( render( 1.0 ).r, 0.7 )
 
+	def testMaterialXNormalMapAndBumpOrientation( self ) :
+
+		# A MaterialX normal map tilts the normal along +U for +X, and along +V
+		# for +Y (the OpenGL convention), and a bump slopes up along the height's
+		# gradient in UV space, whichever way the UVs run. Cycles' OSL `dPdu`,
+		# `dPdv`, `u` and `v` follow each triangle's parameterisation instead,
+		# so the MaterialX defaults pointed in arbitrary directions.
+
+		tilt = 0.5
+		normalColor = imath.Color3f( 0.5 + 0.5 * tilt, 0.5, 0.5 + 0.5 * math.sqrt( 1 - tilt * tilt ) )
+		normalFileName = str( self.temporaryDirectory() / "normal.exr" )
+		normalImage = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 4, 4, 3, "float" ) )
+		OpenImageIO.ImageBufAlgo.fill( normalImage, tuple( normalColor ) )
+		normalImage.write( normalFileName )
+
+		# Height increasing with U.
+		heightFileName = str( self.temporaryDirectory() / "height.exr" )
+		heightImage = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 64, 64, 1, "float" ) )
+		OpenImageIO.ImageBufAlgo.fill( heightImage, ( 0, ), ( 1, ), ( 0, ), ( 1, ) )
+		heightImage.write( heightFileName )
+
+		def plane( uDirection, withUVs = True ) :
+
+			result = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) )
+			if withUVs :
+				vDirection = imath.V3f( 0, 0, 1 ).cross( uDirection )
+				uvs = IECore.V2fVectorData( [
+					imath.V2f( result["P"].data[i].dot( uDirection ) + 2, result["P"].data[i].dot( vDirection ) + 2 ) / 4
+					for i in result.vertexIds
+				] )
+				uvs.setInterpretation( IECore.GeometricData.Interpretation.UV )
+				result["uv"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.FaceVarying, uvs )
+			else :
+				del result["uv"]
+			return result
+
+		def surface( mode ) :
+
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "base" : 1.0, "base_color" : imath.Color3f( 1 ), "specular" : 0.0 } ),
+			}
+			connections = []
+			if mode == "bump" :
+				shaders["height"] = IECoreScene.Shader( "ND_image_float", "shader", { "file" : heightFileName } )
+				shaders["bump"] = IECoreScene.Shader( "ND_bump_vector3", "shader", { "scale" : 4.0 } )
+				connections += [ ( ( "height", "out" ), ( "bump", "height" ) ), ( ( "bump", "out" ), ( "surface", "normal" ) ) ]
+			else :
+				shaders["normalMap"] = IECoreScene.Shader( "ND_normalmap", "shader", {} if mode == "texture" else { "in" : imath.V3f( *normalColor ) } )
+				connections.append( ( ( "normalMap", "out" ), ( "surface", "normal" ) ) )
+				if mode == "texture" :
+					shaders["texture"] = IECoreScene.Shader( "ND_image_vector3", "shader", { "file" : normalFileName } )
+					connections.append( ( ( "texture", "out" ), ( "normalMap", "in" ) ) )
+
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = "surface" )
+
+		def render( mode, uDirection, lightDirection, withUVs = True ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+
+			camera = IECoreScene.Camera()
+			camera.setResolution( imath.V2i( 16 ) )
+			camera.setProjection( "perspective" )
+			renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+			renderer.option( "camera", IECore.StringData( "camera" ) )
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			plane_ = renderer.object(
+				"/plane", plane( uDirection, withUVs ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : surface( mode ) } ) )
+			)
+			plane_.transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+			# Light arriving 60 degrees from the plane normal, from `lightDirection`.
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "light" : IECoreScene.Shader( "distant_light", "cycles:light", { "exposure" : 0.0, "angle" : 0.0 } ) },
+						output = "light",
+					)
+				} ) )
+			)
+			light.transform( imath.M44f().rotate( imath.V3f( -lightDirection.y, lightDirection.x, 0 ) * math.radians( 60 ) ) )
+
+			renderer.render()
+			del plane_, light, renderer
+
+			return OpenImageIO.ImageBuf( fileName ).getpixel( 8, 8 )[0]
+
+		flat = 0.5 / math.pi # Lit from 60 degrees.
+		for uDirection in ( imath.V3f( 1, 0, 0 ), imath.V3f( 0, 1, 0 ) ) :
+			vDirection = imath.V3f( 0, 0, 1 ).cross( uDirection )
+			for mode in ( "constant", "texture" ) :
+				with self.subTest( mode = mode, uDirection = uDirection ) :
+					# Tilted 30 degrees towards the light from +U, and 90 degrees
+					# away from the light from -U.
+					self.assertAlmostEqual( render( mode, uDirection, uDirection ), math.cos( math.radians( 30 ) ) / math.pi, delta = 0.02 )
+					self.assertLess( render( mode, uDirection, -uDirection ), 0.01 )
+			with self.subTest( mode = "bump", uDirection = uDirection ) :
+				# Sloping up along +U tilts the normal towards -U, and not towards V.
+				self.assertGreater( render( "bump", uDirection, -uDirection ), flat + 0.03 )
+				self.assertLess( render( "bump", uDirection, uDirection ), flat - 0.03 )
+				self.assertAlmostEqual( render( "bump", uDirection, vDirection ), flat, delta = 0.01 )
+
+		# Without UVs there are no tangents, but the render must still succeed.
+		value = render( "texture", imath.V3f( 1, 0, 0 ), imath.V3f( 1, 0, 0 ), withUVs = False )
+		self.assertTrue( math.isfinite( value ) )
+
 	def testMaterialXThinWalledSubsurface( self ) :
 
 		# `standard_surface` uses `translucent_bsdf` for thin walled subsurface. MaterialX
