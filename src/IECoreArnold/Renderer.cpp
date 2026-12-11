@@ -2570,7 +2570,12 @@ class PrototypeCache : public IECore::RefCounted
 			}
 
 			const ArnoldAttributes *arnoldAttributes = static_cast<const ArnoldAttributes *>( attributes );
-			if( !arnoldAttributes->canInstanceGeometry( samples.front().get() ) )
+			// `attributes` may be null (eg. for cameras). Check before calling
+			// `canInstanceGeometry()` : calling a member function on a null
+			// pointer is undefined, and lets the compiler assume `attributes`
+			// is non-null and remove the null check in `convert()`, which GCC 13
+			// does, crashing in `applyGeometry()`.
+			if( !arnoldAttributes || !arnoldAttributes->canInstanceGeometry( samples.front().get() ) )
 			{
 				return Instance( convert( samples, times, arnoldAttributes, nodeName, /* messageContext = */ nodeName ) );
 			}
