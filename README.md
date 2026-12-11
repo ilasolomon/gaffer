@@ -40,7 +40,9 @@ conflict resolutions), and the later commits build on it.
 - UDIM textures in MaterialX `image` nodes read the right tiles, backporting the upstream MaterialX
   fix (see [materialX/gaffer/genosl/README.md](materialX/gaffer/genosl/README.md)).
 - USD material bindings with the `full` purpose (as authored by Houdini) are used when there is no
-  plain binding. Bindings without a purpose take precedence.
+  plain binding, in Cycles, Arnold and RenderMan. Bindings without a purpose take precedence.
+- MaterialX `translucent_bsdf` (used by `standard_surface` for `thin_walled` subsurface) is
+  implemented with Cycles' `translucent` closure. Before, it rendered black.
 - `UsdPreviewSurface` `opacityMode` defaults to `presence`.
 - `surfaceshader` struct inputs (eg. `mix_surfaceshader`) are connected.
 - Fixed OSL code generation signatures for MaterialX 1.39, and dropped Cycles 5.2-only sockets
