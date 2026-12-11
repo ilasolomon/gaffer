@@ -1494,6 +1494,9 @@ const InternedString g_resultNParameter( "resultN" );
 const InternedString g_inParameter( "in" );
 const InternedString g_inputRGBParameter( "inputRGB" );
 const InternedString g_scaleParameter( "scale" );
+const InternedString g_displacementParameter( "displacement" );
+const InternedString g_dispScalarParameter( "dispScalar" );
+const InternedString g_dispAmountParameter( "dispAmount" );
 const InternedString g_bumpScaleParameter( "bumpScale" );
 
 const InternedString g_tangentParameter( "tangent" );
@@ -2036,6 +2039,15 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 				//transferUSDParameter( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingAlphaParameter, 1.0f );
 				//transferUSDParameter( shaderNetwork, handle, shader.get(), g_texcoordParameter, newShader.get(), g_manifoldParameter, V3f( 0.0f ) );
 			}
+		}
+
+		if( shader->getName() == "ND_displacement_float" )
+		{
+			// MaterialX displaces along the normal by `displacement * scale`,
+			// as `PxrDisplace` does by `dispScalar * dispAmount`.
+			newShader = new Shader( "PxrDisplace", "ri:displacement" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_displacementParameter, newShader.get(), g_dispScalarParameter, 0.0f );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_dispAmountParameter, 1.0f );
 		}
 
 		if( boost::starts_with( shader->getName(), "ND_texcoord" ) )

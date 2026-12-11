@@ -217,6 +217,27 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 		for member in ( "Q", "QN", "Qradius" ) :
 			self.assertEqual( network.input( ( "image", "manifold." + member ) ), ( "texcoord", "result." + member ) )
 
+	def testConvertMaterialXDisplacement( self ) :
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"displacement" : IECoreScene.Shader( "ND_displacement_float", "displacement", { "scale" : 0.5 } ),
+				"range" : IECoreScene.Shader( "ND_range_float", "shader" ),
+			},
+			connections = [
+				( ( "range", "out" ), ( "displacement", "displacement" ) ),
+			],
+			output = "displacement",
+		)
+
+		IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+		displace = network.getShader( "displacement" )
+		self.assertEqual( displace.name, "PxrDisplace" )
+		self.assertEqual( displace.parameters["dispAmount"].value, 0.5 )
+		self.assertEqual( network.input( ( "displacement", "dispScalar" ) ), ( "range", "out" ) )
+		self.assertEqual( network.input( ( "displacement", "displacement" ) ), IECoreScene.ShaderNetwork.Parameter() )
+
 	def testConvertUSDLights( self ) :
 
 		def expectedLightParameters( parameters ) :
