@@ -1041,6 +1041,12 @@ def generateOSLCode( buildDir ) :
 		implementation = mxDoc.getImplementation( "IM_image_{}_genosl".format( t ) )
 		if implementation is not None :
 			implementation.setFile( "gaffer/genosl/mx_image_{}.osl".format( t ) )
+	# MaterialX implements `translucent_bsdf` inline, with a closure that Cycles doesn't provide.
+	implementation = mxDoc.getImplementation( "IM_translucent_bsdf_genosl" )
+	if implementation is not None :
+		implementation.removeAttribute( "sourcecode" )
+		implementation.setFile( "gaffer/genosl/mx_translucent_bsdf.osl" )
+		implementation.setFunction( "mx_translucent_bsdf" )
 	# This runs from the source tree at build time, and the installed tree otherwise.
 	gafferMaterialXDir = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ), "..", "..", "materialX" )
 

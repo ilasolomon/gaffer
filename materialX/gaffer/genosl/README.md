@@ -22,3 +22,13 @@ point the `IM_image_*_genosl` implementations at these files
 path; they are installed to `$GAFFER_ROOT/materialX/gaffer/genosl`).
 
 Remove these files once Gaffer uses a MaterialX release that includes the fix.
+
+`translucent_bsdf`
+------------------
+
+`mx_translucent_bsdf.osl` is Gaffer's own implementation of `translucent_bsdf`,
+which MaterialX 1.39.4 implements inline with the `translucent_bsdf()` closure.
+Cycles doesn't provide that closure (OSL reports "Closure 'translucent_bsdf' is
+not supported by the current renderer" and the surface renders black), so this
+uses Cycles' `translucent()` closure instead. `standard_surface` uses it for
+`thin_walled` subsurface.

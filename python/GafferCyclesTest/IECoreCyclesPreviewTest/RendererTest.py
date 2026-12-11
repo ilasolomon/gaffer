@@ -1949,6 +1949,70 @@ class RendererTest( GafferTest.TestCase ) :
 				self.assertAlmostEqual( color.r, expected, delta = 0.01 )
 				self.assertAlmostEqual( color.g, expected, delta = 0.01 )
 
+	def testMaterialXThinWalledSubsurface( self ) :
+
+		# `standard_surface` uses `translucent_bsdf` for thin walled subsurface. MaterialX
+		# implements it with an OSL closure that Cycles doesn't provide, so it rendered
+		# black. A thin walled plane in front of an emissive one should let light through.
+
+		renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+
+		renderer.camera(
+			"testCamera",
+			IECoreScene.Camera(
+				parameters = {
+					"resolution" : imath.V2i( 16, 16 ),
+					"projection" : "orthographic",
+					"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+				}
+			)
+		)
+		renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+		fileName = self.temporaryDirectory() / "thinWalledSubsurface.exr"
+		renderer.output(
+			"testOutput",
+			IECoreScene.Output( str( fileName ), "exr", "rgba", {} )
+		)
+
+		thinWalled = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader(
+					"ND_standard_surface_surfaceshader", "surface",
+					{
+						"subsurface" : 1.0,
+						"subsurface_color" : imath.Color3f( 0.2, 0.6, 0.2 ),
+						"thin_walled" : True,
+						"specular" : 0.0,
+					}
+				),
+			},
+			output = "surface",
+		)
+		emission = IECoreScene.ShaderNetwork(
+			shaders = { "output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0, "color" : imath.Color3f( 1 ) } ) },
+			output = "output",
+		)
+
+		with IECore.CapturingMessageHandler() as mh :
+			objects = []
+			for name, network, z, size in [ ( "/front", thinWalled, -1, 1 ), ( "/back", emission, -2, 100 ) ] :
+				objects.append(
+					renderer.object(
+						name,
+						IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -size ), imath.V2f( size ) ) ),
+						renderer.attributes( IECore.CompoundObject( { "mtlx:surface" if name == "/front" else "cycles:surface" : network } ) )
+					)
+				)
+				objects[-1].transform( imath.M44f().translate( imath.V3f( 0, 0, z ) ) )
+			renderer.render()
+			del objects
+
+		color = self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+		self.assertGreater( color.g, 0.3 )
+		self.assertGreater( color.g, color.r * 2 )
+		self.assertFalse( [ m for m in mh.messages if "translucent" in m.message ] )
+
 	def testCustomAttributePrecedence( self ) :
 
 		renderer = self.createRenderer()

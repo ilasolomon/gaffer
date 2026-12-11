@@ -1,0 +1,10 @@
+// Gaffer implementation of the MaterialX `translucent_bsdf` node for Cycles.
+// MaterialX 1.39.4 implements it inline as `translucent_bsdf( N, color )`, an OSL
+// closure that Cycles doesn't provide, so the closure was dropped (eg. thin walled
+// `standard_surface` subsurface rendered black). Cycles' `translucent` closure is the
+// same diffuse transmission lobe, with the colour as a weight.
+
+void mx_translucent_bsdf( float weight, color C, normal N, output BSDF bsdf )
+{
+    bsdf = weight * C * translucent( N );
+}
