@@ -2183,6 +2183,12 @@ class RendererTest( GafferTest.TestCase ) :
 				if mode == "texture" :
 					shaders["texture"] = IECoreScene.Shader( "ND_image_vector3", "shader", { "file" : normalFileName } )
 					connections.append( ( ( "texture", "out" ), ( "normalMap", "in" ) ) )
+				elif mode.startswith( "tangentNodes" ) :
+					# Explicit `tangent` and `bitangent` nodes, in object space by default.
+					space = { "space" : "world" } if mode == "tangentNodesWorld" else {}
+					shaders["tangent"] = IECoreScene.Shader( "ND_tangent_vector3", "shader", space )
+					shaders["bitangent"] = IECoreScene.Shader( "ND_bitangent_vector3", "shader", space )
+					connections += [ ( ( "tangent", "out" ), ( "normalMap", "tangent" ) ), ( ( "bitangent", "out" ), ( "normalMap", "bitangent" ) ) ]
 
 			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = "surface" )
 
@@ -2225,7 +2231,7 @@ class RendererTest( GafferTest.TestCase ) :
 		flat = 0.5 / math.pi # Lit from 60 degrees.
 		for uDirection in ( imath.V3f( 1, 0, 0 ), imath.V3f( 0, 1, 0 ) ) :
 			vDirection = imath.V3f( 0, 0, 1 ).cross( uDirection )
-			for mode in ( "constant", "texture" ) :
+			for mode in ( "constant", "texture", "tangentNodesWorld", "tangentNodesObject" ) :
 				with self.subTest( mode = mode, uDirection = uDirection ) :
 					# Tilted 30 degrees towards the light from +U, and 90 degrees
 					# away from the light from -U.

@@ -276,6 +276,59 @@ void connectGeomPropDefaults( ccl::ShaderNode *node, const std::string &shaderFi
 	}
 }
 
+// MaterialX's `tangent` and `bitangent` nodes output `normalize( dPdu )` and
+// `normalize( dPdv )`, transformed to their `space`. In Cycles those follow each
+// triangle rather than the UVs, so we output the UV tangent frame instead.
+bool isMtlxTangent( const IECoreScene::Shader *shader )
+{
+	return
+		boost::ends_with( shader->getName(), "ND_tangent_vector3" ) ||
+		boost::ends_with( shader->getName(), "ND_bitangent_vector3" )
+	;
+}
+
+ccl::ShaderNode *convertMtlxTangent( const IECoreScene::Shader *shader, ccl::ShaderGraph *shaderGraph, TangentFrame &tangentFrame )
+{
+	std::string space = "object";
+	int index = 0;
+	for( const auto &[name, value] : shader->parameters() )
+	{
+		if( name == "space" )
+		{
+			if( auto d = runTimeCast<const StringData>( value.get() ) )
+			{
+				space = d->readable();
+			}
+		}
+		else if( name == "index" )
+		{
+			if( auto d = runTimeCast<const IntData>( value.get() ) )
+			{
+				index = d->readable();
+			}
+		}
+	}
+
+	if( index != 0 )
+	{
+		msg(
+			Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+			fmt::format( "MaterialX node \"{}\" with `index` {} is not supported, and will use the default UVs.", shader->getName(), index )
+		);
+	}
+
+	// A single output, so that connections from `out` find it.
+	auto transform = shaderGraph->create_node<ccl::VectorTransformNode>();
+	transform->set_transform_type( ccl::NODE_VECTOR_TRANSFORM_TYPE_VECTOR );
+	transform->set_convert_from( ccl::NODE_VECTOR_TRANSFORM_CONVERT_SPACE_WORLD );
+	transform->set_convert_to( space == "world" ? ccl::NODE_VECTOR_TRANSFORM_CONVERT_SPACE_WORLD : ccl::NODE_VECTOR_TRANSFORM_CONVERT_SPACE_OBJECT );
+	shaderGraph->connect(
+		boost::ends_with( shader->getName(), "ND_bitangent_vector3" ) ? tangentFrame.bitangent( shaderGraph ) : tangentFrame.tangent( shaderGraph ),
+		transform->input( "Vector" )
+	);
+	return transform;
+}
+
 ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, const IECoreScene::ShaderNetwork *shaderNetwork, const std::string &namePrefix, ccl::Scene *scene, ccl::ShaderGraph *shaderGraph, ShaderMap &converted, TangentFrame &tangentFrame )
 {
 	// Reuse previously created node if we can.
@@ -283,6 +336,13 @@ ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, c
 	ccl::ShaderNode *&node = converted[outputParameter.shader];
 	if( node )
 	{
+		return node;
+	}
+
+	if( scene->shader_manager->use_osl() && isMtlxTangent( shader ) )
+	{
+		node = convertMtlxTangent( shader, shaderGraph, tangentFrame );
+		node->name = ccl::ustring( namePrefix + outputParameter.shader.string() );
 		return node;
 	}
 

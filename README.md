@@ -62,7 +62,9 @@ conflict resolutions), and the later commits build on it.
   MikkTSpace tangents that Cycles computes from the FaceVarying `uv` (or `uv.tangent` and
   `uv.tangent_sign` if the mesh has them), and `bump` is expanded into its `heighttonormal` and
   `normalmap` nodes so it gets the UVs too. Surface shaders only get tangents when a specular or coat
-  anisotropy is used. Meshes without FaceVarying `uv` get no tangent.
+  anisotropy is used. MaterialX `tangent` and `bitangent` nodes output the same UV tangent frame
+  (in their `space`; `index` other than 0 uses the default UVs with a warning). Meshes without
+  FaceVarying `uv` get no tangent.
 - Regression test for `user:` and `render:` attributes of a type Cycles doesn't support (eg.
   strings, such as Houdini's `render:visualizer`). Gaffer 1.7.8.0 fixed them being passed to Cycles
   unnamed (#6315), which in OSL mode could make lookups of geometry attributes like `uv` fail,
