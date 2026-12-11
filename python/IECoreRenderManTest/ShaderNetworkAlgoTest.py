@@ -192,6 +192,31 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 				self.assertEqual( network.getShader( "texture" ).name, "PxrTexture" )
 				self.assertEqual( network.input( ( "previewSurface", "metallic" ) ), ( "texture", expectedOutput ) )
 
+	def testConvertMaterialXTexcoord( self ) :
+
+		# `PxrTexture` has a `manifold` input rather than `texcoord`.
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ),
+				"image" : IECoreScene.Shader( "ND_image_color3", "shader", { "file" : "test.tex" } ),
+				"texcoord" : IECoreScene.Shader( "ND_texcoord_vector2", "shader" ),
+			},
+			connections = [
+				( ( "texcoord", "out" ), ( "image", "texcoord" ) ),
+				( ( "image", "out" ), ( "surface", "base_color" ) ),
+			],
+			output = "surface",
+		)
+
+		IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+		self.assertEqual( network.getShader( "image" ).name, "PxrTexture" )
+		self.assertEqual( network.getShader( "texcoord" ).name, "PxrManifold2D" )
+		self.assertEqual( network.input( ( "image", "texcoord" ) ), IECoreScene.ShaderNetwork.Parameter() )
+		for member in ( "Q", "QN", "Qradius" ) :
+			self.assertEqual( network.input( ( "image", "manifold." + member ) ), ( "texcoord", "result." + member ) )
+
 	def testConvertUSDLights( self ) :
 
 		def expectedLightParameters( parameters ) :

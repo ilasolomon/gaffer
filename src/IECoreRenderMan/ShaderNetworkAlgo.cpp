@@ -1509,6 +1509,8 @@ const std::vector<std::string> g_mtlxImageShaders = {
 	g_mtlxImageVector4Shader.string(),
 };
 
+const InternedString g_outParameter( "out" );
+
 const InternedString remapOutputParameterName( const InternedString name, const InternedString shaderName )
 {
 	if ( shaderName == g_usdUVTextureShaderName )
@@ -1572,7 +1574,12 @@ const InternedString remapOutputParameterName( const InternedString name, const 
 	}
 	else if( boost::starts_with( shaderName.string(), "ND_texcoord" ) )
 	{
-		return g_resultParameter;
+		// Only `out` is renamed. Connections to texture manifolds are made
+		// from the `result.*` members directly.
+		if( name == g_outParameter )
+		{
+			return g_resultParameter;
+		}
 	}
 	else if( boost::starts_with( shaderName.string(), "ND_normalmap" ) )
 	{
@@ -2010,6 +2017,22 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 				//transferUSDParameterRGBA( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingColorParameter, g_missingAlphaParameter, Color4f( 0.0f, 0.0f, 0.0f, 1.0f ) );
 				transferUSDParameter( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingColorParameter, Color3f( 0.0f ) );
 				transferUSDParameter( shaderNetwork, handle, shader.get(), g_filterTypeParameter, newShader.get(), g_filterParameter, 2 );
+
+				// `PxrTexture` has a `manifold` input rather than `texcoord`. Connect
+				// texture coordinates from `ND_texcoord` (converted to `PxrManifold2D`
+				// below) to it. Other `texcoord` inputs can't be converted, and are left
+				// for `convertConnection()` to warn about.
+				if( const ShaderNetwork::Parameter texcoordInput = shaderNetwork->input( { handle, g_texcoordParameter } ) )
+				{
+					const Shader *texcoordShader = shaderNetwork->getShader( texcoordInput.shader );
+					if( boost::starts_with( texcoordShader->getName(), "ND_texcoord" ) || texcoordShader->getName() == "PxrManifold2D" )
+					{
+						shaderNetwork->removeConnection( { texcoordInput, { handle, g_texcoordParameter } } );
+						shaderNetwork->addConnection( { { texcoordInput.shader, g_resultQParameter }, { handle, g_manifoldQParameter } } );
+						shaderNetwork->addConnection( { { texcoordInput.shader, g_resultQNParameter }, { handle, g_manifoldQNParameter } } );
+						shaderNetwork->addConnection( { { texcoordInput.shader, g_resultQradiusParameter }, { handle, g_manifoldQradiusParameter } } );
+					}
+				}
 				//transferUSDParameter( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingAlphaParameter, 1.0f );
 				//transferUSDParameter( shaderNetwork, handle, shader.get(), g_texcoordParameter, newShader.get(), g_manifoldParameter, V3f( 0.0f ) );
 			}
