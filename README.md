@@ -43,6 +43,9 @@ conflict resolutions), and the later commits build on it.
   plain binding, in Cycles, Arnold and RenderMan. Bindings without a purpose take precedence.
 - MaterialX `translucent_bsdf` (used by `standard_surface` for `thin_walled` subsurface) is
   implemented with Cycles' `translucent` closure. Before, it rendered black.
+- Cycles viewport : the Full lighting mode now uses the scene's own caustics settings (they were
+  always off, which made milk inside glass black), and a new Max Bounces setting overrides the
+  scene's bounces for Full. Direct and One Bounce are unchanged.
 - RenderMan only reads `.tex` textures made by `txmake`. Other images (EXR, PNG, ...), as USD
   and MaterialX files usually reference, are converted with `txmake` into a cache and reused until
   the source changes, including `<UDIM>` tiles and dome light maps. The cache is
