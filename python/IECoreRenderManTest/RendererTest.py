@@ -739,6 +739,46 @@ class RendererTest( GafferTest.TestCase ) :
 					len( list( cache.glob( "*/grey.{}.tex".format( extension ) ) ) ), 1
 				)
 
+	def testMaterialXDisplacement( self ) :
+
+		def silhouetteWidth( displacement ) :
+
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				self.renderer,
+				GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+			)
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			attributes = { "ri:displacementbound:sphere" : IECore.FloatData( 1.0 ) }
+			if displacement is not None :
+				attributes["mtlx:displacement"] = IECoreScene.ShaderNetwork(
+					shaders = {
+						"displacement" : IECoreScene.Shader(
+							"ND_displacement_float", "displacement", { "displacement" : displacement, "scale" : 1.0 }
+						),
+					},
+					output = "displacement",
+				)
+
+			renderer.object(
+				"sphere",
+				IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 32 ) ),
+				renderer.attributes( IECore.CompoundObject( attributes ) )
+			).transform( imath.M44f().translate( imath.V3f( 0, 0, -6 ) ) )
+
+			renderer.render()
+			del renderer
+
+			image = OpenImageIO.ImageBuf( fileName )
+			return sum( 1 for x in range( image.spec().width ) if image.getpixel( x, image.spec().height // 2 )[3] > 0.5 )
+
+		undisplaced = silhouetteWidth( None )
+		self.assertGreater( undisplaced, 0 )
+		self.assertAlmostEqual( silhouetteWidth( 0.0 ) / undisplaced, 1.0, delta = 0.02 )
+		self.assertAlmostEqual( silhouetteWidth( 0.5 ) / undisplaced, 1.5, delta = 0.05 )
+
 	def testArrayConnections( self ) :
 
 		with IECoreRenderManTest.RileyCapture() as capture :
