@@ -92,6 +92,7 @@
 #include <memory>
 #include <sstream>
 #include <thread>
+#include <map>
 #include <unordered_set>
 
 using namespace std;
@@ -353,6 +354,7 @@ const AtString g_regionMaxYArnoldString( "region_max_y" );
 const AtString g_renderSessionArnoldString( "render_session" );
 const AtString g_selfShadowsArnoldString( "self_shadows" );
 const AtString g_shaderArnoldString( "shader" );
+const AtString g_faceSetNamesArnoldString( "gaffer:materialBindFaceSets" );
 const AtString g_shutterStartArnoldString( "shutter_start" );
 const AtString g_shutterEndArnoldString( "shutter_end" );
 const AtString g_sidednessArnoldString( "sidedness" );
@@ -1365,6 +1367,35 @@ class ArnoldAttributes : public IECoreScenePreview::Renderer::AttributesInterfac
 				m_surfaceShaderIsDefault = true;
 			}
 
+			// Shaders for material binding face sets, loaded from USD GeomSubsets as
+			// `<surfaceAttribute>:geomSubset:<faceSetName>`. As for the main shader,
+			// the first matching name in `g_surfaceShaderAttributeNames` wins.
+			std::map<std::string, std::pair<size_t, std::pair<IECore::InternedString, const IECoreScene::ShaderNetwork *>>> faceSetSurfaces;
+			for( const auto &[name, value] : attributes->members() )
+			{
+				const size_t pos = name.string().find( ":geomSubset:" );
+				if( pos == std::string::npos )
+				{
+					continue;
+				}
+				auto shaderNetwork = IECore::runTimeCast<const IECoreScene::ShaderNetwork>( value.get() );
+				const auto surfaceIt = std::find( g_surfaceShaderAttributeNames.begin(), g_surfaceShaderAttributeNames.end(), IECore::InternedString( name.string().substr( 0, pos ) ) );
+				if( !shaderNetwork || surfaceIt == g_surfaceShaderAttributeNames.end() )
+				{
+					continue;
+				}
+				const size_t priority = surfaceIt - g_surfaceShaderAttributeNames.begin();
+				auto [it, inserted] = faceSetSurfaces.try_emplace( name.string().substr( pos + 12 ), priority, std::make_pair( name, shaderNetwork ) );
+				if( !inserted && priority < it->second.first )
+				{
+					it->second = { priority, { name, shaderNetwork } };
+				}
+			}
+			for( const auto &[faceSetName, surface] : faceSetSurfaces )
+			{
+				m_faceSetShaders[faceSetName] = shaderCache->get( surface.second.second, surface.second.first, attributes );
+			}
+
 			m_volumeShader = shaderCache->get( g_volumeShaderAttributeNames, attributes );
 			m_filterMap = shaderCache->get( g_filterMapAttributeNames, attributes );
 			m_uvRemap = shaderCache->get( g_uvRemapAttributeNames, attributes );
@@ -1679,7 +1710,24 @@ class ArnoldAttributes : public IECoreScenePreview::Renderer::AttributesInterfac
 
 				AiNodeSetBool( node, g_matteArnoldString, m_shadingFlags & ArnoldAttributes::Matte );
 
-				if( AtNode *shader = preferredShader( geometry ) )
+				const AtArray *faceSetNames = AiNodeLookUpUserParameter( geometry, g_faceSetNamesArnoldString ) ? AiNodeGetArray( geometry, g_faceSetNamesArnoldString ) : nullptr;
+				AtNode *shader = preferredShader( geometry );
+				if( shader && faceSetNames && AiArrayGetNumElements( faceSetNames ) )
+				{
+					// Material binding face sets. Shader 0 is the main shader, and
+					// shader `1 + i` is for face set `i` (see `MeshAlgo`), falling back
+					// to the main shader for face sets without a material.
+					const uint32_t numFaceSets = AiArrayGetNumElements( faceSetNames );
+					AtArray *shaders = AiArrayAllocate( numFaceSets + 1, 1, AI_TYPE_NODE );
+					AiArraySetPtr( shaders, 0, shader );
+					for( uint32_t i = 0; i < numFaceSets; ++i )
+					{
+						auto it = m_faceSetShaders.find( AiArrayGetStr( faceSetNames, i ).c_str() );
+						AiArraySetPtr( shaders, i + 1, it != m_faceSetShaders.end() ? it->second->root() : shader );
+					}
+					AiNodeSetArray( node, g_shaderArnoldString, shaders );
+				}
+				else if( shader )
 				{
 					AiNodeSetPtr( node, g_shaderArnoldString, shader );
 				}
@@ -2329,6 +2377,11 @@ class ArnoldAttributes : public IECoreScenePreview::Renderer::AttributesInterfac
 			h.append( m_sidedness );
 			h.append( m_shadingFlags );
 			hashOptional( m_surfaceShader.get(), h );
+			for( const auto &[faceSetName, shader] : m_faceSetShaders )
+			{
+				h.append( faceSetName );
+				shader->hash( h );
+			}
 			hashOptional( m_volumeShader.get(), h );
 			hashOptional( m_filterMap.get(), h );
 			hashOptional( m_uvRemap.get(), h );
@@ -2357,6 +2410,7 @@ class ArnoldAttributes : public IECoreScenePreview::Renderer::AttributesInterfac
 		unsigned char m_sidedness;
 		unsigned char m_shadingFlags;
 		ArnoldShaderPtr m_surfaceShader;
+		std::map<std::string, ArnoldShaderPtr> m_faceSetShaders;
 		bool m_surfaceShaderIsDefault;
 		ArnoldShaderPtr m_volumeShader;
 		ArnoldShaderPtr m_filterMap;

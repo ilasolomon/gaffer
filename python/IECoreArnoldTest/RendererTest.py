@@ -314,6 +314,69 @@ class RendererTest( GafferTest.TestCase ) :
 				shader = arnold.AiNodeGetPtr( shape, "shader" )
 				self.assertEqual( arnold.AiNodeGetName( shader ).split( ":" )[1], handle )
 
+	def testFaceSetShaders( self ) :
+
+		# USD GeomSubsets in the `materialBind` family are loaded as an indexed
+		# `geomSubset:materialBind` primitive variable, with their materials in
+		# `<surfaceAttribute>:geomSubset:<name>` attributes.
+
+		r = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"Arnold",
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription,
+			str( self.temporaryDirectory() / "test.ass" )
+		)
+
+		def flat( handle ) :
+			return IECoreScene.ShaderNetwork( { handle : IECoreScene.Shader( "flat" ) }, output = ( handle, "out" ) )
+
+		# Four faces : no face set, "red", "blue", and a face set without a material.
+		plane = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ), imath.V2i( 4, 1 ) )
+		plane["geomSubset:materialBind"] = IECoreScene.PrimitiveVariable(
+			IECoreScene.PrimitiveVariable.Interpolation.Uniform,
+			IECore.StringVectorData( [ "", "red", "blue", "noMaterial" ] ),
+			IECore.IntVectorData( [ 0, 1, 2, 3 ] )
+		)
+
+		# Two instances of the same mesh, with different face set materials.
+		for name, red in [ ( "plane1", "red1" ), ( "plane2", "red2" ) ] :
+			r.object(
+				name, plane,
+				r.attributes( IECore.CompoundObject( {
+					"ai:surface" : flat( "main" ),
+					"ai:surface:geomSubset:red" : flat( red ),
+					# Lower priority than `ai:surface:geomSubset:blue`.
+					"surface:geomSubset:blue" : flat( "notBlue" ),
+					"ai:surface:geomSubset:blue" : flat( "blue" ),
+				} ) )
+			)
+
+		r.render()
+		del r
+
+		with IECoreArnold.UniverseBlock( writable = True ) as universe :
+
+			arnold.AiSceneLoad( universe, str( self.temporaryDirectory() / "test.ass" ), None )
+
+			for name, red in [ ( "plane1", "red1" ), ( "plane2", "red2" ) ] :
+
+				node = arnold.AiNodeLookUpByName( universe, name )
+				shape = node
+				if arnold.AiNodeIs( node, "ginstance" ) :
+					shape = arnold.AiNodeGetPtr( node, "node" )
+
+				shidx = arnold.AiNodeGetArray( shape, "shidxs" )
+				self.assertTrue( shidx )
+				self.assertEqual( arnold.AiArrayGetNumElements( shidx ), 4 )
+				self.assertEqual( [ arnold.AiArrayGetByte( shidx, i ) for i in range( 4 ) ], [ 1, 2, 3, 4 ] )
+				# The primitive variable isn't converted to per-face user data.
+				self.assertIsNone( arnold.AiNodeLookUpUserParameter( shape, "geomSubset:materialBind" ) )
+
+				shaders = arnold.AiNodeGetArray( node, "shader" )
+				self.assertEqual(
+					[ arnold.AiNodeGetName( arnold.AiArrayGetPtr( shaders, i ) ).split( ":" )[1] for i in range( arnold.AiArrayGetNumElements( shaders ) ) ],
+					[ "main", "main", red, "blue", "main" ]
+				)
+
 	def testShaderConnections( self ) :
 
 		r = GafferScene.Private.IECoreScenePreview.Renderer.create(

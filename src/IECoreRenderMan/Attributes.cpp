@@ -281,6 +281,37 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, MaterialCache 
 		materialId = surface ? surface->getOutput().shader : g_facingRatio->getOutput().shader;
 	}
 
+	if( !volume )
+	{
+		// Face set materials, loaded from USD GeomSubsets as `<surfaceAttribute>:geomSubset:<faceSetName>`.
+		// As for the main material, the first matching name in `g_surfaceAttributeNames` wins.
+		std::map<std::string, std::pair<size_t, std::pair<InternedString, const ShaderNetwork *>>> faceSetSurfaces;
+		for( const auto &[name, value] : attributes->members() )
+		{
+			const size_t pos = name.string().find( ":geomSubset:" );
+			if( pos == std::string::npos )
+			{
+				continue;
+			}
+			auto shaderNetwork = runTimeCast<const ShaderNetwork>( value.get() );
+			const auto surfaceIt = std::find( g_surfaceAttributeNames.begin(), g_surfaceAttributeNames.end(), InternedString( name.string().substr( 0, pos ) ) );
+			if( !shaderNetwork || surfaceIt == g_surfaceAttributeNames.end() )
+			{
+				continue;
+			}
+			const size_t priority = surfaceIt - g_surfaceAttributeNames.begin();
+			auto [it, inserted] = faceSetSurfaces.try_emplace( name.string().substr( pos + 12 ), priority, std::make_pair( name, shaderNetwork ) );
+			if( !inserted && priority < it->second.first )
+			{
+				it->second = { priority, { name, shaderNetwork } };
+			}
+		}
+		for( const auto &[faceSetName, surface] : faceSetSurfaces )
+		{
+			m_faceSetMaterials[faceSetName] = materialCache->getMaterial( surface.second.second, surface.second.first, attributes );
+		}
+	}
+
 	const auto [displacementName, displacement] = shaderNetworkAttribute( attributes->members(), g_displacementAttributeNames );
 	if( displacement )
 	{
@@ -420,6 +451,12 @@ const RtParamList &Attributes::lightInstanceAttributes() const
 const Material *Attributes::material() const
 {
 	return m_material.get();
+}
+
+const Material *Attributes::faceSetMaterial( const std::string &faceSetName ) const
+{
+	auto it = m_faceSetMaterials.find( faceSetName );
+	return it != m_faceSetMaterials.end() ? it->second.get() : m_material.get();
 }
 
 const Material *Attributes::lightMaterial() const

@@ -78,7 +78,7 @@ conflict resolutions), and the later commits build on it.
   [ilasolomon/cortex `mtlx-usd-prs`](https://github.com/ilasolomon/cortex/tree/mtlx-usd-prs) adds
   ImageEngine/cortex#1453 (texture colour spaces), #1521 (Material prims and bindings) and #1530
   (GeomSubsets) on top. Texture colour spaces from USD files need it, and so do per-face-set
-  materials (GeomSubsets in the `materialBind` family), which render in Cycles only so far.
+  materials (GeomSubsets in the `materialBind` family), which render in Cycles, Arnold and RenderMan.
 - Build with `MATERIALX_ROOT` set, running SCons with a Python that has MaterialX's Python bindings
   (eg. the dependency bundle's), because `SConstruct` generates the OSL shaders.
 - Tested on Linux only, with the Cortex 10.7.4.0 `linux-platform25` dependency bundle (Cycles 5.1.0,

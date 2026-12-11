@@ -780,6 +780,62 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertAlmostEqual( silhouetteWidth( 0.0 ) / undisplaced, 1.0, delta = 0.02 )
 		self.assertAlmostEqual( silhouetteWidth( 0.5 ) / undisplaced, 1.5, delta = 0.05 )
 
+	def testFaceSetMaterials( self ) :
+
+		# USD GeomSubsets in the `materialBind` family are loaded as an indexed
+		# `geomSubset:materialBind` primitive variable, with their materials in
+		# `<surfaceAttribute>:geomSubset:<name>` attributes.
+
+		def constant( color ) :
+			return IECoreScene.ShaderNetwork(
+				shaders = { "output" : IECoreScene.Shader( "PxrConstant", "ri:surface", { "emitColor" : color } ) },
+				output = "output",
+			)
+
+		red = imath.Color3f( 1, 0, 0 )
+		green = imath.Color3f( 0, 1, 0 )
+		blue = imath.Color3f( 0, 0, 1 )
+
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			self.renderer,
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+		)
+
+		fileName = str( self.temporaryDirectory() / "test.exr" )
+		renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+		# Four faces, left to right : no face set, "red", "blue", and a face set
+		# without a material. The last two use the main material.
+		plane = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2, -0.5 ), imath.V2f( 2, 0.5 ) ), imath.V2i( 4, 1 ) )
+		plane["geomSubset:materialBind"] = IECoreScene.PrimitiveVariable(
+			IECoreScene.PrimitiveVariable.Interpolation.Uniform,
+			IECore.StringVectorData( [ "", "red", "blue", "noMaterial" ] ),
+			IECore.IntVectorData( [ 0, 1, 2, 3 ] )
+		)
+
+		renderer.object(
+			"plane", plane,
+			renderer.attributes( IECore.CompoundObject( {
+				"ri:surface" : constant( green ),
+				"ri:surface:geomSubset:red" : constant( red ),
+				# Lower priority than `ri:surface:geomSubset:blue`.
+				"surface:geomSubset:blue" : constant( red ),
+				"ri:surface:geomSubset:blue" : constant( blue ),
+			} ) )
+		).transform( imath.M44f().translate( imath.V3f( 0, 0, -6 ) ) )
+
+		renderer.render()
+		del renderer
+
+		image = OpenImageIO.ImageBuf( fileName )
+		y = image.spec().height // 2
+		covered = [ x for x in range( image.spec().width ) if image.getpixel( x, y )[3] > 0.99 ]
+		self.assertGreater( len( covered ), 16 )
+		faceWidth = ( covered[-1] - covered[0] ) / 4
+		for i, expected in enumerate( [ green, red, blue, green ] ) :
+			color = image.getpixel( int( covered[0] + ( i + 0.5 ) * faceWidth ), y )
+			self.assertEqual( imath.Color3f( *color[:3] ), expected )
+
 	def testArrayConnections( self ) :
 
 		with IECoreRenderManTest.RileyCapture() as capture :
