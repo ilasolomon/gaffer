@@ -60,7 +60,9 @@ class GeometryPrototypeCache
 		GeometryPrototypeCache( Session *session );
 
 		// Can be called concurrently with other calls to `get()`.
-		GeometryPrototypePtr get( const IECoreScenePreview::Renderer::ObjectSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &sampleTimes, const Attributes *attributes, const std::string &messageContext );
+		// If `faceSet` is given, the prototype is restricted to those faces,
+		// using `shade:faceset`.
+		GeometryPrototypePtr get( const IECoreScenePreview::Renderer::ObjectSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &sampleTimes, const Attributes *attributes, const std::string &messageContext, const std::vector<int> *faceSet = nullptr );
 
 		// Must not be called concurrently with anything.
 		void clearUnused();

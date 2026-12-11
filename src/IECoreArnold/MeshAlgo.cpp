@@ -66,6 +66,10 @@ const AtString g_nidxsArnoldString("nidxs");
 const AtString g_nlistArnoldString("nlist");
 const AtString g_nsidesArnoldString("nsides");
 const AtString g_polymeshArnoldString("polymesh");
+const AtString g_shidxsArnoldString( "shidxs" );
+/// \todo Share with Renderer.cpp, which reads it.
+const AtString g_faceSetNamesArnoldString( "gaffer:materialBindFaceSets" );
+const IECore::InternedString g_materialBindFaceSetName( "geomSubset:materialBind" );
 const AtString g_smoothingArnoldString("smoothing");
 const AtString g_subdivTypeArnoldString("subdiv_type");
 const AtString g_uvidxsArnoldString("uvidxs");
@@ -265,6 +269,40 @@ AtNode *convertStatic( const IECoreScene::MeshPrimitive *mesh, AtUniverse *unive
 	PrimitiveVariableMap variablesToConvert = mesh->variables;
 	variablesToConvert.erase( "P" ); // These will be converted
 	variablesToConvert.erase( "N" ); // outside of this function.
+
+	// Material binding face sets, loaded from USD GeomSubsets as an indexed
+	// `geomSubset:materialBind` primitive variable. Face `i` uses shader
+	// `shidxs[i] = 1 + index`, and the face set names are stored for the
+	// renderer to build the `shader` array from. Shader 0 is the main shader.
+	auto faceSetIt = variablesToConvert.find( g_materialBindFaceSetName );
+	if( faceSetIt != variablesToConvert.end() )
+	{
+		const PrimitiveVariable &faceSets = faceSetIt->second;
+		const StringVectorData *names = runTimeCast<const StringVectorData>( faceSets.data.get() );
+		if( faceSets.interpolation == PrimitiveVariable::Uniform && faceSets.indices && names && names->readable().size() < 255 )
+		{
+			const vector<int> &indices = faceSets.indices->readable();
+			AtArray *shidx = AiArrayAllocate( indices.size(), 1, AI_TYPE_BYTE );
+			for( size_t i = 0; i < indices.size(); ++i )
+			{
+				AiArraySetByte( shidx, i, 1 + indices[i] );
+			}
+			AiNodeSetArray( result, g_shidxsArnoldString, shidx );
+
+			AiNodeDeclare( result, g_faceSetNamesArnoldString, "constant ARRAY STRING" );
+			AtArray *namesArray = AiArrayAllocate( names->readable().size(), 1, AI_TYPE_STRING );
+			for( size_t i = 0; i < names->readable().size(); ++i )
+			{
+				AiArraySetStr( namesArray, i, AtString( names->readable()[i].c_str() ) );
+			}
+			AiNodeSetArray( result, g_faceSetNamesArnoldString, namesArray );
+		}
+		else
+		{
+			msg( Msg::Warning, messageContext, fmt::format( "Ignoring invalid primitive variable \"{}\"", faceSetIt->first ) );
+		}
+		variablesToConvert.erase( faceSetIt );
+	}
 
 	// Find all UV sets and convert them explicitly.
 	for( auto it = variablesToConvert.begin(); it != variablesToConvert.end(); )

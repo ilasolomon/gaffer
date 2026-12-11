@@ -51,7 +51,22 @@ class Object : public IECoreScenePreview::Renderer::ObjectInterface
 
 	public :
 
-		Object( const std::string &name, const ConstGeometryPrototypePtr &geometryPrototype, const Attributes *attributes, LightLinker *lightLinker, const Session *session );
+		/// The faces of a mesh in one material binding face set, loaded from USD
+		/// GeomSubsets as the `geomSubset:materialBind` primitive variable. Faces
+		/// in no face set are listed under an empty name.
+		struct FaceSet
+		{
+			std::string name;
+			std::vector<int> faces;
+		};
+		/// Returns the face sets of `object`, or nothing unless it is a mesh
+		/// with at least two face sets.
+		static std::vector<FaceSet> faceSets( const IECore::Object *object );
+
+		/// If `faceSetPrototypes` are given, a GeometryInstance is made from each,
+		/// with the material for its face set, and `geometryPrototype` is ignored.
+		using FaceSetPrototypes = std::vector<std::pair<std::string, ConstGeometryPrototypePtr>>;
+		Object( const std::string &name, const ConstGeometryPrototypePtr &geometryPrototype, const Attributes *attributes, LightLinker *lightLinker, const Session *session, const FaceSetPrototypes &faceSetPrototypes = {} );
 		~Object() override;
 
 		void transform( const IECoreScenePreview::Renderer::TransformSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &times ) override;
@@ -65,6 +80,12 @@ class Object : public IECoreScenePreview::Renderer::ObjectInterface
 		const Session *m_session;
 		LightLinker *m_lightLinker;
 		riley::GeometryInstanceId m_geometryInstance;
+
+		// Face sets. When there are any, `m_geometryInstance` is for the first
+		// and `m_faceSetInstances` holds the others.
+		FaceSetPrototypes m_faceSetPrototypes;
+		std::vector<riley::GeometryInstanceId> m_faceSetInstances;
+		riley::MaterialId faceSetMaterial( const Attributes *attributes, size_t faceSetIndex ) const;
 		/// Used to keep material etc alive as long as we need it.
 		ConstAttributesPtr m_attributes;
 		/// Used to keep geometry prototype alive as long as we need it.

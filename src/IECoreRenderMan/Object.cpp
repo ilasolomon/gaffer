@@ -39,6 +39,8 @@
 #include "Loader.h"
 #include "Transform.h"
 
+#include "IECoreScene/MeshPrimitive.h"
+
 using namespace std;
 using namespace IECoreRenderMan;
 
@@ -84,21 +86,81 @@ RtParamList mergedAttributes( const RtParamList &attributes, const RtParamList &
 
 } // namespace
 
-Object::Object( const std::string &name, const ConstGeometryPrototypePtr &geometryPrototype, const Attributes *attributes, LightLinker *lightLinker, const Session *session )
-	:	m_session( session ), m_lightLinker( lightLinker ), m_geometryInstance( riley::GeometryInstanceId::InvalidId() ), m_attributes( attributes ), m_geometryPrototype( geometryPrototype )
+std::vector<Object::FaceSet> Object::faceSets( const IECore::Object *object )
+{
+	std::vector<Object::FaceSet> result;
+	auto mesh = IECore::runTimeCast<const IECoreScene::MeshPrimitive>( object );
+	if( !mesh )
+	{
+		return result;
+	}
+	auto it = mesh->variables.find( "geomSubset:materialBind" );
+	if( it == mesh->variables.end() || it->second.interpolation != IECoreScene::PrimitiveVariable::Uniform || !it->second.indices )
+	{
+		return result;
+	}
+	auto names = IECore::runTimeCast<const IECore::StringVectorData>( it->second.data.get() );
+	if( !names )
+	{
+		return result;
+	}
+
+	std::vector<std::vector<int>> faces( names->readable().size() );
+	const std::vector<int> &indices = it->second.indices->readable();
+	for( size_t i = 0; i < indices.size(); ++i )
+	{
+		faces[indices[i]].push_back( i );
+	}
+	for( size_t i = 0; i < faces.size(); ++i )
+	{
+		if( faces[i].size() )
+		{
+			result.push_back( { names->readable()[i], std::move( faces[i] ) } );
+		}
+	}
+	if( result.size() < 2 )
+	{
+		result.clear();
+	}
+	return result;
+}
+
+Object::Object( const std::string &name, const ConstGeometryPrototypePtr &geometryPrototype, const Attributes *attributes, LightLinker *lightLinker, const Session *session, const FaceSetPrototypes &faceSetPrototypes )
+	:	m_session( session ), m_lightLinker( lightLinker ), m_geometryInstance( riley::GeometryInstanceId::InvalidId() ), m_faceSetPrototypes( faceSetPrototypes ), m_attributes( attributes ), m_geometryPrototype( geometryPrototype )
 {
 	m_extraAttributes.SetString( Loader::strings().k_identifier_name, RtUString( name.c_str() ) );
 	m_extraAttributes.SetString( Loader::strings().k_grouping_membership, g_defaultShadowGroup );
 
-	m_geometryInstance = m_session->riley->CreateGeometryInstance(
-		riley::UserId(),
-		/* group = */ riley::GeometryPrototypeId::InvalidId(),
-		m_geometryPrototype->id(),
-		m_attributes->material()->id(),
-		g_emptyCoordinateSystems,
-		IdentityTransform(),
-		mergedAttributes( m_attributes->instanceAttributes(), m_extraAttributes )
-	);
+	const RtParamList instanceAttributes = mergedAttributes( m_attributes->instanceAttributes(), m_extraAttributes );
+	for( size_t i = 0; i < std::max<size_t>( m_faceSetPrototypes.size(), 1 ); ++i )
+	{
+		const riley::GeometryInstanceId id = m_session->riley->CreateGeometryInstance(
+			riley::UserId(),
+			/* group = */ riley::GeometryPrototypeId::InvalidId(),
+			i < m_faceSetPrototypes.size() ? m_faceSetPrototypes[i].second->id() : m_geometryPrototype->id(),
+			faceSetMaterial( m_attributes.get(), i ),
+			g_emptyCoordinateSystems,
+			IdentityTransform(),
+			instanceAttributes
+		);
+		if( i == 0 )
+		{
+			m_geometryInstance = id;
+		}
+		else
+		{
+			m_faceSetInstances.push_back( id );
+		}
+	}
+}
+
+riley::MaterialId Object::faceSetMaterial( const Attributes *attributes, size_t faceSetIndex ) const
+{
+	if( faceSetIndex < m_faceSetPrototypes.size() )
+	{
+		return attributes->faceSetMaterial( m_faceSetPrototypes[faceSetIndex].first )->id();
+	}
+	return attributes->material()->id();
 }
 
 Object::~Object()
@@ -108,6 +170,10 @@ Object::~Object()
 		if( m_geometryInstance != riley::GeometryInstanceId::InvalidId() )
 		{
 			m_session->riley->DeleteGeometryInstance( riley::GeometryPrototypeId::InvalidId(), m_geometryInstance );
+		}
+		for( const auto &id : m_faceSetInstances )
+		{
+			m_session->riley->DeleteGeometryInstance( riley::GeometryPrototypeId::InvalidId(), id );
 		}
 		if( m_linkedLights )
 		{
@@ -123,18 +189,21 @@ Object::~Object()
 void Object::transform( const IECoreScenePreview::Renderer::TransformSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &times )
 {
 	AnimatedTransform animatedTransform( samples, times );
-	const riley::GeometryInstanceResult result = m_session->riley->ModifyGeometryInstance(
-		/* group = */ riley::GeometryPrototypeId::InvalidId(),
-		m_geometryInstance,
-		/* material = */ nullptr,
-		/* coordsys = */ nullptr,
-		&animatedTransform,
-		/* attributes = */ nullptr
-	);
-
-	if( result != riley::GeometryInstanceResult::k_Success )
+	for( size_t i = 0; i <= m_faceSetInstances.size(); ++i )
 	{
-		IECore::msg( IECore::Msg::Warning, "RenderManObject::transform", "Unexpected edit failure" );
+		const riley::GeometryInstanceResult result = m_session->riley->ModifyGeometryInstance(
+			/* group = */ riley::GeometryPrototypeId::InvalidId(),
+			i ? m_faceSetInstances[i-1] : m_geometryInstance,
+			/* material = */ nullptr,
+			/* coordsys = */ nullptr,
+			&animatedTransform,
+			/* attributes = */ nullptr
+		);
+
+		if( result != riley::GeometryInstanceResult::k_Success )
+		{
+			IECore::msg( IECore::Msg::Warning, "RenderManObject::transform", "Unexpected edit failure" );
+		}
 	}
 }
 
@@ -146,22 +215,25 @@ bool Object::attributes( const IECoreScenePreview::Renderer::AttributesInterface
 		return false;
 	}
 
-	RtParamList allAttributes = mergedAttributes( typedAttributes->instanceAttributes(), m_extraAttributes );
-
-	const riley::GeometryInstanceResult result = m_session->riley->ModifyGeometryInstance(
-		/* group = */ riley::GeometryPrototypeId::InvalidId(),
-		m_geometryInstance,
-		&typedAttributes->material()->id(),
-		/* coordsys = */ nullptr,
-		/* xform = */ nullptr,
-		&allAttributes
-	);
-	m_attributes = typedAttributes;
-
-	if( result != riley::GeometryInstanceResult::k_Success )
+	const RtParamList allAttributes = mergedAttributes( typedAttributes->instanceAttributes(), m_extraAttributes );
+	for( size_t i = 0; i <= m_faceSetInstances.size(); ++i )
 	{
-		IECore::msg( IECore::Msg::Warning, "RenderManObject::attributes", "Unexpected edit failure" );
+		const riley::MaterialId material = faceSetMaterial( typedAttributes, i );
+		const riley::GeometryInstanceResult result = m_session->riley->ModifyGeometryInstance(
+			/* group = */ riley::GeometryPrototypeId::InvalidId(),
+			i ? m_faceSetInstances[i-1] : m_geometryInstance,
+			&material,
+			/* coordsys = */ nullptr,
+			/* xform = */ nullptr,
+			&allAttributes
+		);
+
+		if( result != riley::GeometryInstanceResult::k_Success )
+		{
+			IECore::msg( IECore::Msg::Warning, "RenderManObject::attributes", "Unexpected edit failure" );
+		}
 	}
+	m_attributes = typedAttributes;
 	return true;
 }
 
