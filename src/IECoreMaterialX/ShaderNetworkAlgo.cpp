@@ -568,10 +568,12 @@ string stringParameter( const Shader *shader, InternedString name )
 }
 
 // Maps the USD `sourceColorSpace` tokens to MaterialX colour space names. Returns an
-// empty string when no conversion is needed.
-string mtlxColorSpace( const string &colorSpace )
+// empty string when no conversion is needed. MaterialX names are lowercase, but files
+// often have OCIO's capitalisation of the same names (eg. `ACEScg`, `Raw`).
+string mtlxColorSpace( const string &authored )
 {
-	if( colorSpace == "sRGB" )
+	const string colorSpace = boost::algorithm::to_lower_copy( authored );
+	if( colorSpace == "srgb" )
 	{
 		return "srgb_texture";
 	}
@@ -584,14 +586,14 @@ string mtlxColorSpace( const string &colorSpace )
 
 // Adds a colour transform node to convert from `colorSpace` to the working colour space,
 // returning its handle, or an empty handle if MaterialX has no such transform.
-InternedString addColorTransform( ShaderNetwork *network, const InternedString &handle, const string &colorSpace, const string &type )
+InternedString addColorTransform( ShaderNetwork *network, const InternedString &handle, const string &colorSpace, const string &authoredColorSpace, const string &type )
 {
 	const string nodeDef = fmt::format( "ND_{}_to_{}_{}", colorSpace, g_workingColorSpace, type );
 	if( !nodeDefNames().count( nodeDef ) )
 	{
 		msg(
 			Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo",
-			fmt::format( "Unsupported colour space \"{}\" on shader \"{}\". The texture will not be converted.", colorSpace, handle.string() )
+			fmt::format( "Unsupported colour space \"{}\" on shader \"{}\". The texture will not be converted.", authoredColorSpace, handle.string() )
 		);
 		return InternedString();
 	}
@@ -639,12 +641,13 @@ void addColorTransforms( ShaderNetwork *network, const bool usdNodes )
 		const string &name = shader->getName();
 		if( name == "ND_image_color3" || name == "ND_image_color4" || name == "ND_tiledimage_color3" || name == "ND_tiledimage_color4" )
 		{
-			const string colorSpace = mtlxColorSpace( stringParameter( shader.get(), g_fileColorspaceParameterName ) );
+			const string authored = stringParameter( shader.get(), g_fileColorspaceParameterName );
+			const string colorSpace = mtlxColorSpace( authored );
 			if( colorSpace.empty() )
 			{
 				continue;
 			}
-			const InternedString transform = addColorTransform( network, handle, colorSpace, name.substr( name.size() - 6 ) );
+			const InternedString transform = addColorTransform( network, handle, colorSpace, authored, name.substr( name.size() - 6 ) );
 			if( transform.string().empty() )
 			{
 				continue;
@@ -678,7 +681,7 @@ void addColorTransforms( ShaderNetwork *network, const bool usdNodes )
 				);
 			}
 
-			const InternedString transform = addColorTransform( network, handle, colorSpace, "color3" );
+			const InternedString transform = addColorTransform( network, handle, colorSpace, authored, "color3" );
 			if( transform.string().empty() )
 			{
 				continue;

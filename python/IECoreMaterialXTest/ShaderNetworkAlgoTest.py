@@ -99,12 +99,25 @@ class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
 
 	def testImageWithoutColorConversion( self ) :
 
-		for colorSpace in [ None, "", "raw", "lin_rec709", "auto" ] :
+		for colorSpace in [ None, "", "raw", "Raw", "lin_rec709", "auto" ] :
 			with self.subTest( colorSpace = colorSpace ) :
 				network = self.__imageNetwork( "ND_image_color3", colorSpace )
 				IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "cycles", True, True )
 				self.assertFalse( any( "_to_lin_rec709" in s.name for s in network.shaders().values() ) )
 				self.assertEqual( network.input( ( "surface", "base_color" ) ).shader, "image" )
+
+	def testImageColorSpaceCase( self ) :
+
+		# Files often use OCIO's capitalisation of the MaterialX names.
+		for colorSpace, transformName in [
+			( "ACEScg", "ND_acescg_to_lin_rec709_color3" ),
+			( "sRGB", "ND_srgb_texture_to_lin_rec709_color3" ),
+		] :
+			with self.subTest( colorSpace = colorSpace ) :
+				network = self.__imageNetwork( "ND_image_color3", colorSpace )
+				IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "cycles", True, True )
+				transform = network.input( ( "surface", "base_color" ) ).shader
+				self.assertEqual( self.__shaderName( network, transform ), transformName )
 
 	def testNonColorImageIgnoresColorSpace( self ) :
 
