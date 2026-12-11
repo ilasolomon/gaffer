@@ -118,10 +118,25 @@ const InternedString g_lightMuteAttributeName( "light:mute" );
 const InternedString g_renderManLightFilterAttributeName( "ri:lightFilter" );
 const RtUString g_userMaterialId( "user:__materialid" );
 
-const vector<InternedString> g_displacementAttributeNames = { "ri:displacement", "mtlx:displacement", "osl:displacement", "displacement" };
+// Returns `names` followed by the same names with the `:full` suffix. USD material
+// bindings with the `full` purpose are loaded by IECoreUSD with that suffix (eg.
+// `mtlx:surface:full`), and are what a final render should use when there is no
+// all-purpose binding (Houdini often binds by purpose only). Plain names come first,
+// so that shaders assigned in Gaffer win over purpose bindings loaded from USD.
+std::vector<IECore::InternedString> withFullPurpose( std::initializer_list<IECore::InternedString> names )
+{
+	std::vector<IECore::InternedString> result( names );
+	for( const auto &name : names )
+	{
+		result.push_back( name.string() + ":full" );
+	}
+	return result;
+}
+
+const vector<InternedString> g_displacementAttributeNames = withFullPurpose( { "ri:displacement", "mtlx:displacement", "osl:displacement", "displacement" } );
 const vector<InternedString> g_lightAttributeNames = { "ri:light", "light" };
-const vector<InternedString> g_surfaceAttributeNames = { "ri:surface", "mtlx:surface", "surface" };
-const vector<InternedString> g_volumeAttributeNames = { "ri:volume", "volume" };
+const vector<InternedString> g_surfaceAttributeNames = withFullPurpose( { "ri:surface", "mtlx:surface", "surface" } );
+const vector<InternedString> g_volumeAttributeNames = withFullPurpose( { "ri:volume", "volume" } );
 
 template<typename T>
 T *attributeCast( const IECore::RunTimeTyped *v, const IECore::InternedString &name )
