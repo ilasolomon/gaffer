@@ -167,6 +167,31 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 
 				self.assertEqual( network.input( ( "previewSurface", surfaceIn ) ), ( "reader", readerOut ) )
 
+	def testConvertTextureFloatOutputs( self ) :
+
+		# Float outputs of USD and MaterialX textures must map to real `PxrTexture` outputs.
+		for textureName, textureOutput, expectedOutput in [
+			( "UsdUVTexture", "r", "resultR" ),
+			( "UsdUVTexture", "a", "resultA" ),
+			( "ND_image_float", "out", "resultR" ),
+		] :
+			with self.subTest( textureName = textureName, textureOutput = textureOutput ) :
+				network = IECoreScene.ShaderNetwork(
+					shaders = {
+						"previewSurface" : IECoreScene.Shader( "UsdPreviewSurface" ),
+						"texture" : IECoreScene.Shader( textureName, "shader", { "file" : "test.tex" } ),
+					},
+					connections = [
+						( ( "texture", textureOutput ), ( "previewSurface", "metallic" ) ),
+					],
+					output = "previewSurface",
+				)
+
+				IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+				self.assertEqual( network.getShader( "texture" ).name, "PxrTexture" )
+				self.assertEqual( network.input( ( "previewSurface", "metallic" ) ), ( "texture", expectedOutput ) )
+
 	def testConvertUSDLights( self ) :
 
 		def expectedLightParameters( parameters ) :

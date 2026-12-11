@@ -1153,7 +1153,7 @@ const InternedString g_resultIParameter( "resultI" );
 const InternedString g_resultRParameter( "resultR" );
 const InternedString g_resultGParameter( "resultG" );
 const InternedString g_resultBParameter( "resultB" );
-const InternedString g_resultAParameter( "resulta" );
+const InternedString g_resultAParameter( "resultA" );
 const InternedString g_resultRGBParameter( "resultRGB" );
 const InternedString g_resultQParameter( "result.Q" );
 const InternedString g_resultQNParameter( "result.QN" );
@@ -1475,7 +1475,8 @@ const InternedString remapOutputParameterName( const InternedString name, const 
 	}
 	else if( shaderName == g_mtlxImageFloatShader )
 	{
-		return g_resultAParameter;
+		// MaterialX reads the first channel for a float image.
+		return g_resultRParameter;
 	}
 	else if( shaderName == g_mtlxImageColor3Shader )
 	{
