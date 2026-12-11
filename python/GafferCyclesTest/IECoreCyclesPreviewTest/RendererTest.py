@@ -1800,6 +1800,94 @@ class RendererTest( GafferTest.TestCase ) :
 					plane, prefix, attribute["name"], attribute['outputPlug'], attribute["data"], attribute["expectedResult"], attribute["maxDifference"]
 				)
 
+	def testUnsupportedCustomAttributeTypes( self ) :
+
+		# Custom attributes of unsupported types must be skipped with a warning,
+		# without affecting the object's other attributes. They used to be passed
+		# to Cycles as unnamed attributes, which made OSL lookups of geometry
+		# attributes such as `uv` fail.
+
+		plane = IECoreScene.MeshPrimitive.createPlane(
+			imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+		)
+
+		# The lookup failure depends on the layout of Cycles' attribute map, and
+		# needed another object before the plane to show up. This one is out of
+		# the camera's view.
+		curves = IECoreScene.CurvesPrimitive(
+			IECore.IntVectorData( [ 2 ] ), IECore.CubicBasisf.linear(), False,
+			IECore.V3fVectorData( [ imath.V3f( 5, 0, 0 ), imath.V3f( 5, 1, 0 ) ] )
+		)
+		curves["uv"] = IECoreScene.PrimitiveVariable(
+			IECoreScene.PrimitiveVariable.Interpolation.Uniform, IECore.V2fVectorData( [ imath.V2f( 0.5 ) ] )
+		)
+
+		shader = IECoreScene.ShaderNetwork(
+			shaders = {
+				"output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0 } ),
+				"uvmap" : IECoreScene.Shader( "uvmap", "cycles:shader", { "attribute" : "uv" } ),
+			},
+			connections = [
+				( ( "uvmap", "UV" ), ( "output", "color" ) ),
+			],
+			output = "output",
+		)
+
+		def render( extraAttributes ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 32, 32 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "unsupportedCustomAttribute.exr"
+			renderer.output(
+				"testOutput",
+				IECoreScene.Output( str( fileName ), "exr", "rgba", {} )
+			)
+
+			attributes = IECore.CompoundObject( { "cycles:surface" : shader } )
+			attributes.update( extraAttributes )
+
+			with IECore.CapturingMessageHandler() as mh :
+				handles = []
+				for name, primitive in [ ( "/curves", curves ), ( "/plane", plane ) ] :
+					handles.append( renderer.object( name, primitive, renderer.attributes( attributes ) ) )
+					handles[-1].transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+				renderer.render()
+				del handles
+
+			image = OpenImageIO.ImageBuf( str( fileName ) )
+			return [ self.__colorAtUV( image, uv ) for uv in ( imath.V2f( 0.25 ), imath.V2f( 0.75, 0.3 ) ) ], mh.messages
+
+		expected, messages = render( {} )
+		for color in expected :
+			self.assertGreater( color.r + color.g, 0.1 )
+
+		for name, value in [
+			( "user:testString", IECore.StringData( "op:/obj/x" ) ),
+			( "render:testString", IECore.StringData( "op:/obj/x" ) ),
+			( "user:testM33f", IECore.M33fData() ),
+		] :
+			with self.subTest( name = name ) :
+				colors, messages = render( { name : value } )
+				for color, expectedColor in zip( colors, expected ) :
+					self.assertEqualWithAbsError( color, expectedColor, 0.01 )
+				self.assertIn(
+					# `user:` attributes keep their prefix in Cycles, `render:` ones don't.
+					'Custom attribute "{}" has unsupported type "{}".'.format( name.replace( "render:", "" ), value.typeName() ),
+					{ m.message for m in messages }
+				)
+
 	def testCustomAttributePrecedence( self ) :
 
 		renderer = self.createRenderer()
