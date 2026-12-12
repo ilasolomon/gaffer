@@ -91,7 +91,10 @@ conflict resolutions), and the later commits build on it.
 - MaterialX documents read through USD's MaterialX file format plugin (eg. a `.mtlx` file referenced
   from a USD stage) render. The plugin names shader outputs after their type (`surface`), where the
   generated OSL uses `out` : at render time, an output the OSL shader doesn't have is mapped to its
-  only output. Before, these materials rendered black in Cycles.
+  only output. Before, these materials rendered black in Cycles. The mapping runs in a pass of its own
+  before any shader is converted, so it doesn't depend on the order of the shader names. (In the
+  first version it ran during conversion, and a shader whose name sorted before the node it fed, eg.
+  `a_std` into `z_mix`, made Cycles and RenderMan fail with "Connection ... not in network".)
 - Tests for the `full` purpose fallback, UDIM tiles, unsupported custom attribute types and
   texture colour spaces (`GafferCyclesTest` `RendererTest`), and for the colour transforms
   (`IECoreMaterialXTest`).
@@ -113,7 +116,9 @@ conflict resolutions), and the later commits build on it.
   MaterialX 1.39.4) and gcc 13.
 - Known gaps : `lama_surface` has no OSL shader, so only RenderMan (native `LamaSurface`) renders it. MaterialX 1.39.4 has no OSL implementation
   for `hextiledimage`, `hextilednormalmap`, the `*_vdf` nodes, `mix_displacementshader` or
-  `mix_volumeshader`. Cycles' SVM mode is untested.
+  `mix_volumeshader`. Cycles' SVM mode is untested. A `mix` of two surface shaders inside a `.mtlx`
+  file referenced from USD still renders black : USD's MaterialX reader (USD 26.05) drops the `fg`
+  and `bg` connections ("Shader not found"), so they never reach Gaffer.
 
 # Gaffer #
 

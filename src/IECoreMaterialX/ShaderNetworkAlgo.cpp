@@ -867,14 +867,26 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 
 	addColorTransforms( network, usdNodes );
 
-	// Make a const copy to reference from as we change the network coming in
-	ConstShaderNetworkPtr originalNetwork = network->copy();
+	// Find the shaders with OSL implementations before converting anything, and map
+	// output names that their OSL shaders don't have (see `remapUnknownOutputs()`).
+	// This is done in a pass of its own so that every shader below is converted from
+	// a network that already uses the OSL output names, whatever order the shaders
+	// are visited in.
+	struct OSLCandidate
+	{
+		string shaderName;
+		fs::path path;
+		std::unique_ptr<OSL::OSLQuery> query;
+	};
+	std::unordered_map<InternedString, OSLCandidate> candidates;
 
-	// Shaders that were replaced, with the component names of their struct outputs,
-	// for remapping their output connections once everything has been replaced.
-	vector<std::tuple<InternedString, InternedString, OutParamNames>> replaced;
+	vector<std::pair<InternedString, ConstShaderPtr>> shadersToConvert;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		shadersToConvert.push_back( { handle, shader } );
+	}
 
-	for( const auto &[handle, shader] : originalNetwork->shaders() )
+	for( const auto &[handle, shader] : shadersToConvert )
 	{
 		const bool isUsdPrefix = boost::starts_with( shader->getName(), g_usdNamePrefix );
 		if( !usdNodes && isUsdPrefix )
@@ -930,12 +942,8 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 			continue;
 		}
 
-		std::vector<std::string> split;
-		boost::split( split, shader->getType(), boost::is_any_of( ":" ) );
-		ShaderPtr oslShader = new Shader( path.replace_extension().generic_string(), fmt::format( "osl:{}", split.back() ) );
-
-		OSL::OSLQuery query;
-		if( !query.open( path.generic_string() ) )
+		auto query = std::make_unique<OSL::OSLQuery>();
+		if( !query->open( fs::path( path ).replace_extension().generic_string() ) )
 		{
 			msg(
 				Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo",
@@ -944,7 +952,33 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 			continue;
 		}
 
-		remapUnknownOutputs( network, handle, query );
+		remapUnknownOutputs( network, handle, *query );
+		candidates[handle] = { shaderName, path, std::move( query ) };
+	}
+
+	// Make a const copy to reference from as we change the network coming in
+	ConstShaderNetworkPtr originalNetwork = network->copy();
+
+	// Shaders that were replaced, with the component names of their struct outputs,
+	// for remapping their output connections once everything has been replaced.
+	vector<std::tuple<InternedString, InternedString, OutParamNames>> replaced;
+
+	for( const auto &[handle, shader] : originalNetwork->shaders() )
+	{
+		auto candidateIt = candidates.find( handle );
+		if( candidateIt == candidates.end() )
+		{
+			continue;
+		}
+
+		const string &shaderName = candidateIt->second.shaderName;
+		fs::path path = candidateIt->second.path;
+		const OSL::OSLQuery &query = *candidateIt->second.query;
+		const bool isNDPrefix = boost::starts_with( shader->getName(), g_mtlxNDNamePrefix );
+
+		std::vector<std::string> split;
+		boost::split( split, shader->getType(), boost::is_any_of( ":" ) );
+		ShaderPtr oslShader = new Shader( path.replace_extension().generic_string(), fmt::format( "osl:{}", split.back() ) );
 
 		// vector as one parameter can be split into multiple parameters
 		ParamMap paramMap;
