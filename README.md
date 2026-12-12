@@ -1,7 +1,8 @@
 ![Gaffer Logo](resources/GafferLogo.svg)
 
 > [!NOTE]
-> **This is the `materialx-1.7.8.0` branch of a personal fork, not an official Gaffer release.**
+> **This is a personal project and highly experimental, use at your own risk.**
+> It is the `materialx-1.7.8.0` branch of a personal fork, not an official Gaffer release.
 > It is a step towards a MaterialX-centric look-dev tool built on Gaffer : Gaffer 1.7.8.0 plus
 > MaterialX shading, rendered with Cycles. See [About this branch](#about-this-branch) below.
 
