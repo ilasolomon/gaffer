@@ -1452,11 +1452,17 @@ const std::vector<InternedString> g_standardSurfaceParameters = {
 
 // Lama
 
+// MaterialX's Lama node definitions use the same parameter names as the native
+// Lama shaders, so parameters are transferred as they are. The add and mix nodes
+// have BSDF and EDF variants, which both map to the same native shader, because
+// `LamaEmission` is a BxDF like the other Lama shaders.
 const std::unordered_map<std::string, std::string> g_lamaNameMap = {
 	{ "ND_lama_surface", "LamaSurface" },
-	{ "ND_lama_add", "LamaAdd" },
-	{ "ND_lama_mix", "LamaMix" },
-	{ "ND_lama_layer", "LamaLayer" },
+	{ "ND_lama_add_bsdf", "LamaAdd" },
+	{ "ND_lama_add_edf", "LamaAdd" },
+	{ "ND_lama_mix_bsdf", "LamaMix" },
+	{ "ND_lama_mix_edf", "LamaMix" },
+	{ "ND_lama_layer_bsdf", "LamaLayer" },
 	{ "ND_lama_conductor", "LamaConductor" },
 	{ "ND_lama_dielectric", "LamaDielectric" },
 	{ "ND_lama_diffuse", "LamaDiffuse" },
@@ -1510,6 +1516,60 @@ const std::vector<std::string> g_mtlxImageShaders = {
 	g_mtlxImageVector3Shader.string(),
 	g_mtlxImageVector4Shader.string(),
 };
+
+// Texture colour spaces
+
+const InternedString g_fileColorspaceParameter( "file_colorspace" );
+const InternedString g_sourceColorSpaceParameter( "sourceColorSpace" );
+const InternedString g_linearizeParameter( "linearize" );
+
+// Lowercase names for sRGB-encoded textures, as authored by USD (`sourceColorSpace`),
+// MaterialX and the common OCIO configs.
+const std::unordered_set<std::string> g_srgbColorSpaces = {
+	"srgb",
+	"srgb_texture",
+	"srgb_tx",
+	"srgb - texture",
+	"utility - srgb - texture",
+	"input - generic - srgb - texture",
+	"srgb encoded rec.709 (srgb)",
+};
+
+// Lowercase names for textures that need no conversion. `auto` is included because
+// MaterialX's own conversion doesn't convert it either.
+const std::unordered_set<std::string> g_linearColorSpaces = {
+	"",
+	"auto",
+	"raw",
+	"data",
+	"non-color",
+	"utility - raw",
+	"lin_rec709",
+	"lin_srgb",
+	"linear",
+	"scene_linear",
+	"utility - linear - srgb",
+	"linear rec.709 (srgb)",
+};
+
+// `PxrTexture` returns texels as they are stored, and `IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes()`
+// can't add its colour transforms once a texture has been swapped for `PxrTexture`. So
+// we convert sRGB textures here, with `linearize`. Other colour spaces aren't converted.
+void convertTextureColorSpace( const InternedString &handle, const string &authored, Shader *pxrTexture )
+{
+	const string colorSpace = boost::algorithm::to_lower_copy( authored );
+	if( g_srgbColorSpaces.count( colorSpace ) )
+	{
+		pxrTexture->parameters()[g_linearizeParameter] = new IntData( 1 );
+	}
+	else if( !g_linearColorSpaces.count( colorSpace ) )
+	{
+		IECore::msg(
+			IECore::Msg::Warning, "convertUSDShaders",
+			fmt::format( "Unsupported colour space \"{}\" on shader \"{}\". The texture will not be converted.", authored, handle.string() )
+		);
+	}
+}
 
 const InternedString g_outParameter( "out" );
 
@@ -1751,6 +1811,15 @@ void convertUSDUVTextures( ShaderNetwork *network )
 		transferUSDParameter( network, handle, shader.get(), g_fallbackParameter, imageShader.get(), g_missingColorParameter, Color3f( 0 ) );
 		transferUSDParameter( network, handle, shader.get(), g_scaleParameter, imageShader.get(), g_colorScaleParameter, Color3f( 1 ) );
 		transferUSDParameter( network, handle, shader.get(), g_biasParameter, imageShader.get(), g_colorOffsetParameter, Color3f( 0 ) );
+
+		// `sourceColorSpace` takes precedence, unless it is `auto`, in which case we use
+		// the colour space that IECoreUSD reads from the `file` input's metadata.
+		string colorSpace = parameterValue( shader.get(), g_sourceColorSpaceParameter, string() );
+		if( colorSpace.empty() || boost::iequals( colorSpace, "auto" ) )
+		{
+			colorSpace = parameterValue( shader.get(), g_fileColorspaceParameter, string() );
+		}
+		convertTextureColorSpace( handle, colorSpace, imageShader.get() );
 
 		if( auto input = network->input( { handle, g_stParameter } ) )
 		{
@@ -2019,6 +2088,12 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 				//transferUSDParameterRGBA( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingColorParameter, g_missingAlphaParameter, Color4f( 0.0f, 0.0f, 0.0f, 1.0f ) );
 				transferUSDParameter( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingColorParameter, Color3f( 0.0f ) );
 				transferUSDParameter( shaderNetwork, handle, shader.get(), g_filterTypeParameter, newShader.get(), g_filterParameter, 2 );
+
+				// MaterialX only applies `file_colorspace` to colour images.
+				if( shader->getName() == g_mtlxImageColor3Shader.string() || shader->getName() == g_mtlxImageColor4Shader.string() )
+				{
+					convertTextureColorSpace( handle, parameterValue( shader.get(), g_fileColorspaceParameter, string() ), newShader.get() );
+				}
 
 				// `PxrTexture` has a `manifold` input rather than `texcoord`. Connect
 				// texture coordinates from `ND_texcoord` (converted to `PxrManifold2D`

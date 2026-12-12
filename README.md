@@ -73,7 +73,11 @@ conflict resolutions), and the later commits build on it.
   as `file_colorspace`, see below) and `UsdUVTexture`'s `sourceColorSpace`. With OSL, MaterialX's own
   colour transform nodes convert `image`, `tiledimage` and `UsdUVTexture` colours to `lin_rec709`.
   With Cycles' own `image_texture` (SVM), the name is looked up in the OCIO config, and USD's `sRGB`
-  token is mapped to `srgb_texture`.
+  token is mapped to `srgb_texture`. RenderMan swaps `image` and `UsdUVTexture` for `PxrTexture`, and
+  turns on its `linearize` for sRGB colour spaces (eg. `srgb_texture`, USD's `sRGB`, OCIO's
+  `sRGB - Texture`); it warns about other non-linear colour spaces and doesn't convert them.
+- RenderMan converts MaterialX's `lama_add`, `lama_mix` (BSDF and EDF) and `lama_layer` nodes to the
+  native `LamaAdd`, `LamaMix` and `LamaLayer`, like the other Lama nodes.
 - `mtlx:displacement` is used as displacement in Cycles and Arnold. It was a surface shader fallback in
   Cycles and ignored in Arnold. `displacement` nodes are converted to each renderer's own : Cycles'
   `displacement` (float, along the normal) and `vector_displacement` (vector3, in tangent space, with

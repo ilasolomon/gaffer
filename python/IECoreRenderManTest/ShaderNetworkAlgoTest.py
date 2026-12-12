@@ -238,6 +238,109 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 		self.assertEqual( network.input( ( "displacement", "dispScalar" ) ), ( "range", "out" ) )
 		self.assertEqual( network.input( ( "displacement", "displacement" ) ), IECoreScene.ShaderNetwork.Parameter() )
 
+	def testConvertTextureColorSpace( self ) :
+
+		# `PxrTexture` returns texels as stored, so sRGB textures must be linearized.
+		for textureName, parameters, linearize in [
+			( "ND_image_color3", {}, False ),
+			( "ND_image_color3", { "file_colorspace" : IECore.InternedStringData( "srgb_texture" ) }, True ),
+			( "ND_image_color4", { "file_colorspace" : IECore.StringData( "sRGB - Texture" ) }, True ),
+			( "ND_image_color3", { "file_colorspace" : IECore.InternedStringData( "raw" ) }, False ),
+			( "ND_image_color3", { "file_colorspace" : IECore.InternedStringData( "lin_rec709" ) }, False ),
+			# MaterialX only applies colour spaces to colour images.
+			( "ND_image_float", { "file_colorspace" : IECore.InternedStringData( "srgb_texture" ) }, False ),
+			( "ND_image_vector3", { "file_colorspace" : IECore.InternedStringData( "srgb_texture" ) }, False ),
+			( "UsdUVTexture", { "sourceColorSpace" : IECore.InternedStringData( "sRGB" ) }, True ),
+			( "UsdUVTexture", { "sourceColorSpace" : IECore.InternedStringData( "raw" ) }, False ),
+			( "UsdUVTexture", { "sourceColorSpace" : IECore.InternedStringData( "auto" ) }, False ),
+			# `sourceColorSpace` takes precedence over `file_colorspace` unless it is `auto`.
+			( "UsdUVTexture", { "sourceColorSpace" : IECore.InternedStringData( "auto" ), "file_colorspace" : IECore.InternedStringData( "srgb_texture" ) }, True ),
+			( "UsdUVTexture", { "sourceColorSpace" : IECore.InternedStringData( "raw" ), "file_colorspace" : IECore.InternedStringData( "srgb_texture" ) }, False ),
+		] :
+			with self.subTest( textureName = textureName, parameters = parameters ) :
+				parameters = dict( parameters, file = IECore.StringData( "test.tex" ) )
+				network = IECoreScene.ShaderNetwork(
+					shaders = {
+						"texture" : IECoreScene.Shader( textureName, "shader", parameters ),
+					},
+					output = ( "texture", "rgb" if textureName == "UsdUVTexture" else "out" ),
+				)
+
+				IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+				texture = network.getShader( "texture" )
+				self.assertEqual( texture.name, "PxrTexture" )
+				if linearize :
+					self.assertEqual( texture.parameters["linearize"].value, 1 )
+				else :
+					self.assertNotIn( "linearize", texture.parameters )
+
+	def testConvertTextureUnsupportedColorSpace( self ) :
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"texture" : IECoreScene.Shader( "ND_image_color3", "shader", { "file" : "test.tex", "file_colorspace" : IECore.InternedStringData( "acescg" ) } ),
+			},
+			output = ( "texture", "out" ),
+		)
+
+		with IECore.CapturingMessageHandler() as mh :
+			IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+		self.assertEqual( len( mh.messages ), 1 )
+		self.assertEqual( mh.messages[0].level, IECore.Msg.Level.Warning )
+		self.assertIn( "Unsupported colour space \"acescg\"", mh.messages[0].message )
+		self.assertNotIn( "linearize", network.getShader( "texture" ).parameters )
+
+	def testConvertMaterialXLama( self ) :
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_lama_surface", "surface" ),
+				"layer" : IECoreScene.Shader( "ND_lama_layer_bsdf", "shader", { "topMix" : 0.25 } ),
+				"conductor" : IECoreScene.Shader( "ND_lama_conductor", "shader" ),
+				"add" : IECoreScene.Shader( "ND_lama_add_bsdf", "shader", { "weight1" : 0.5 } ),
+				"diffuse" : IECoreScene.Shader( "ND_lama_diffuse", "shader" ),
+				"mix" : IECoreScene.Shader( "ND_lama_mix_bsdf", "shader", { "mix" : 0.75 } ),
+				"sheen" : IECoreScene.Shader( "ND_lama_sheen", "shader" ),
+				"emissionMix" : IECoreScene.Shader( "ND_lama_mix_edf", "shader" ),
+				"emissionAdd" : IECoreScene.Shader( "ND_lama_add_edf", "shader" ),
+				"emission" : IECoreScene.Shader( "ND_lama_emission", "shader" ),
+			},
+			connections = [
+				( ( "conductor", "out" ), ( "layer", "materialTop" ) ),
+				( ( "add", "out" ), ( "layer", "materialBase" ) ),
+				( ( "diffuse", "out" ), ( "add", "material1" ) ),
+				( ( "mix", "out" ), ( "add", "material2" ) ),
+				( ( "sheen", "out" ), ( "mix", "material1" ) ),
+				( ( "emissionMix", "out" ), ( "mix", "material2" ) ),
+				( ( "emissionAdd", "out" ), ( "emissionMix", "material1" ) ),
+				( ( "emission", "out" ), ( "emissionAdd", "material1" ) ),
+				( ( "layer", "out" ), ( "surface", "materialFront" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+		for handle, name in [
+			( "surface", "LamaSurface" ),
+			( "layer", "LamaLayer" ),
+			( "add", "LamaAdd" ),
+			( "mix", "LamaMix" ),
+			( "emissionMix", "LamaMix" ),
+			( "emissionAdd", "LamaAdd" ),
+		] :
+			shader = network.getShader( handle )
+			self.assertEqual( shader.name, name )
+			self.assertEqual( shader.type, "ri:surface" )
+
+		self.assertEqual( network.getShader( "layer" ).parameters["topMix"].value, 0.25 )
+		self.assertEqual( network.getShader( "add" ).parameters["weight1"].value, 0.5 )
+		self.assertEqual( network.getShader( "mix" ).parameters["mix"].value, 0.75 )
+		self.assertEqual( network.input( ( "layer", "materialBase" ) ), ( "add", "out" ) )
+		self.assertEqual( network.input( ( "emissionAdd", "material1" ) ), ( "emission", "out" ) )
+
 	def testConvertUSDLights( self ) :
 
 		def expectedLightParameters( parameters ) :
