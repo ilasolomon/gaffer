@@ -192,5 +192,46 @@ class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
 					self.assertEqual( diffuse.shader, "texture" )
 					self.assertEqual( roughness.shader, "texture" )
 
+	def testUsdMtlxOutputNames( self ) :
+
+		# USD's MaterialX file format plugin names the outputs of shader nodes
+		# after their type, eg. `surface`, where MaterialX uses `out`.
+
+		for renderer in ( "cycles", "arnold", "renderman" ) :
+			with self.subTest( renderer = renderer ) :
+
+				network = IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface1" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ),
+						"surface2" : IECoreScene.Shader( "ND_surface_unlit", "surface" ),
+						"mix" : IECoreScene.Shader( "ND_mix_surfaceshader", "surface", { "mix" : 0.5 } ),
+					},
+					connections = [
+						( ( "surface1", "surface" ), ( "mix", "fg" ) ),
+						( ( "surface2", "surface" ), ( "mix", "bg" ) ),
+					],
+					output = ( "mix", "surface" ),
+				)
+				IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, renderer, True, True )
+
+				self.assertEqual( network.getOutput(), IECoreScene.ShaderNetwork.Parameter( "mix", "out" ) )
+				# Cycles and RenderMan connect to the components of the `fg` and `bg` structs.
+				self.assertEqual(
+					sorted( ( c.destination.name.split( "." )[0], c.source ) for c in network.inputConnections( "mix" ) ),
+					[
+						( "bg", IECoreScene.ShaderNetwork.Parameter( "surface2", "out" ) ),
+						( "fg", IECoreScene.ShaderNetwork.Parameter( "surface1", "out" ) ),
+					]
+				)
+
+		# Outputs that exist are left alone.
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = { "surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ) },
+			output = ( "surface", "out" ),
+		)
+		IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "cycles", True, True )
+		self.assertEqual( network.getOutput(), IECoreScene.ShaderNetwork.Parameter( "surface", "out" ) )
+
 if __name__ == "__main__":
 	unittest.main()

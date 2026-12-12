@@ -83,11 +83,15 @@ conflict resolutions), and the later commits build on it.
   Cycles and ignored in Arnold. `displacement` nodes are converted to each renderer's own : Cycles'
   `displacement` (float, along the normal) and `vector_displacement` (vector3, in tangent space, with
   Y and Z swapped to Cycles' order), which also work with SVM; Arnold's `disp_map`, through Gaffer's
-  `MultiplyFloat` OSL shader (float) or `vector_map` (vector3, not tested). Per-face-set displacements
+  `MultiplyFloat` OSL shader (float) or `vector_map` (vector3, checked along the normal only). Per-face-set displacements
   from USD GeomSubsets are used in Cycles. Cycles still only bumps unless
   `cycles:shader:displacement_method` is `true` or `both`, and Arnold's `disp_height`, `disp_padding`
   and subdivision attributes apply as usual. RenderMan already converted float `displacement` to
   `PxrDisplace`; vector3 isn't supported there.
+- MaterialX documents read through USD's MaterialX file format plugin (eg. a `.mtlx` file referenced
+  from a USD stage) render. The plugin names shader outputs after their type (`surface`), where the
+  generated OSL uses `out` : at render time, an output the OSL shader doesn't have is mapped to its
+  only output. Before, these materials rendered black in Cycles.
 - Tests for the `full` purpose fallback, UDIM tiles, unsupported custom attribute types and
   texture colour spaces (`GafferCyclesTest` `RendererTest`), and for the colour transforms
   (`IECoreMaterialXTest`).

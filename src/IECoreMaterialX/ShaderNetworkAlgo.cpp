@@ -455,6 +455,54 @@ const UV0InputMap &uv0Inputs()
 	return g_uv0Inputs;
 }
 
+// USD's MaterialX file format plugin (UsdMtlx) names the output of `surfaceshader`,
+// `displacementshader` and `volumeshader` nodes after their type, eg. `outputs:surface`,
+// where the MaterialX node definitions and the OSL shaders generated from them use `out`.
+// When the network output or an output connection names an output that the OSL shader
+// doesn't have, and the shader has just one output, we use that output instead.
+void remapUnknownOutputs( ShaderNetwork *network, const InternedString &handle, const OSL::OSLQuery &query )
+{
+	InternedString onlyOutput;
+	size_t numOutputs = 0;
+	for( size_t i = 0; i < query.nparams(); ++i )
+	{
+		const OSL::OSLQuery::Parameter *parameter = query.getparam( i );
+		if( parameter->isoutput && parameter->name.find( '.' ) == OSL::ustring::npos )
+		{
+			onlyOutput = parameter->name.c_str();
+			numOutputs++;
+		}
+	}
+	if( numOutputs != 1 )
+	{
+		return;
+	}
+
+	auto isUnknown = [&query] ( const InternedString &name ) {
+		return !name.string().empty() && name.string().find( '.' ) == string::npos && !query.getparam( name.string() );
+	};
+
+	ShaderNetwork::Parameter output = network->getOutput();
+	if( output.shader == handle && isUnknown( output.name ) )
+	{
+		network->setOutput( { handle, onlyOutput } );
+	}
+
+	vector<ShaderNetwork::Connection> connections;
+	for( const auto &c : network->outputConnections( handle ) )
+	{
+		if( isUnknown( c.source.name ) )
+		{
+			connections.push_back( c );
+		}
+	}
+	for( const auto &c : connections )
+	{
+		network->removeConnection( c );
+		network->addConnection( { { handle, onlyOutput }, c.destination } );
+	}
+}
+
 // The OSL code generated for an unconnected input with `defaultgeomprop="UV0"` reads the
 // OSL `u` and `v` globals. In Cycles these are the barycentric coordinates of the triangle
 // rather than the mesh's UVs, so we connect a native Cycles `uvmap` node instead. This also
@@ -895,6 +943,8 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 			);
 			continue;
 		}
+
+		remapUnknownOutputs( network, handle, query );
 
 		// vector as one parameter can be split into multiple parameters
 		ParamMap paramMap;
