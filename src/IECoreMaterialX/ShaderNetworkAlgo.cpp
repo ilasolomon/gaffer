@@ -210,6 +210,14 @@ fs::path shaderCacheGetter( const std::string &shaderName, size_t &cost )
 		{
 			return IECoreMaterialX::ShaderNetworkAlgo::convertToOSO( lookupName, shaderName );
 		}
+		catch( const std::exception &e )
+		{
+			msg(
+				Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo",
+				fmt::format( "Couldn't convert MaterialX shader \"{}\" : {}", lookupName, e.what() )
+			);
+			return {};
+		}
 		catch( ... )
 		{
 			msg(
@@ -518,6 +526,7 @@ const std::vector<std::pair<std::string, std::string>> g_gafferOSLImplementation
 	{ "IM_translucent_bsdf_genosl", "gaffer/genosl/mx_translucent_bsdf.osl" },
 	// Implemented inline by MaterialX. Cycles crashes on a `layer()` with an empty base.
 	{ "IM_layer_bsdf_genosl", "gaffer/genosl/mx_layer_bsdf.osl" },
+	{ "IM_layer_vdf_genosl", "gaffer/genosl/mx_layer_vdf.osl" },
 };
 
 const InternedString g_fileColorspaceParameterName( "file_colorspace" );

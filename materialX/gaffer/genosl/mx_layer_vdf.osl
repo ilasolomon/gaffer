@@ -1,0 +1,17 @@
+// Gaffer implementation of the MaterialX `layer` node (VDF variant) for Cycles.
+// MaterialX 1.39.4 implements it inline as `layer( top, base )`, and Cycles crashes
+// dereferencing an empty base in `flatten_closure_tree()`, as it does for the BSDF
+// variant (see `mx_layer_bsdf.osl`). A layer over nothing is just the top layer, so
+// we return that instead.
+
+void mx_layer_vdf( BSDF top, VDF base, output VDF result )
+{
+    if( base )
+    {
+        result = layer( top, base );
+    }
+    else
+    {
+        result = top;
+    }
+}

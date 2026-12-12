@@ -42,3 +42,10 @@ optimiser folds the base to an empty closure, Cycles crashes dereferencing it in
 base). `standard_surface` with a `base` of exactly 0 did this, through its
 diffuse layer, and Gaffer used to work around it by clamping `base` to 0.0001.
 A layer over nothing is just the top layer, so the override returns that.
+
+`layer_vdf`
+-----------
+
+`mx_layer_vdf.osl` does the same for the VDF variant of `layer`. It isn't
+precompiled, so it only matters once it can be compiled on demand, and a
+`layer_vdf` with nothing connected to its base crashed Cycles there.
