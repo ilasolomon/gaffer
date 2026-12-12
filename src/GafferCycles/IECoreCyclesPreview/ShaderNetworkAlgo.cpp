@@ -72,6 +72,7 @@ IECORE_POP_DEFAULT_VISIBILITY
 #include "fmt/format.h"
 
 #include <filesystem>
+#include <set>
 #include <unordered_map>
 
 using namespace std;
@@ -1866,6 +1867,113 @@ void expandMtlxBump( ShaderNetwork *network )
 	}
 }
 
+// MaterialX layers a `top` BSDF over a `base` by albedo scaling, `base * ( 1 - albedo( top ) ) + top`,
+// which is linear in the top. Cycles' `layer()` closure instead hides the base entirely when the
+// top contains a closure that isn't layerable in Cycles, such as a diffuse, however small its
+// weight. Assets mix such a BSDF with a dielectric of zero weight to apply it through a mask
+// (eg. stains or dust over a glaze), and in Cycles the base then disappears everywhere. As
+// albedo scaling is linear in the top, we distribute the layer over the mix instead :
+// `layer( mix( fg, bg, m ), base )` becomes `mix( layer( fg, base ), layer( bg, base ), m )`.
+// Where the mask is zero, only the layer of the dielectric remains, which shows the base.
+void distributeMtlxLayerOverMix( ShaderNetwork *network )
+{
+	static const InternedString g_layerBSDF( "ND_layer_bsdf" );
+	static const InternedString g_mixBSDF( "ND_mix_bsdf" );
+	static const InternedString g_top( "top" );
+	static const InternedString g_base( "base" );
+	static const InternedString g_fg( "fg" );
+	static const InternedString g_bg( "bg" );
+	static const InternedString g_mix( "mix" );
+	static const std::set<string> g_layerable = {
+		"ND_dielectric_bsdf", "ND_generalized_schlick_bsdf", "ND_sheen_bsdf"
+	};
+
+	auto isLayerable = [&] ( const ShaderNetwork::Parameter &source ) {
+		if( !source )
+		{
+			return true;
+		}
+		return g_layerable.count( network->getShader( source.shader )->getName() ) > 0;
+	};
+
+	// Each pass may create layers whose top is itself a mix, so repeat until nothing changes.
+	bool changed = true;
+	while( changed )
+	{
+		changed = false;
+		std::vector<InternedString> layers;
+		for( const auto &[handle, shader] : network->shaders() )
+		{
+			if( shader->getName() == g_layerBSDF.string() )
+			{
+				layers.push_back( handle );
+			}
+		}
+
+		for( const auto &handle : layers )
+		{
+			const ShaderNetwork::Parameter topInput = network->input( { handle, g_top } );
+			const ShaderNetwork::Parameter baseInput = network->input( { handle, g_base } );
+			if( !topInput || !baseInput )
+			{
+				continue;
+			}
+			const Shader *mix = network->getShader( topInput.shader );
+			if( mix->getName() != g_mixBSDF.string() )
+			{
+				continue;
+			}
+			const ShaderNetwork::Parameter fgInput = network->input( { topInput.shader, g_fg } );
+			const ShaderNetwork::Parameter bgInput = network->input( { topInput.shader, g_bg } );
+			if( isLayerable( fgInput ) && isLayerable( bgInput ) )
+			{
+				continue;
+			}
+
+			const Shader *layer = network->getShader( handle );
+			ShaderPtr newMix = new Shader( g_mixBSDF.string(), layer->getType() );
+			auto mixIt = mix->parameters().find( g_mix );
+			if( mixIt != mix->parameters().end() )
+			{
+				newMix->parameters()[g_mix] = mixIt->second->copy();
+			}
+			const ShaderNetwork::Parameter mixInput = network->input( { topInput.shader, g_mix } );
+			const string layerType = layer->getType();
+
+			network->removeConnection( { topInput, { handle, g_top } } );
+			network->removeConnection( { baseInput, { handle, g_base } } );
+			network->setShader( handle, std::move( newMix ) );
+			if( mixInput )
+			{
+				network->addConnection( { mixInput, { handle, g_mix } } );
+			}
+
+			for( const auto &[source, destination] : { std::make_pair( fgInput, g_fg ), std::make_pair( bgInput, g_bg ) } )
+			{
+				if( !source )
+				{
+					// An empty top lets all of the base through.
+					network->addConnection( { baseInput, { handle, destination } } );
+					continue;
+				}
+				const InternedString newLayer = network->addShader(
+					handle.string() + "Layer" + ( destination == g_fg ? "Fg" : "Bg" ), new Shader( g_layerBSDF.string(), layerType )
+				);
+				network->addConnection( { source, { newLayer, g_top } } );
+				network->addConnection( { baseInput, { newLayer, g_base } } );
+				network->addConnection( { { newLayer, g_outParameter }, { handle, destination } } );
+			}
+
+			// Remove the old mix if nothing else uses it.
+			if( network->outputConnections( topInput.shader ).empty() && network->getOutput().shader != topInput.shader )
+			{
+				network->removeShader( topInput.shader );
+			}
+			changed = true;
+		}
+	}
+}
+
 void convertMtlxVectorDisplacement( ShaderNetwork *network )
 {
 	std::vector<InternedString> displacements;
@@ -2356,6 +2464,7 @@ ConstCompoundObjectPtr IECoreCycles::ShaderNetworkAlgo::convertUSDMeshLightAttri
 void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderNetwork, bool convertTextures )
 {
 	expandMtlxBump( shaderNetwork );
+	distributeMtlxLayerOverMix( shaderNetwork );
 	convertMtlxVectorDisplacement( shaderNetwork );
 
 	// Must convert these first.

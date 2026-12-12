@@ -2228,6 +2228,87 @@ class RendererTest( GafferTest.TestCase ) :
 						for otherDirection in directions :
 							self.assertEqual( self.__colorAtUV( image, imageUV( otherDirection ) ).a, 1 if otherDirection == direction else 0 )
 
+	def testMaterialXLayerOverMix( self ) :
+
+		# Assets apply a non-layerable BSDF (eg. stains) through a mask by layering a
+		# mix of it and a zero-weight dielectric over a base. Cycles' `layer()` hides
+		# the whole base when the top contains a diffuse, so the layer is distributed
+		# over the mix. Where the mask is (almost) zero, the base must show.
+
+		def surface( mix ) :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+					"layer" : IECoreScene.Shader( "ND_layer_bsdf", "shader" ),
+					"base" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader", { "color" : imath.Color3f( 0, 0, 1 ) } ),
+					"mix" : IECoreScene.Shader( "ND_mix_bsdf", "shader" ),
+					"stain" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader", { "color" : imath.Color3f( 1, 0, 0 ) } ),
+					"dummy" : IECoreScene.Shader( "ND_dielectric_bsdf", "shader", { "weight" : 0.0, "ior" : 1.0 } ),
+					# A mask OSL can't fold to a constant : `mix * u`, with u in [0, 1].
+					"texcoord" : IECoreScene.Shader( "ND_texcoord_vector2", "shader" ),
+					"u" : IECoreScene.Shader( "ND_extract_vector2", "shader", { "index" : 0 } ),
+					"mask" : IECoreScene.Shader( "ND_multiply_float", "shader", { "in2" : mix } ),
+				},
+				connections = [
+					( ( "texcoord", "out" ), ( "u", "in" ) ),
+					( ( "u", "out" ), ( "mask", "in1" ) ),
+					( ( "mask", "out" ), ( "mix", "mix" ) ),
+					( ( "stain", "out" ), ( "mix", "fg" ) ),
+					( ( "dummy", "out" ), ( "mix", "bg" ) ),
+					( ( "mix", "out" ), ( "layer", "top" ) ),
+					( ( "base", "out" ), ( "layer", "base" ) ),
+					( ( "layer", "out" ), ( "surface", "bsdf" ) ),
+				],
+				output = "surface",
+			)
+
+		def render( mix ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+
+			camera = IECoreScene.Camera()
+			camera.setResolution( imath.V2i( 16 ) )
+			camera.setProjection( "orthographic" )
+			renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+			renderer.option( "camera", IECore.StringData( "camera" ) )
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			plane = renderer.object(
+				"/plane", IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : surface( mix ) } ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "light" : IECoreScene.Shader( "distant_light", "cycles:light", { "exposure" : 0.0, "angle" : 0.0 } ) },
+						output = "light",
+					)
+				} ) )
+			)
+			light.transform( imath.M44f() )
+
+			renderer.render()
+			del plane, light, renderer
+
+			return imath.Color3f( *OpenImageIO.ImageBuf( fileName ).getpixel( 8, 8 )[:3] )
+
+		# Mask of at most 0.01 : the blue base shows, as with albedo scaling.
+		color = render( 0.01 )
+		self.assertGreater( color.b, 0.2 )
+		self.assertLess( color.r, 0.01 )
+
+		# Mask of up to 1 : the red stain covers the base where u is 1, and the
+		# base shows where u is 0. The centre has u = 0.5.
+		color = render( 1.0 )
+		self.assertGreater( color.r, 0.05 )
+		self.assertGreater( color.b, 0.05 )
+
 	def testMaterialXNormalMapAndBumpOrientation( self ) :
 
 		# A MaterialX normal map tilts the normal along +U for +X, and along +V
