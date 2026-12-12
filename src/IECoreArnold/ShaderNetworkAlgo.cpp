@@ -694,6 +694,7 @@ const InternedString g_colorToSignedParameter( "color_to_signed" );
 const InternedString g_coneAngleParameter( "cone_angle" );
 const InternedString g_cosinePowerParameter( "cosine_power" );
 const InternedString g_defaultParameter( "default" );
+const InternedString g_displacementParameter( "displacement" );
 const InternedString g_diffuseParameter( "diffuse" );
 const InternedString g_diffuseColorParameter( "diffuseColor" );
 const InternedString g_emissionParameter( "emission" );
@@ -750,6 +751,7 @@ const InternedString g_specularIORParameter( "specular_IOR" );
 const InternedString g_specularRoughnessParameter( "specular_roughness" );
 const InternedString g_stParameter( "st" );
 const InternedString g_sWrapParameter( "swrap" );
+const InternedString g_tangentSpaceParameter( "tangent_space" );
 const InternedString g_testParameter( "test" );
 const InternedString g_textureFileParameter( "texture:file" );
 const InternedString g_textureFormatParameter( "texture:format" );
@@ -1118,6 +1120,30 @@ void IECoreArnold::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 				shaderNetwork->removeConnection( ShaderNetwork::Connection( normalInput, { handle, g_normalParameter } ) );
 				shaderNetwork->addConnection( ShaderNetwork::Connection( normalHandle, { handle, g_normalParameter } ) );
 			}
+		}
+		else if( shader->getName() == "ND_displacement_float" )
+		{
+			// MaterialX displaces along the normal by `displacement * scale`. Arnold
+			// does the same for a float `disp_map`, scaled further by `disp_height`.
+			// The generated MaterialX OSL outputs a vector instead, which Arnold would
+			// take as an object space vector displacement.
+			newShader = new Shader( "Maths/MultiplyFloat", "osl:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_displacementParameter, newShader.get(), g_aParameter, 0.0f );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_bParameter, 1.0f );
+		}
+		else if( shader->getName() == "ND_displacement_vector3" )
+		{
+			// MaterialX vector displacement is in tangent space, with X along dPdu,
+			// Y along dPdv and Z along the normal. `vector_map` converts that to the
+			// object space vector that Arnold expects from `disp_map`.
+			/// \todo Check in Arnold that `vector_map`'s default `order` puts Y along
+			/// the bitangent. Cycles' tangent space has Y along the normal instead.
+			newShader = new Shader( "vector_map", "ai:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_displacementParameter, newShader.get(), g_inputParameter, V3f( 0.0f ) );
+			// Same name, so any input connection to `scale` stays as it is.
+			newShader->parameters()[g_scaleParameter] = new FloatData( parameterValue( shader.get(), g_scaleParameter, 1.0f ) );
+			newShader->parameters()[g_tangentSpaceParameter] = new BoolData( true );
+			newShader->parameters()[g_colorToSignedParameter] = new BoolData( false );
 		}
 		// Arnold as of 7.3.5.0 does have the necessary MaterialX closures for the generated OSL
 		// shaders of standard_surface and openpbr_surface to function, however the native shader

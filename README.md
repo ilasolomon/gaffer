@@ -28,8 +28,8 @@ conflict resolutions), and the later commits build on it.
 - A *USD > MaterialX* section in the node menu, which creates MaterialX nodes as `USDShader` nodes.
 - MaterialX shaders are assigned as `mtlx:surface`, `mtlx:displacement` and `mtlx:volume`
   attributes, alongside each renderer's own attributes.
-- Cycles renders MaterialX surfaces. Displacement and volume assignments are supported too, but have
-  not been render-checked on this branch.
+- Cycles renders MaterialX surfaces. Volume assignments are supported too, but have not been
+  render-checked on this branch.
 - Arnold and RenderMan conversion code is included, but has **not been tested** on this branch.
 
 **Later commits on this branch**
@@ -74,6 +74,15 @@ conflict resolutions), and the later commits build on it.
   colour transform nodes convert `image`, `tiledimage` and `UsdUVTexture` colours to `lin_rec709`.
   With Cycles' own `image_texture` (SVM), the name is looked up in the OCIO config, and USD's `sRGB`
   token is mapped to `srgb_texture`.
+- `mtlx:displacement` is used as displacement in Cycles and Arnold. It was a surface shader fallback in
+  Cycles and ignored in Arnold. `displacement` nodes are converted to each renderer's own : Cycles'
+  `displacement` (float, along the normal) and `vector_displacement` (vector3, in tangent space, with
+  Y and Z swapped to Cycles' order), which also work with SVM; Arnold's `disp_map`, through Gaffer's
+  `MultiplyFloat` OSL shader (float) or `vector_map` (vector3, not tested). Per-face-set displacements
+  from USD GeomSubsets are used in Cycles. Cycles still only bumps unless
+  `cycles:shader:displacement_method` is `true` or `both`, and Arnold's `disp_height`, `disp_padding`
+  and subdivision attributes apply as usual. RenderMan already converted float `displacement` to
+  `PxrDisplace`; vector3 isn't supported there.
 - Tests for the `full` purpose fallback, UDIM tiles, unsupported custom attribute types and
   texture colour spaces (`GafferCyclesTest` `RendererTest`), and for the colour transforms
   (`IECoreMaterialXTest`).

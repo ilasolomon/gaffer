@@ -2131,6 +2131,103 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertLess( render( 0.0 ).r, 0.1 )
 		self.assertGreater( render( 1.0 ).r, 0.7 )
 
+	def testMaterialXDisplacement( self ) :
+
+		# `mtlx:displacement` is converted to Cycles' own `displacement` and
+		# `vector_displacement` nodes, which work with OSL and SVM.
+
+		def render( shadingSystem, objectName, primitive, displacement ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( shadingSystem ) } )
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 64, 64 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "displacement.exr"
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			attributes = { "cycles:shader:displacement_method" : IECore.StringData( "true" ) }
+			if isinstance( displacement, IECoreScene.Shader ) :
+				displacement = IECoreScene.ShaderNetwork(
+					shaders = { "displacement" : displacement },
+					output = ( "displacement", "out" ),
+				)
+			if displacement is not None :
+				attributes["mtlx:displacement"] = displacement
+
+			o = renderer.object( objectName, primitive, renderer.attributes( IECore.CompoundObject( attributes ) ) )
+			o.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+			renderer.render()
+			del o, renderer
+
+			return OpenImageIO.ImageBuf( str( fileName ) )
+
+		for shadingSystem in ( "OSL", "SVM" ) :
+
+			with self.subTest( shadingSystem = shadingSystem, type = "float" ) :
+
+				# A sphere of radius 0.25 grows to 0.35 along its normals.
+
+				sphere = IECoreScene.MeshPrimitive.createSphere( 0.25, divisions = imath.V2i( 64 ) )
+				outside = imath.V2f( 0.5 + 0.3, 0.5 )
+				for displacement, alpha in [
+					( None, 0 ),
+					( IECoreScene.Shader( "ND_displacement_float", "mtlx:displacement", { "displacement" : 0.05, "scale" : 2.0 } ), 1 ),
+					( IECoreScene.Shader( "ND_displacement_float", "mtlx:displacement", { "displacement" : 0.0, "scale" : 2.0 } ), 0 ),
+				] :
+					image = render( shadingSystem, "/sphere", sphere, displacement )
+					self.assertEqual( self.__colorAtUV( image, outside ).a, alpha )
+					self.assertEqual( self.__colorAtUV( image, imath.V2f( 0.5 ) ).a, 1 )
+
+			with self.subTest( shadingSystem = shadingSystem, type = "vector3" ) :
+
+				# Tangent space : X follows U, Y follows V and Z is along the normal.
+
+				plane = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -0.1 ), imath.V2f( 0.1 ) ) )
+				directions = [ imath.V3f( 1, 0, 0 ), imath.V3f( 0, 1, 0 ), imath.V3f( -1, 0, 0 ), imath.V3f( 0, -1, 0 ) ]
+
+				def imageUV( direction ) :
+					return imath.V2f( 0.5 ) + imath.V2f( direction.x, -direction.y ) * 0.3
+
+				for direction in directions :
+
+					image = render(
+						shadingSystem, "/plane", plane,
+						IECoreScene.Shader( "ND_displacement_vector3", "mtlx:displacement", { "displacement" : direction * 0.15, "scale" : 2.0 } )
+					)
+					for otherDirection in directions :
+						self.assertEqual( self.__colorAtUV( image, imageUV( otherDirection ) ).a, 1 if otherDirection == direction else 0 )
+					self.assertEqual( self.__colorAtUV( image, imath.V2f( 0.5 ) ).a, 0 )
+
+			if shadingSystem == "OSL" :
+
+				with self.subTest( shadingSystem = shadingSystem, type = "vector3 connected" ) :
+
+					# A connected `displacement` input is swizzled for Cycles too.
+
+					for direction in directions :
+
+						network = IECoreScene.ShaderNetwork(
+							shaders = {
+								"displacement" : IECoreScene.Shader( "ND_displacement_vector3", "mtlx:displacement", { "scale" : 2.0 } ),
+								"constant" : IECoreScene.Shader( "ND_constant_vector3", "mtlx:shader", { "value" : direction * 0.15 } ),
+							},
+							connections = [ ( ( "constant", "out" ), ( "displacement", "displacement" ) ) ],
+							output = ( "displacement", "out" ),
+						)
+						image = render( shadingSystem, "/plane", plane, network )
+						for otherDirection in directions :
+							self.assertEqual( self.__colorAtUV( image, imageUV( otherDirection ) ).a, 1 if otherDirection == direction else 0 )
+
 	def testMaterialXNormalMapAndBumpOrientation( self ) :
 
 		# A MaterialX normal map tilts the normal along +U for +X, and along +V

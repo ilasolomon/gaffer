@@ -1116,6 +1116,7 @@ const InternedString g_colorspaceParameter( "colorspace" );
 const InternedString g_colorTemperatureParameter( "colorTemperature" );
 const InternedString g_diffuseParameter( "diffuse" );
 const InternedString g_diffuseColorParameter( "diffuseColor" );
+const InternedString g_displacementParameter( "displacement" );
 const InternedString g_emissionColorParameter( "emission_color" );
 const InternedString g_emissionStrengthParameter( "emission_strength" );
 const InternedString g_emissiveColorParameter( "emissiveColor" );
@@ -1133,6 +1134,7 @@ const InternedString g_heightParameter( "height" );
 const InternedString g_inParameter( "in" );
 const InternedString g_outParameter( "out" );
 const InternedString g_intensityParameter( "intensity" );
+const InternedString g_midlevelParameter( "midlevel" );
 const InternedString g_iorParameter( "ior" );
 const InternedString g_lengthParameter( "length" );
 const InternedString g_locationParameter( "location" );
@@ -1156,6 +1158,7 @@ const InternedString g_resultParameter( "result" );
 const InternedString g_rgbParameter( "rgb" );
 const InternedString g_rotationParameter( "rotation" );
 const InternedString g_scaleParameter( "scale" );
+const InternedString g_spaceParameter( "space" );
 const InternedString g_strengthParameter( "strength" );
 const InternedString g_roughnessParameter( "roughness" );
 const InternedString g_shadowEnableParameter( "shadow:enable" );
@@ -1189,6 +1192,9 @@ const InternedString g_value2Parameter( "value2" );
 const InternedString g_value3Parameter( "value3" );
 const InternedString g_varnameParameter( "varname" );
 const InternedString g_vectorParameter( "vector" );
+const InternedString g_xParameter( "x" );
+const InternedString g_yParameter( "y" );
+const InternedString g_zParameter( "z" );
 const InternedString g_vectorXParameter( "vector.x" );
 const InternedString g_vectorYParameter( "vector.y" );
 const InternedString g_vectorZParameter( "vector.z" );
@@ -1458,6 +1464,10 @@ const InternedString remapOutputParameterName( const InternedString name, const 
 	else if( boost::starts_with( shaderName.string(), "ND_image" ) )
 	{
 		return g_colorParameter;
+	}
+	else if( boost::starts_with( shaderName.string(), "ND_displacement" ) )
+	{
+		return g_displacementParameter;
 	}
 	else
 	{
@@ -1853,6 +1863,48 @@ void expandMtlxBump( ShaderNetwork *network )
 		normalMap->parameters().erase( g_heightParameter );
 		network->setShader( handle, std::move( normalMap ) );
 		network->addConnection( { { heightToNormalHandle, g_outParameter }, { handle, g_inParameter } } );
+	}
+}
+
+void convertMtlxVectorDisplacement( ShaderNetwork *network )
+{
+	std::vector<InternedString> displacements;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( shader->getName() == "ND_displacement_vector3" )
+		{
+			displacements.push_back( handle );
+		}
+	}
+
+	for( const auto &handle : displacements )
+	{
+		const Shader *shader = network->getShader( handle );
+
+		// MaterialX vector displacement is in tangent space, with X along
+		// dPdu, Y along dPdv and Z along the normal. Cycles' `vector_displacement`
+		// `tangent` space (using the tangents of the default UV set) has Y along
+		// the normal and Z along the bitangent instead, so we swap Y and Z.
+		ShaderPtr newShader = new Shader( "vector_displacement", "cycles:shader" );
+		const V3f displacement = parameterValue( shader, g_displacementParameter, V3f( 0.0f ) );
+		newShader->parameters()[g_vectorParameter] = new V3fData( V3f( displacement.x, displacement.z, displacement.y ) );
+		newShader->parameters()[g_scaleParameter] = new FloatData( parameterValue( shader, g_scaleParameter, 1.0f ) );
+		newShader->parameters()[g_midlevelParameter] = new FloatData( 0.0f );
+		newShader->parameters()[g_spaceParameter] = new StringData( "tangent" );
+
+		if( const ShaderNetwork::Parameter input = network->input( { handle, g_displacementParameter } ) )
+		{
+			network->removeConnection( { input, { handle, g_displacementParameter } } );
+			const InternedString separateHandle = network->addShader( handle.string() + "Separate", new Shader( "separate_xyz", "cycles:shader" ) );
+			const InternedString combineHandle = network->addShader( handle.string() + "Combine", new Shader( "combine_xyz", "cycles:shader" ) );
+			network->addConnection( { input, { separateHandle, g_vectorParameter } } );
+			network->addConnection( { { separateHandle, g_xParameter }, { combineHandle, g_xParameter } } );
+			network->addConnection( { { separateHandle, g_yParameter }, { combineHandle, g_zParameter } } );
+			network->addConnection( { { separateHandle, g_zParameter }, { combineHandle, g_yParameter } } );
+			network->addConnection( { { combineHandle, g_vectorParameter }, { handle, g_vectorParameter } } );
+		}
+
+		replaceUSDShader( network, handle, std::move( newShader ) );
 	}
 }
 
@@ -2304,6 +2356,7 @@ ConstCompoundObjectPtr IECoreCycles::ShaderNetworkAlgo::convertUSDMeshLightAttri
 void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderNetwork, bool convertTextures )
 {
 	expandMtlxBump( shaderNetwork );
+	convertMtlxVectorDisplacement( shaderNetwork );
 
 	// Must convert these first.
 	// Cycles doesn't allow us to use UDIMs on any other shaders except
@@ -2358,6 +2411,17 @@ void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderN
 					fmt::format( "MaterialX node \"{}\" is not supported in a name-based renderer and will use the default UVs.", shader->getName() )
 				);
 			}
+		}
+		else if( shader->getName() == "ND_displacement_float" )
+		{
+			// MaterialX displaces along the normal by `displacement * scale`,
+			// as Cycles' `displacement` node does by `( height - midlevel ) * scale`.
+			// Both are in object space.
+			newShader = new Shader( "displacement", "cycles:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_displacementParameter, newShader.get(), g_heightParameter, 0.0f );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_scaleParameter, 1.0f );
+			newShader->parameters()[g_midlevelParameter] = new FloatData( 0.0f );
+			newShader->parameters()[g_spaceParameter] = new StringData( "object" );
 		}
 		else if( boost::starts_with( shader->getName(), "ND_geomcolor" ) )
 		{

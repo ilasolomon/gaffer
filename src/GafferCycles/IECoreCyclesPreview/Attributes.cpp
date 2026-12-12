@@ -189,12 +189,11 @@ struct ShaderAttributeNames
 	std::vector<IECore::InternedString> names;
 };
 
-// `mtlx:displacement` and `mtlx:volume` are used as surface shader fallbacks, as in the
-// original MaterialX implementation.
+// `mtlx:volume` is used as a surface shader fallback, as in the original MaterialX
+// implementation.
 const ShaderAttributeNames g_surfaceShaderAttributeNames = {
 	g_cyclesSurfaceShaderAttributeName,
 	g_mtlxSurfaceShaderAttributeName,
-	g_mtlxDisplacementShaderAttributeName,
 	g_mtlxVolumeShaderAttributeName,
 	g_oslSurfaceShaderAttributeName,
 	g_oslShaderAttributeName,
@@ -202,6 +201,12 @@ const ShaderAttributeNames g_surfaceShaderAttributeNames = {
 };
 
 const ShaderAttributeNames g_volumeShaderAttributeNames = { g_cyclesVolumeShaderAttributeName };
+// MaterialX displacement nodes are converted to Cycles' own displacement nodes
+// by `ShaderNetworkAlgo::convertMtlxShaders()`.
+const ShaderAttributeNames g_displacementShaderAttributeNames = {
+	g_cyclesDisplacementShaderAttributeName,
+	g_mtlxDisplacementShaderAttributeName
+};
 const std::string g_geomSubsetAttributeInfix( ":geomSubset:" );
 // Ray visibility
 IECore::InternedString g_cameraVisibilityAttributeName( "cycles:visibility:camera" );
@@ -649,16 +654,18 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, ShaderCache *s
 	{
 		surfaceShaderAttribute = g_facingRatio.get();
 	}
-	const IECoreScene::ShaderNetwork *displacementShaderAttribute = attribute<IECoreScene::ShaderNetwork>( g_cyclesDisplacementShaderAttributeName, attributes );
+	const IECoreScene::ShaderNetwork *displacementShaderAttribute = shaderAttribute( g_displacementShaderAttributeNames, attributes );
 
 	m_shader = shaderCache->get( surfaceShaderAttribute, displacementShaderAttribute, volumeShaderAttribute, attributes );
 
 	// Face set shaders, loaded from USD GeomSubset material bindings
-	// as `<surfaceAttribute>:geomSubset:<faceSetName>`. As for the main
+	// as `<surfaceAttribute>:geomSubset:<faceSetName>` and
+	// `<displacementAttribute>:geomSubset:<faceSetName>`. As for the main
 	// shader, the first matching name in `g_surfaceShaderAttributeNames`
-	// wins.
+	// and `g_displacementShaderAttributeNames` wins.
 
 	std::map<std::string, std::pair<size_t, const IECoreScene::ShaderNetwork *>> faceSetSurfaces;
+	std::map<std::string, std::pair<size_t, const IECoreScene::ShaderNetwork *>> faceSetDisplacements;
 	for( const auto &[name, value] : attributes->members() )
 	{
 		const std::string &nameString = name.string();
@@ -672,24 +679,40 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, ShaderCache *s
 		{
 			continue;
 		}
-		const IECore::InternedString surfaceName( nameString.substr( 0, pos ) );
-		const auto &names = g_surfaceShaderAttributeNames.names;
-		const size_t priority = std::find( names.begin(), names.end(), surfaceName ) - names.begin();
-		if( priority == names.size() )
-		{
-			continue;
-		}
+		const IECore::InternedString shaderName( nameString.substr( 0, pos ) );
 		const std::string faceSetName = nameString.substr( pos + g_geomSubsetAttributeInfix.size() );
-		auto [it, inserted] = faceSetSurfaces.try_emplace( faceSetName, priority, shaderNetwork );
-		if( !inserted && priority < it->second.first )
+		for( auto &[names, shaders] : {
+			std::make_pair( &g_surfaceShaderAttributeNames.names, &faceSetSurfaces ),
+			std::make_pair( &g_displacementShaderAttributeNames.names, &faceSetDisplacements )
+		} )
 		{
-			it->second = { priority, shaderNetwork };
+			const size_t priority = std::find( names->begin(), names->end(), shaderName ) - names->begin();
+			if( priority == names->size() )
+			{
+				continue;
+			}
+			auto [it, inserted] = shaders->try_emplace( faceSetName, priority, shaderNetwork );
+			if( !inserted && priority < it->second.first )
+			{
+				it->second = { priority, shaderNetwork };
+			}
 		}
+	}
+
+	// A face set without a displacement of its own uses the object's.
+	for( const auto &[faceSetName, displacement] : faceSetDisplacements )
+	{
+		faceSetSurfaces.try_emplace( faceSetName, g_surfaceShaderAttributeNames.names.size(), surfaceShaderAttribute );
 	}
 
 	for( const auto &[faceSetName, surface] : faceSetSurfaces )
 	{
-		m_faceSetShaders[faceSetName] = shaderCache->get( surface.second, displacementShaderAttribute, volumeShaderAttribute, attributes );
+		auto displacementIt = faceSetDisplacements.find( faceSetName );
+		m_faceSetShaders[faceSetName] = shaderCache->get(
+			surface.second,
+			displacementIt != faceSetDisplacements.end() ? displacementIt->second.second : displacementShaderAttribute,
+			volumeShaderAttribute, attributes
+		);
 	}
 
 	// Light shader

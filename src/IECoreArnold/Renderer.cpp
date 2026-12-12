@@ -1303,7 +1303,12 @@ const std::vector<IECore::InternedString> g_volumeShaderAttributeNames = withFul
 
 const std::vector<IECore::InternedString> g_filterMapAttributeNames = { "ai:filtermap" };
 const std::vector<IECore::InternedString> g_uvRemapAttributeNames = { "ai:uv_remap" };
-const std::vector<IECore::InternedString> g_dispMapAttributeNames = { "ai:disp_map" };
+// MaterialX displacement nodes are converted to Arnold-friendly shaders by
+// `ShaderNetworkAlgo::convertUSDShaders()`.
+const std::vector<IECore::InternedString> g_dispMapAttributeNames = withFullPurpose( {
+	"ai:disp_map",
+	"mtlx:displacement"
+} );
 
 const char *customAttributeName( const std::string &attributeName, bool *hasPrecedence = nullptr )
 {
