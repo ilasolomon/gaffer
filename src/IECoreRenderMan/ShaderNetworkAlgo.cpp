@@ -818,7 +818,7 @@ void convertShaderNetworkWalk( const ShaderNetwork::Parameter &outputParameter, 
 const InternedString g_sunDirectionParameter( "sunDirection" );
 
 
-const InternedString g_filterTypeParameter( "filterType" );
+const InternedString g_filterTypeParameter( "filtertype" );
 const InternedString g_closestFilterName( "closest" );
 const InternedString g_cubicFilterName( "cubic" );
 const InternedString g_linearFilterName( "linear" );
@@ -868,7 +868,7 @@ T parameterValue( const Shader *shader, InternedString parameterName, const T &d
 	}
 	else if constexpr( is_same_v<remove_cv_t<T>, int > )
 	{
-		// String to Enum for special-case `ND_image.filterType` to `PxrTexture.filter`.
+		// String to Enum for special-case `ND_image.filtertype` to `PxrTexture.filter`.
 		// PxrTexture's filter enum numbers: 0 == closest, 1 == cubic, 2 == linear.
 		if( boost::starts_with( shader->getName(), "ND_image" ) && parameterName == g_filterTypeParameter )
 		{

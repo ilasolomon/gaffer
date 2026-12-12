@@ -607,6 +607,56 @@ const std::unordered_set<string> &nodeDefNames()
 	return g_nodeDefNames;
 }
 
+// The output types of every MaterialX node definition, by nodedef and output name.
+using OutputTypes = std::unordered_map<string, string>;
+const std::unordered_map<string, OutputTypes> &nodeDefOutputTypes()
+{
+	static const std::unordered_map<string, OutputTypes> g_outputTypes = [] {
+		std::unordered_map<string, OutputTypes> result;
+		mx::FileSearchPath searchPath = mx::FileSearchPath( getenv( "PXR_MTLX_STDLIB_SEARCH_PATHS" ) );
+		mx::DocumentPtr mxDoc = mx::createDocument();
+		mx::loadLibraries( { "libraries" }, searchPath, mxDoc );
+		for( const mx::NodeDefPtr &nodeDef : mxDoc->getNodeDefs() )
+		{
+			OutputTypes &outputs = result[nodeDef->getName()];
+			for( const mx::OutputPtr &output : nodeDef->getActiveOutputs() )
+			{
+				outputs[output->getName()] = output->getType();
+			}
+		}
+		return result;
+	}();
+	return g_outputTypes;
+}
+
+// Returns true if output `outputName` of `shader` has MaterialX type `type`. The type comes
+// from the node definition, as the nodedef name doesn't always end in its output type
+// (eg. `ND_multiply_color4FA`, `ND_ifgreater_color4I`, `ND_combine2_vector4VF`). Shaders
+// without a MaterialX node definition fall back to the name check.
+bool hasOutputType( const Shader *shader, const InternedString &outputName, const string &type )
+{
+	auto nameIt = g_nameOverrides.find( shader->getName() );
+	const string &nodeDefName = nameIt != g_nameOverrides.end() ? nameIt->second : shader->getName();
+
+	const auto &outputTypes = nodeDefOutputTypes();
+	auto it = outputTypes.find( nodeDefName );
+	if( it == outputTypes.end() || it->second.empty() )
+	{
+		return boost::ends_with( shader->getName(), type );
+	}
+
+	auto outputIt = it->second.find( outputName.string() );
+	if( outputIt == it->second.end() )
+	{
+		if( it->second.size() != 1 )
+		{
+			return false;
+		}
+		outputIt = it->second.begin();
+	}
+	return outputIt->second == type;
+}
+
 // Returns a string parameter value, which may be held as `InternedStringData` (as
 // IECoreUSD does for `file_colorspace`) or `StringData`.
 string stringParameter( const Shader *shader, InternedString name )
@@ -1286,7 +1336,7 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 						const Shader *inShader = originalNetwork->getShader( c.source.shader );
 						if( inShader->getName() == g_mtlxUsdTransform2dShader ||
 							( usdNodes && ( inShader->getName() == g_usdTransform2dShader || inShader->getName() == g_usdPrimvarReaderFloat2Shader ) ) ||
-							( isNDPrefix && boost::ends_with( inShader->getName(), g_mtlxVector2Suffix ) ) )
+							( isNDPrefix && hasOutputType( inShader, c.source.name, g_mtlxVector2Suffix ) ) )
 						{
 							network->addConnection( { { c.source.shader, g_outDotxParameter }, { handle, it->second[0]->name.c_str() } } );
 							network->addConnection( { { c.source.shader, g_outDotyParameter }, { handle, it->second[1]->name.c_str() } } );
@@ -1325,7 +1375,7 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 					else if( type == IECore::Color4fDataTypeId )
 					{
 						const Shader *inShader = originalNetwork->getShader( c.source.shader );
-						if( boost::ends_with( inShader->getName(), g_mtlxColor4Suffix ) || inShader->getName() == g_mtlxGltfImageColor4Shader )
+						if( hasOutputType( inShader, c.source.name, g_mtlxColor4Suffix ) || inShader->getName() == g_mtlxGltfImageColor4Shader )
 						{
 							// .out.rgb/.out.a
 							network->addConnection( { { c.source.shader, g_outDotrgbParameter }, { handle, it->second[0]->name.c_str() } } );
@@ -1341,7 +1391,7 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 							);
 						}
 						else if( ( usdNodes && inShader->getName() == g_usdPrimvarReaderFloat4Shader ) ||
-							boost::ends_with( inShader->getName(), g_mtlxVector4Suffix ) )
+							hasOutputType( inShader, c.source.name, g_mtlxVector4Suffix ) )
 						{
 							fs::path combinePath = g_shaderSearchPathCache.get( g_mtlxCombine3Color3Shader );
 							ShaderPtr combine = new Shader( combinePath.replace_extension().generic_string(), g_oslShader );
@@ -1403,7 +1453,7 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 				else if( it->second.size() == 4 && type == IECore::Color4fDataTypeId )
 				{
 					const Shader *inShader = originalNetwork->getShader( c.source.shader );
-					if( boost::ends_with( inShader->getName(), g_mtlxVector4Suffix ) )
+					if( hasOutputType( inShader, c.source.name, g_mtlxVector4Suffix ) )
 					{
 						// .out.x/.out.y/.out.z/.out.w
 						network->addConnection( { { c.source.shader, g_outDotxParameter }, { handle, it->second[0]->name.c_str() } } );
@@ -1411,7 +1461,7 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 						network->addConnection( { { c.source.shader, g_outDotzParameter }, { handle, it->second[2]->name.c_str() } } );
 						network->addConnection( { { c.source.shader, g_outDotwParameter }, { handle, it->second[3]->name.c_str() } } );
 					}
-					else if( boost::ends_with( inShader->getName(), g_mtlxColor4Suffix ) )
+					else if( hasOutputType( inShader, c.source.name, g_mtlxColor4Suffix ) )
 					{
 						// .out.rgb/.out.a
 						fs::path separatePath = g_shaderSearchPathCache.get( g_mtlxSeparate3Color3Shader );

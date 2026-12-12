@@ -192,6 +192,52 @@ class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
 					self.assertEqual( diffuse.shader, "texture" )
 					self.assertEqual( roughness.shader, "texture" )
 
+	def testColor4ConnectionsFromAnySource( self ) :
+
+		# Cycles and RenderMan split color4 and vector4 inputs into their components, which
+		# needs the type of the source's output. That used to be guessed from the nodedef
+		# name ending in `color4` or `vector4`, so connections from nodes such as
+		# `ND_multiply_color4FA` or `ND_ifgreater_color4I` were dropped.
+
+		for sourceName, sourceParameters, destinationName in (
+			( "ND_multiply_color4FA", { "in2" : 0.5 }, "ND_convert_color4_color3" ),
+			( "ND_ifgreater_color4I", {}, "ND_convert_color4_color3" ),
+			( "ND_combine2_color4CF", {}, "ND_convert_color4_color3" ),
+			( "ND_multiply_vector4FA", { "in2" : 0.5 }, "ND_convert_vector4_color3" ),
+			( "ND_combine2_vector4VF", {}, "ND_convert_vector4_color3" ),
+			( "ND_multiply_color4FA", { "in2" : 0.5 }, "ND_convert_vector4_color3" ),
+			( "ND_multiply_vector4FA", { "in2" : 0.5 }, "ND_convert_color4_color3" ),
+		) :
+			for renderer in ( "cycles", "renderman" ) :
+				with self.subTest( source = sourceName, destination = destinationName, renderer = renderer ) :
+
+					network = IECoreScene.ShaderNetwork(
+						shaders = {
+							"source" : IECoreScene.Shader( sourceName, "shader", sourceParameters ),
+							"convert" : IECoreScene.Shader( destinationName, "shader" ),
+							"surface" : IECoreScene.Shader( "ND_surface_unlit", "surface" ),
+						},
+						connections = [
+							( ( "source", "out" ), ( "convert", "in" ) ),
+							( ( "convert", "out" ), ( "surface", "emission_color" ) ),
+						],
+						output = ( "surface", "out" ),
+					)
+
+					with IECore.CapturingMessageHandler() as mh :
+						IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, renderer, True, True )
+					self.assertEqual( [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+
+					# Every component of `convert.in` comes from the source, directly or through
+					# a separate or combine node.
+					inputs = network.inputConnections( "convert" )
+					self.assertIn( len( inputs ), ( 2, 4 ) )
+					for c in inputs :
+						self.assertTrue( c.destination.name.startswith( "in." ) )
+						source = c.source.shader
+						if source != "source" :
+							self.assertEqual( { i.source.shader for i in network.inputConnections( source ) }, { "source" } )
+
 	def testUsdMtlxOutputNames( self ) :
 
 		# USD's MaterialX file format plugin names the outputs of shader nodes

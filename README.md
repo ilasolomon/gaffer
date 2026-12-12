@@ -95,6 +95,13 @@ conflict resolutions), and the later commits build on it.
   before any shader is converted, so it doesn't depend on the order of the shader names. (In the
   first version it ran during conversion, and a shader whose name sorted before the node it fed, eg.
   `a_std` into `z_mix`, made Cycles and RenderMan fail with "Connection ... not in network".)
+- color4 and vector4 inputs keep their connections from any source. Cycles and RenderMan split them
+  into components, which needs the source's output type; it was guessed from the nodedef name ending
+  in `color4`/`vector4`, so sources such as `multiply_color4FA`, `ifgreater_color4I` or
+  `combine2_vector4VF` were disconnected and rendered black. The type now comes from the nodedef.
+- `ND_image`'s `filtertype` is used in Cycles SVM and RenderMan (it was read as `filterType`).
+- The MaterialX menu has a `surface` node, to make a surface shader from BSDFs and EDFs, and `ln`
+  (listed as `in` before). Some menu labels were misspelt.
 - MaterialX `layer` nodes whose top is a `mix` containing a BSDF that isn't layerable (eg. a diffuse
   applied through a mask over a zero-weight dielectric) render in Cycles. Cycles' `layer()` hides
   the whole base when such a closure is in the top, so at render time the layer is distributed over

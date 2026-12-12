@@ -1214,7 +1214,7 @@ const InternedString g_isReflectionRayOutput( "is_reflection_ray" );
 const InternedString g_isTransmissionRayOutput( "is_transmission_ray" );
 const InternedString g_vectorOutput( "vector" );
 const InternedString g_interpolationParameter( "interpolation" );
-const InternedString g_filterTypeParameter( "filterType" );
+const InternedString g_filterTypeParameter( "filtertype" );
 const InternedString g_uAddressModeParameter( "uaddressmode" );
 const InternedString g_vAddressModeParameter( "vaddressmode" );
 const InternedString g_texcoordParameter( "texcoord" );
