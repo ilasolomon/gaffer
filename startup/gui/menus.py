@@ -565,6 +565,7 @@ if os.environ.get( "GAFFERUSD_HIDE_LIGHT_UI", "" ) != "1" :
 nodeMenu.append( "/USD/Attributes", GafferUSD.USDAttributes, searchText = "USDAttributes" )
 nodeMenu.append( "/USD/Layer Writer", GafferUSD.USDLayerWriter, searchText = "USDLayerWriter" )
 nodeMenu.append( "/USD/Promote Instances", GafferUSD.PromotePointInstances, searchText = "PromotePointInstances" )
+nodeMenu.append( "/USD/MaterialX Assign", GafferUSD.MaterialXAssign, searchText = "MaterialXAssign" )
 
 # MaterialX shader menu
 

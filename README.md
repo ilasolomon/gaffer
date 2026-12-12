@@ -95,6 +95,10 @@ conflict resolutions), and the later commits build on it.
   before any shader is converted, so it doesn't depend on the order of the shader names. (In the
   first version it ran during conversion, and a shader whose name sorted before the node it fed, eg.
   `a_std` into `z_mix`, made Cycles and RenderMan fail with "Connection ... not in network".)
+- New `GafferUSD.MaterialXAssign` node (USD > MaterialX Assign) : assigns a material to the filtered
+  locations from a material location in the scene, such as a USD Material prim read by SceneReader,
+  for all purposes, `full` or `preview`, and updates `usd:material:binding` to match. All purposes
+  also removes existing purpose-specific shaders and bindings, which USD would otherwise prefer.
 - color4 and vector4 inputs keep their connections from any source. Cycles and RenderMan split them
   into components, which needs the source's output type; it was guessed from the nodedef name ending
   in `color4`/`vector4`, so sources such as `multiply_color4FA`, `ifgreater_color4I` or

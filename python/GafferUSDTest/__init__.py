@@ -42,3 +42,4 @@ from .USDLightTest import USDLightTest
 from .USDMeshLightTest import USDMeshLightTest
 from ._PointInstancerAdaptorTest import _PointInstancerAdaptorTest
 from .PromotePointInstancesTest import PromotePointInstancesTest
+from .MaterialXAssignTest import MaterialXAssignTest
