@@ -116,5 +116,68 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		script["assign"]["materialSource"].setValue( "/sphere/materials/blue" )
 		self.assertEqual( self.__color( script["assign"]["out"], "/sphere" ), imath.Color3f( 0, 0, 1 ) )
 
+	def testAssetRoot( self ) :
+
+		script = Gaffer.ScriptNode()
+		script["sphere"] = GafferScene.Sphere()
+		script["library"] = GafferUSDUI.MaterialXLibrary.create()
+		library = script["library"]
+		library["in"].setInput( script["sphere"]["out"] )
+		self.assertEqual( Gaffer.Metadata.value( library["parent"], "label" ), "Asset Root" )
+
+		# A root that isn't in the input is created.
+		library["parent"].setValue( "/model_high_root" )
+		self.assertEqual( library["out"].childNames( "/" ), IECore.InternedStringVectorData( [ "sphere", "model_high_root" ] ) )
+		self.assertEqual( library["out"].childNames( "/model_high_root" ), IECore.InternedStringVectorData( [ "mtl" ] ) )
+		self.assertEqual( library["out"].attributes( "/model_high_root/mtl" )["usd:schemaType"], IECore.StringData( "Scope" ) )
+		self.assertEqual( library["out"].attributes( "/model_high_root/mtl/material1" )["usd:schemaType"], IECore.StringData( "Material" ) )
+
+		# Nested, and with surrounding slashes.
+		library["parent"].setValue( "/asset/looks/" )
+		self.assertEqual( library["out"].childNames( "/asset/looks" ), IECore.InternedStringVectorData( [ "mtl" ] ) )
+		self.assertIn( "mtlx:surface", library["out"].attributes( "/asset/looks/mtl/material1" ) )
+
+		# An existing root keeps its children, transform and attributes.
+		script["group"] = GafferScene.Group()
+		script["group"]["in"][0].setInput( script["sphere"]["out"] )
+		script["group"]["name"].setValue( "asset" )
+		script["group"]["transform"]["translate"].setValue( imath.V3f( 1, 2, 3 ) )
+		script["groupFilter"] = GafferScene.PathFilter()
+		script["groupFilter"]["paths"].setValue( IECore.StringVectorData( [ "/asset" ] ) )
+		script["attributes"] = GafferScene.CustomAttributes()
+		script["attributes"]["in"].setInput( script["group"]["out"] )
+		script["attributes"]["filter"].setInput( script["groupFilter"]["out"] )
+		script["attributes"]["attributes"].addChild( Gaffer.NameValuePlug( "user:test", 10 ) )
+		library["in"].setInput( script["attributes"]["out"] )
+		library["parent"].setValue( "/asset" )
+		self.assertEqual( library["out"].childNames( "/asset" ), IECore.InternedStringVectorData( [ "sphere", "mtl" ] ) )
+		self.assertEqual( library["out"].transform( "/asset" ), script["group"]["out"].transform( "/asset" ) )
+		self.assertEqual( library["out"].attributes( "/asset" )["user:test"], IECore.IntData( 10 ) )
+		self.assertEqual( library["out"].object( "/asset/sphere" ), script["sphere"]["out"].object( "/sphere" ) )
+
+		# Written to USD and referenced into another stage, the asset brings its
+		# materials and bindings.
+		script["filter"] = GafferScene.PathFilter()
+		script["filter"]["paths"].setValue( IECore.StringVectorData( [ "/asset/sphere" ] ) )
+		script["assign"] = GafferUSD.MaterialXAssign()
+		script["assign"]["in"].setInput( library["out"] )
+		script["assign"]["filter"].setInput( script["filter"]["out"] )
+		script["assign"]["materialSource"].setValue( "/asset/mtl/material1" )
+		script["writer"] = GafferScene.SceneWriter()
+		script["writer"]["in"].setInput( script["assign"]["out"] )
+		script["writer"]["fileName"].setValue( self.temporaryDirectory() / "asset.usda" )
+		script["writer"]["task"].execute()
+
+		import pxr.Usd, pxr.UsdShade
+		stage = pxr.Usd.Stage.CreateInMemory()
+		stage.DefinePrim( "/set/chair" ).GetReferences().AddReference( str( script["writer"]["fileName"].getValue() ), "/asset" )
+		self.assertTrue( stage.GetPrimAtPath( "/set/chair/mtl/material1" ).IsA( pxr.UsdShade.Material ) )
+		material = pxr.UsdShade.MaterialBindingAPI( stage.GetPrimAtPath( "/set/chair/sphere" ) ).ComputeBoundMaterial()[0]
+		self.assertEqual( material.GetPath(), "/set/chair/mtl/material1" )
+
+		# The root `/` puts the library at the top, as before.
+		library["parent"].setValue( "/" )
+		self.assertEqual( library["out"].childNames( "/" ), IECore.InternedStringVectorData( [ "asset", "mtl" ] ) )
+
 if __name__ == "__main__":
 	unittest.main()

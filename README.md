@@ -140,6 +140,8 @@ conflict resolutions), and the later commits build on it.
   material is a Group named after it with a ShaderAssignment of its network, connected to the `Library`
   Group (one starter material is included). Written to USD they are `Scope` and `Material` prims.
   The Box is loaded from `startup/gui/materialXLibrary.gfr`, which can be edited in Gaffer.
+  Its `parent` plug (label Asset Root) is created when the input doesn't have it, so the library can sit
+  inside an asset's root prim (eg. `/model_high_root`) and travel with the asset when it is referenced.
 - MaterialX shader nodes show only their main inputs in the GraphEditor, like Gaffer's other
   shaders, with + to show the rest : a curated set for the large surface shaders (eg. 9 of
   `standard_surface`'s 42), and the inputs MaterialX doesn't mark `uniform` or `uiadvanced` for other
