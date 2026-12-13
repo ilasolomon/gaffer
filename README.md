@@ -156,6 +156,9 @@ conflict resolutions), and the later commits build on it.
   changes are ignored until the next load, which discards the edits. Node graphs are flattened, and
   texture colour spaces are kept as `<input>_colorspace` plugs.
 - USDShader's UI no longer raises for parameter plugs that aren't Sdr properties.
+- USDLayerWriter keeps material bindings : material locations are never pruned and keep their attributes,
+  and `usd:schemaType` is always kept, so Cortex still writes bindings to the original materials instead of
+  generating new ones. Needs the Cortex binding fixes on `mtlx-usd-prs`.
 - MaterialX `distribution` inputs (dielectric, conductor, generalized_schlick BSDFs) showed `Invalid` instead of
   `ggx` : USD gives a lone enum option an empty value, which the UI only replaced with the name for two or more.
 - color4 and vector4 inputs keep their connections from any source. Cycles and RenderMan split them

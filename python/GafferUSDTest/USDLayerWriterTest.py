@@ -39,7 +39,9 @@ import unittest
 import os
 import subprocess
 
+import pxr.Sdf
 import pxr.Usd
+import pxr.UsdShade
 
 import IECore
 import IECoreScene
@@ -417,6 +419,107 @@ class USDLayerWriterTest( GafferSceneTest.SceneTestCase ) :
 		script["dispatcher"]["task"].execute()
 
 		self.assertTrue( ( self.temporaryDirectory() / "test.usda" ).is_file() )
+
+	def testMaterialEditKeepsBindings( self ) :
+
+		# /geo/group is bound to /mtl/a, /geo/group/child to /mtl/b, and
+		# /geo/group/full to /mtl/a for the `full` purpose. Editing /mtl/a
+		# (and the network copies the reader puts on the locations it reaches)
+		# must give a layer that changes only the material, and keeps every
+		# binding where it was authored.
+
+		def material( name, base ) :
+			return """
+			def Material "{name}"
+			{{
+				token outputs:mtlx:surface.connect = </mtl/{name}/surface.outputs:out>
+				def Shader "surface"
+				{{
+					uniform token info:id = "ND_standard_surface_surfaceshader"
+					float inputs:base = {base}
+					token outputs:out
+				}}
+			}}
+			""".format( name = name, base = base )
+
+		basePath = self.temporaryDirectory() / "materialBase.usda"
+		basePath.write_text( """#usda 1.0
+		def Scope "mtl"
+		{{
+			{a}
+			{b}
+		}}
+		def Xform "geo"
+		{{
+			def Xform "group" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+			{{
+				rel material:binding = </mtl/a>
+				{mesh}
+				def Xform "child" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+				{{
+					rel material:binding = </mtl/b>
+					{mesh}
+				}}
+			}}
+			def Xform "full" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+			{{
+				rel material:binding:full = </mtl/a>
+				{mesh}
+			}}
+		}}
+		""".format(
+			a = material( "a", 0.1 ), b = material( "b", 0.2 ),
+			mesh = """def Mesh "mesh"
+				{
+					int[] faceVertexCounts = [3]
+					int[] faceVertexIndices = [0, 1, 2]
+					point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+				}"""
+		) )
+
+		reader = GafferScene.SceneReader()
+		reader["fileName"].setValue( basePath )
+
+		# Every location that has the networks of /mtl/a.
+		pathFilter = GafferScene.PathFilter()
+		pathFilter["paths"].setValue( IECore.StringVectorData( [ "/mtl/a", "/geo/group", "/geo/group/mesh", "/geo/full", "/geo/full/mesh" ] ) )
+
+		tweaks = GafferScene.ShaderTweaks()
+		tweaks["in"].setInput( reader["out"] )
+		tweaks["filter"].setInput( pathFilter["out"] )
+		tweaks["shader"].setValue( "mtlx:surface*" )
+		tweaks["tweaks"].addChild( Gaffer.TweakPlug( "surface.base", 0.5 ) )
+		self.assertEqual( tweaks["out"].attributes( "/geo/full/mesh" )["mtlx:surface:full"].outputShader().parameters["base"].value, 0.5 )
+
+		layerWriter = GafferUSD.USDLayerWriter()
+		layerWriter["base"].setInput( reader["out"] )
+		layerWriter["layer"].setInput( tweaks["out"] )
+		layerWriter["fileName"].setValue( self.temporaryDirectory() / "materialLayer.usda" )
+		with IECore.CapturingMessageHandler() as mh :
+			layerWriter["task"].execute()
+		self.assertEqual( [ m.message for m in mh.messages if "bind" in m.message or "unique" in m.message ], [] )
+
+		# The layer holds the edit and nothing about bindings.
+
+		layer = pxr.Sdf.Layer.FindOrOpen( str( layerWriter["fileName"].getValue() ) )
+		properties = []
+		layer.Traverse( "/", lambda p : properties.append( str( p ) ) if p.IsPropertyPath() else None )
+		self.assertEqual( properties, [ "/mtl/a/mtlx_surface_shaders/surface.inputs:base" ] )
+		self.assertEqual( layer.GetAttributeAtPath( properties[0] ).default, 0.5 )
+		self.assertFalse( layer.GetPrimAtPath( "/geo" ) )
+
+		# Composed over the base, the bindings are as authored.
+
+		stage = pxr.Usd.Stage.Open( pxr.Sdf.Layer.CreateAnonymous() )
+		stage.GetRootLayer().subLayerPaths = [ str( layerWriter["fileName"].getValue() ), str( basePath ) ]
+
+		def bound( path, purpose = pxr.UsdShade.Tokens.allPurpose ) :
+			return pxr.UsdShade.MaterialBindingAPI( stage.GetPrimAtPath( path ) ).ComputeBoundMaterial( purpose )[0].GetPath()
+
+		self.assertEqual( bound( "/geo/group/mesh" ), "/mtl/a" )
+		self.assertEqual( bound( "/geo/group/child/mesh" ), "/mtl/b" )
+		self.assertEqual( bound( "/geo/full/mesh", pxr.UsdShade.Tokens.full ), "/mtl/a" )
+		self.assertAlmostEqual( stage.GetAttributeAtPath( "/mtl/b/surface.inputs:base" ).Get(), 0.2, places = 6 )
 
 	def testIdenticalNamesInDifferentGroups( self ) :
 

@@ -103,6 +103,15 @@ struct Filters
 
 };
 
+const IECore::InternedString g_schemaTypeAttributeName( "usd:schemaType" );
+
+bool isMaterial( const GafferScene::ScenePlug *scene )
+{
+	IECore::ConstCompoundObjectPtr attributes = scene->attributesPlug()->getValue();
+	const auto *schemaType = attributes->member<IECore::StringData>( g_schemaTypeAttributeName );
+	return schemaType && schemaType->readable() == "Material";
+}
+
 // Recursively builds the PathMatchers held in a Filters struct, such that :
 //
 // - Objects with identical hashes will be included in `Filter::deleteObject`.
@@ -122,7 +131,12 @@ Filters buildFilters( const GafferScene::ScenePlug *baseScene, const GafferScene
 		{
 			bool attributesMatch = true;
 			bool objectsMatch = true;
-			bool canPrune = true;
+			// Materials are never pruned, and keep their attributes even when
+			// unchanged, because Cortex needs them to write bindings to the
+			// material from locations that did change. They are removed from
+			// the layer by `createDiff()` when identical.
+			const bool material = isMaterial( scene );
+			bool canPrune = !material;
 
 			Context::EditableScope scope( Context::current() );
 			for( auto frame : frames )
@@ -166,7 +180,7 @@ Filters buildFilters( const GafferScene::ScenePlug *baseScene, const GafferScene
 			}
 
 			result.fullyPruned = canPrune;
-			if( attributesMatch )
+			if( attributesMatch && !material )
 			{
 				result.deleteAttributes.addPath( result.localPath );
 			}
@@ -414,7 +428,12 @@ USDLayerWriter::USDLayerWriter( const std::string &name )
 	DeleteAttributesPtr deleteAttributes = new DeleteAttributes( "__deleteAttributes" );
 	deleteAttributes->inPlug()->setInput( deleteObject->outPlug() );
 	deleteAttributes->filterPlug()->setInput( deleteAttributesFilter->outPlug() );
-	deleteAttributes->namesPlug()->setValue( "*" );
+	// Keep `usd:schemaType`, because the type of a prim affects how its
+	// descendants are written : Cortex only writes the networks of a location
+	// as a Material if its parent is a Scope. A type identical to the base is
+	// removed by `createDiff()` anyway, since it is stored as metadata.
+	deleteAttributes->namesPlug()->setValue( "usd:schemaType" );
+	deleteAttributes->invertNamesPlug()->setValue( true );
 	addChild( deleteAttributes );
 
 	sceneWriter->inPlug()->setInput( deleteAttributes->outPlug() );
