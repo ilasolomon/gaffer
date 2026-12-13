@@ -2228,6 +2228,88 @@ class RendererTest( GafferTest.TestCase ) :
 						for otherDirection in directions :
 							self.assertEqual( self.__colorAtUV( image, imageUV( otherDirection ) ).a, 1 if otherDirection == direction else 0 )
 
+	def testMaterialXVolume( self ) :
+
+		# `mtlx:volume` is rendered as a volume (not as a surface), with the MaterialX
+		# volume nodes converted to Cycles' own `volume_coefficients`, `add_closure` and
+		# `mix_closure`. A unit box seen face on, with no lights : alpha is
+		# `1 - exp( -absorption )`, and emission adds `edf / absorption * alpha`.
+
+		def render( shadingSystem, network ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( shadingSystem ) } )
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 16, 16 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.25 ), imath.V2f( 0.25 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "volume.exr"
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			box = IECoreScene.MeshPrimitive.createBox( imath.Box3f( imath.V3f( -0.5 ), imath.V3f( 0.5 ) ) )
+			o = renderer.object( "/box", box, renderer.attributes( IECore.CompoundObject( { "mtlx:volume" : network } ) ) )
+			o.transform( imath.M44f().translate( imath.V3f( 0, 0, -2 ) ) )
+
+			renderer.render()
+			del o, renderer
+
+			return self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+
+		def volume( vdfs, connections, edf = None ) :
+
+			shaders = { "volume" : IECoreScene.Shader( "ND_volume", "mtlx:volume" ) }
+			shaders.update( vdfs )
+			connections = connections + [ ( ( "vdf", "out" ), ( "volume", "vdf" ) ) ]
+			if edf is not None :
+				shaders["edf"] = IECoreScene.Shader( "ND_uniform_edf", "mtlx:shader", { "color" : edf } )
+				connections.append( ( ( "edf", "out" ), ( "volume", "edf" ) ) )
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = ( "volume", "out" ) )
+
+		absorbed = 1 - math.exp( -1 )
+		anisotropic = IECoreScene.Shader( "ND_anisotropic_vdf", "mtlx:shader", { "absorption" : imath.V3f( 1 ), "scattering" : imath.V3f( 0 ) } )
+		cases = [
+			( "anisotropic_vdf", volume( { "vdf" : anisotropic }, [] ), imath.Color4f( 0, 0, 0, absorbed ) ),
+			(
+				"absorption_vdf",
+				volume( { "vdf" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 1 ) } ) }, [] ),
+				imath.Color4f( 0, 0, 0, absorbed )
+			),
+			(
+				"mix_vdf",
+				volume(
+					{
+						"vdf" : IECoreScene.Shader( "ND_mix_vdf", "mtlx:shader", { "mix" : 0.25 } ),
+						"fg" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 4 ) } ),
+						"bg" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 0 ) } ),
+					},
+					[ ( ( "fg", "out" ), ( "vdf", "fg" ) ), ( ( "bg", "out" ), ( "vdf", "bg" ) ) ]
+				),
+				imath.Color4f( 0, 0, 0, absorbed )
+			),
+			(
+				"edf",
+				volume( { "vdf" : anisotropic }, [], edf = imath.Color3f( 1, 0.5, 0 ) ),
+				imath.Color4f( absorbed, absorbed * 0.5, 0, absorbed )
+			),
+		]
+
+		for shadingSystem in ( "OSL", "SVM" ) :
+			for name, network, expected in cases :
+				if shadingSystem == "SVM" and name == "edf" :
+					# `uniform_edf` is a MaterialX OSL shader.
+					continue
+				with self.subTest( shadingSystem = shadingSystem, name = name ) :
+					color = render( shadingSystem, network )
+					for i in range( 4 ) :
+						self.assertAlmostEqual( color[i], expected[i], delta = 0.01 )
+
 	def testMaterialXLayerOverMix( self ) :
 
 		# Assets apply a non-layerable BSDF (eg. stains) through a mask by layering a

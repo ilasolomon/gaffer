@@ -1094,11 +1094,15 @@ void transferUSDParameter( ShaderNetwork *network, InternedString shaderHandle, 
 	}
 }
 
+const InternedString g_absorptionCoeffsParameter( "absorption_coeffs" );
+const InternedString g_absorptionParameter( "absorption" );
+const InternedString g_anisotropyParameter( "anisotropy" );
 const InternedString g_aParameter( "a" );
 const InternedString g_alphaParameter( "alpha" );
 const InternedString g_angleParameter( "angle" );
 const InternedString g_attributeParameter( "attribute" );
 const InternedString g_baseColorParameter( "base_color" );
+const InternedString g_bgParameter( "bg" );
 const InternedString g_bParameter( "b" );
 const InternedString g_biasParameter( "bias" );
 const InternedString g_BSDFParameter( "BSDF" );
@@ -1118,6 +1122,8 @@ const InternedString g_colorTemperatureParameter( "colorTemperature" );
 const InternedString g_diffuseParameter( "diffuse" );
 const InternedString g_diffuseColorParameter( "diffuseColor" );
 const InternedString g_displacementParameter( "displacement" );
+const InternedString g_edfParameter( "edf" );
+const InternedString g_emissionCoeffsParameter( "emission_coeffs" );
 const InternedString g_emissionColorParameter( "emission_color" );
 const InternedString g_emissionStrengthParameter( "emission_strength" );
 const InternedString g_emissiveColorParameter( "emissiveColor" );
@@ -1127,12 +1133,16 @@ const InternedString g_extensionParameter( "extension" );
 const InternedString g_facParameter( "fac" );
 const InternedString g_fallbackParameter( "fallback" );
 const InternedString g_fallbackAParameter( "fallback.a" );
+const InternedString g_fgParameter( "fg" );
 const InternedString g_fileParameter( "file" );
 const InternedString g_fileColorspaceParameter( "file_colorspace" );
 const InternedString g_filenameParameter( "filename" );
 const InternedString g_gParameter( "g" );
 const InternedString g_heightParameter( "height" );
+const InternedString g_in1Parameter( "in1" );
+const InternedString g_in2Parameter( "in2" );
 const InternedString g_inParameter( "in" );
+const InternedString g_mixParameter( "mix" );
 const InternedString g_outParameter( "out" );
 const InternedString g_intensityParameter( "intensity" );
 const InternedString g_midlevelParameter( "midlevel" );
@@ -1151,6 +1161,7 @@ const InternedString g_opacityParameter( "opacity" );
 const InternedString g_opacityModeParameter( "opacityMode" );
 const InternedString g_opacityThresholdParameter( "opacityThreshold" );
 const InternedString g_parametricParameter( "parametric" );
+const InternedString g_phaseParameter( "phase" );
 const InternedString g_positionParameter( "position");
 const InternedString g_projectionParameter( "projection");
 const InternedString g_rParameter( "r" );
@@ -1159,6 +1170,8 @@ const InternedString g_resultParameter( "result" );
 const InternedString g_rgbParameter( "rgb" );
 const InternedString g_rotationParameter( "rotation" );
 const InternedString g_scaleParameter( "scale" );
+const InternedString g_scatterCoeffsParameter( "scatter_coeffs" );
+const InternedString g_scatteringParameter( "scattering" );
 const InternedString g_spaceParameter( "space" );
 const InternedString g_strengthParameter( "strength" );
 const InternedString g_roughnessParameter( "roughness" );
@@ -1192,6 +1205,7 @@ const InternedString g_value1Parameter( "value1" );
 const InternedString g_value2Parameter( "value2" );
 const InternedString g_value3Parameter( "value3" );
 const InternedString g_varnameParameter( "varname" );
+const InternedString g_vdfParameter( "vdf" );
 const InternedString g_vectorParameter( "vector" );
 const InternedString g_xParameter( "x" );
 const InternedString g_yParameter( "y" );
@@ -1451,9 +1465,23 @@ const std::unordered_map<std::string, InternedString> g_resultParameterMap = {
 	{ "ND_normalmap_vector2", g_normalParameter },
 };
 
+// MaterialX volume nodes, and the output of the Cycles shader that replaces each
+// (see `convertMtlxShaders()`).
+const std::unordered_map<std::string, InternedString> g_mtlxVolumeOutputMap = {
+	{ "ND_volume", "closure" },
+	{ "ND_anisotropic_vdf", "volume" },
+	{ "ND_absorption_vdf", "volume" },
+	{ "ND_mix_vdf", "closure" },
+	{ "ND_add_vdf", "closure" },
+};
+
 const InternedString remapOutputParameterName( const InternedString name, const InternedString shaderName )
 {
-	if( name == g_resultParameter )
+	if( auto it = g_mtlxVolumeOutputMap.find( shaderName ); it != g_mtlxVolumeOutputMap.end() )
+	{
+		return it->second;
+	}
+	else if( name == g_resultParameter )
 	{
 		// `result` parameters are remapped based on the shader name
 		const auto it = g_resultParameterMap.find( shaderName );
@@ -1481,6 +1509,17 @@ const InternedString remapOutputParameterName( const InternedString name, const 
 	}
 
 	return name;
+}
+
+// Moves a connection from one input of a shader to another, for inputs without values
+// (closures).
+void transferConnection( ShaderNetwork *network, InternedString shaderHandle, InternedString from, InternedString to )
+{
+	if( ShaderNetwork::Parameter input = network->input( { shaderHandle, from } ) )
+	{
+		network->removeConnection( { input, { shaderHandle, from } } );
+		network->addConnection( { input, { shaderHandle, to } } );
+	}
 }
 
 void removeInput( ShaderNetwork *network, const ShaderNetwork::Parameter &parameter )
@@ -2531,6 +2570,49 @@ void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderN
 			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_scaleParameter, 1.0f );
 			newShader->parameters()[g_midlevelParameter] = new FloatData( 0.0f );
 			newShader->parameters()[g_spaceParameter] = new StringData( "object" );
+		}
+		else if( shader->getName() == "ND_anisotropic_vdf" || shader->getName() == "ND_absorption_vdf" )
+		{
+			// MaterialX VDFs take absorption and scattering coefficients, as Cycles'
+			// `volume_coefficients` does. MaterialX 1.39.4 has no OSL implementation of
+			// `absorption_vdf`, and implements `anisotropic_vdf` with an OSL closure that
+			// Cycles doesn't provide.
+			newShader = new Shader( "volume_coefficients", "cycles:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_absorptionParameter, newShader.get(), g_absorptionCoeffsParameter, V3f( 0.0f ) );
+			if( shader->getName() == "ND_anisotropic_vdf" )
+			{
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_scatteringParameter, newShader.get(), g_scatterCoeffsParameter, V3f( 0.0f ) );
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_anisotropyParameter, newShader.get(), g_anisotropyParameter, 0.0f );
+			}
+			else
+			{
+				newShader->parameters()[g_scatterCoeffsParameter] = new V3fData( V3f( 0.0f ) );
+			}
+			newShader->parameters()[g_emissionCoeffsParameter] = new V3fData( V3f( 0.0f ) );
+			newShader->parameters()[g_phaseParameter] = new StringData( "Henyey-Greenstein" );
+		}
+		else if( shader->getName() == "ND_volume" || shader->getName() == "ND_add_vdf" )
+		{
+			// `volume` combines a VDF and an EDF (MaterialX 1.39.4 has no OSL implementation
+			// of it). Cycles' `uniform_edf` closure emits in volumes.
+			newShader = new Shader( "add_closure", "cycles:shader" );
+			const bool isVolume = shader->getName() == "ND_volume";
+			transferConnection( shaderNetwork, handle, isVolume ? g_vdfParameter : g_in1Parameter, g_closure1Parameter );
+			transferConnection( shaderNetwork, handle, isVolume ? g_edfParameter : g_in2Parameter, g_closure2Parameter );
+		}
+		else if( shader->getName() == "ND_mix_vdf" )
+		{
+			newShader = new Shader( "mix_closure", "cycles:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_mixParameter, newShader.get(), g_facParameter, 0.0f );
+			transferConnection( shaderNetwork, handle, g_bgParameter, g_closure1Parameter );
+			transferConnection( shaderNetwork, handle, g_fgParameter, g_closure2Parameter );
+		}
+		else if( boost::starts_with( shader->getName(), "ND_multiply_vdf" ) )
+		{
+			msg(
+				Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+				fmt::format( "MaterialX node \"{}\" is not supported in Cycles.", shader->getName() )
+			);
 		}
 		else if( boost::starts_with( shader->getName(), "ND_geomcolor" ) )
 		{

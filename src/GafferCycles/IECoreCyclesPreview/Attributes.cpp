@@ -189,18 +189,20 @@ struct ShaderAttributeNames
 	std::vector<IECore::InternedString> names;
 };
 
-// `mtlx:volume` is used as a surface shader fallback, as in the original MaterialX
-// implementation.
 const ShaderAttributeNames g_surfaceShaderAttributeNames = {
 	g_cyclesSurfaceShaderAttributeName,
 	g_mtlxSurfaceShaderAttributeName,
-	g_mtlxVolumeShaderAttributeName,
 	g_oslSurfaceShaderAttributeName,
 	g_oslShaderAttributeName,
 	g_surfaceShaderAttributeName
 };
 
-const ShaderAttributeNames g_volumeShaderAttributeNames = { g_cyclesVolumeShaderAttributeName };
+// MaterialX volume nodes are converted to Cycles' own volume nodes by
+// `ShaderNetworkAlgo::convertMtlxShaders()`.
+const ShaderAttributeNames g_volumeShaderAttributeNames = {
+	g_cyclesVolumeShaderAttributeName,
+	g_mtlxVolumeShaderAttributeName
+};
 // MaterialX displacement nodes are converted to Cycles' own displacement nodes
 // by `ShaderNetworkAlgo::convertMtlxShaders()`.
 const ShaderAttributeNames g_displacementShaderAttributeNames = {

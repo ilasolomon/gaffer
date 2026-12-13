@@ -88,6 +88,13 @@ conflict resolutions), and the later commits build on it.
   `cycles:shader:displacement_method` is `true` or `both`, and Arnold's `disp_height`, `disp_padding`
   and subdivision attributes apply as usual. RenderMan already converted float `displacement` to
   `PxrDisplace`; vector3 isn't supported there.
+- MaterialX volumes render in Cycles. `mtlx:volume` is used as the volume shader (it was a surface
+  shader fallback), and the MaterialX volume nodes are converted to Cycles' own : `anisotropic_vdf` and
+  `absorption_vdf` to `volume_coefficients`, `volume` and `add_vdf` to `add_closure`, `mix_vdf` to
+  `mix_closure`. MaterialX 1.39.4 has no OSL implementation of `volume` and `absorption_vdf`, and
+  implements `anisotropic_vdf` with an OSL closure Cycles doesn't provide. EDFs such as `uniform_edf`
+  stay MaterialX OSL shaders and emit in volumes. `multiply_vdf` isn't supported. Arnold and RenderMan
+  don't render MaterialX volumes yet.
 - MaterialX documents read through USD's MaterialX file format plugin (eg. a `.mtlx` file referenced
   from a USD stage) render. The plugin names shader outputs after their type (`surface`), where the
   generated OSL uses `out` : at render time, an output the OSL shader doesn't have is mapped to its
