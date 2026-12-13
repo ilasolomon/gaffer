@@ -1007,6 +1007,54 @@ void correctParameters( ShaderNetwork *network )
 	}
 }
 
+// Returns true if `parameter` is a parameter of the shader in its own right, rather
+// than a component of one (eg. the members of OSL struct parameters, like the `in.x`
+// and `in.y` of MaterialX `vector2` inputs).
+bool isShaderParameter( const IECoreScene::ShaderNetwork *network, const ShaderNetwork::Parameter &parameter )
+{
+	if( parameter.name.string().find( '.' ) == string::npos )
+	{
+		return false;
+	}
+	const Shader *shader = network->getShader( parameter.shader );
+	if( !shader )
+	{
+		return false;
+	}
+	ConstShaderInfoPtr shaderInfo = g_shaderInfoCache.get( shader->getName() );
+	return shaderInfo && shaderInfo->parameterInfo( parameter.name );
+}
+
+// As `IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters()`, but leaving
+// connections to and from struct members alone. Adapting them would throw, because
+// the struct itself has no value, and connect the wrong parameters.
+void addComponentConnectionAdaptersExceptStructMembers( IECoreScene::ShaderNetwork *network )
+{
+	vector<ShaderNetwork::Connection> memberConnections;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		for( const auto &connection : network->inputConnections( handle ) )
+		{
+			if( isShaderParameter( network, connection.destination ) || isShaderParameter( network, connection.source ) )
+			{
+				memberConnections.push_back( connection );
+			}
+		}
+	}
+
+	for( const auto &connection : memberConnections )
+	{
+		network->removeConnection( connection );
+	}
+
+	IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( network );
+
+	for( const auto &connection : memberConnections )
+	{
+		network->addConnection( connection );
+	}
+}
+
 ShaderNetworkPtr preprocessedNetwork( const IECoreScene::ShaderNetwork *shaderNetwork )
 {
 	ShaderNetworkPtr result = shaderNetwork->copy();
@@ -1016,7 +1064,7 @@ ShaderNetworkPtr preprocessedNetwork( const IECoreScene::ShaderNetwork *shaderNe
 	IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( result.get() );
 	IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( result.get(), "renderman", false );
 	IECoreRenderMan::ShaderNetworkAlgo::resolveVStructs( result.get() );
-	IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( result.get() );
+	addComponentConnectionAdaptersExceptStructMembers( result.get() );
 	convertTextures( result.get() );
 
 	return result;

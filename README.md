@@ -121,6 +121,9 @@ conflict resolutions), and the later commits build on it.
   multiplies it back). `mtlx:volume` is read as a volume shader. `volume:dsominmax` defaults to off for
   MaterialX volumes : RenderMan bounds a VDB's density with its grids' min and max, which is too low
   when the shader raises the density (eg. a `power` or a constant), and renders far too bright.
+- RenderMan : MaterialX `vector2` connections (OSL struct members such as `roughness.x`) no longer throw
+  "No value found for parameter". RenderMan's component-adapter pass took them for colour components; it now
+  leaves connections to and from struct members alone.
 - RenderMan : `vector3` values with no interpretation (as MaterialX gives) are passed with the type of
   the shader parameter (`vector`, `point` or `normal`). Passed as three floats, RenderMan silently drops
   the node.

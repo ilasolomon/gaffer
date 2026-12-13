@@ -715,6 +715,54 @@ class RendererTest( GafferTest.TestCase ) :
 				for i in range( 4 ) :
 					self.assertAlmostEqual( color[i], expected[i], delta = 0.02 )
 
+	def testMaterialXVector2Connections( self ) :
+
+		# MaterialX `vector2` inputs and outputs are OSL structs, connected through
+		# their members (`in.x`, `in.y`). They must not be mistaken for component
+		# connections, which threw "No value found for parameter".
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"combine2" : IECoreScene.Shader( "ND_combine2_vector2", "mtlx:shader", { "in1" : 1.25, "in2" : 0.75 } ),
+				"fract" : IECoreScene.Shader( "ND_fract_vector2", "mtlx:shader" ),
+				"separate2" : IECoreScene.Shader( "ND_separate2_vector2", "mtlx:shader" ),
+				"combine3" : IECoreScene.Shader( "ND_combine3_color3", "mtlx:shader", { "in3" : 0.0 } ),
+				"surface" : IECoreScene.Shader(
+					"ND_standard_surface_surfaceshader", "mtlx:surface",
+					{ "base" : 0.0, "specular" : 0.0, "emission" : 1.0 }
+				),
+			},
+			connections = [
+				( ( "combine2", "out" ), ( "fract", "in" ) ),
+				( ( "fract", "out" ), ( "separate2", "in" ) ),
+				( ( "separate2", "outx" ), ( "combine3", "in1" ) ),
+				( ( "separate2", "outy" ), ( "combine3", "in2" ) ),
+				( ( "combine3", "out" ), ( "surface", "emission_color" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			self.renderer,
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+		)
+
+		fileName = str( self.temporaryDirectory() / "test.exr" )
+		renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+		renderer.object(
+			"sphere",
+			IECoreScene.SpherePrimitive(),
+			renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : network } ) )
+		).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+		renderer.render()
+		del renderer
+
+		color = OpenImageIO.ImageBuf( fileName ).getpixel( 320, 240 )
+		for i, expected in enumerate( ( 0.25, 0.75, 0.0, 1.0 ) ) :
+			self.assertAlmostEqual( color[i], expected, delta = 0.01 )
+
 	def testMaterialXVolumeDensityBound( self ) :
 
 		# RenderMan bounds the density of a VDB with the min and max of its grids
