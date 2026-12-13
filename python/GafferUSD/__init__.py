@@ -40,5 +40,6 @@ from ._GafferUSD import *
 from ._PointInstancerAdaptor import _PointInstancerAdaptor
 from .PromotePointInstances import PromotePointInstances
 from .MaterialXAssign import MaterialXAssign
+from .EditMaterial import EditMaterial
 
 __import__( "IECore" ).loadConfig( "GAFFER_STARTUP_PATHS", subdirectory = "GafferUSD" )

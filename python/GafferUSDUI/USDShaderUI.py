@@ -77,10 +77,14 @@ def __primProperty( plug ) :
 	else :
 		return None
 
+# Returns `None` for plugs that aren't Sdr properties, such as the dynamic
+# `<name>_colorspace` plugs that EditMaterial adds.
 def __sdrProperty( plug ) :
 
 	# By identifier first, as in `USDShader::loadShader()`.
 	sdrNode = Sdr.Registry().GetShaderNodeByIdentifier( __shaderName( plug ) ) or Sdr.Registry().GetShaderNodeByName( __shaderName( plug ) )
+	if sdrNode is None :
+		return None
 	if plug.direction() == Gaffer.Plug.Direction.In :
 		return sdrNode.GetShaderInput( plug.getName() )
 	else :
@@ -88,7 +92,8 @@ def __sdrProperty( plug ) :
 
 def __sdrMetadata( plug, name ) :
 
-	return __sdrProperty( plug ).GetMetadata().get( name )
+	property = __sdrProperty( plug )
+	return property.GetMetadata().get( name ) if property else None
 
 def __layoutIndex( plug ) :
 
@@ -113,7 +118,8 @@ def __layoutSection( plug ) :
 	if property :
 		return property.GetMetadata( "displayGroup" )
 
-	return __sdrProperty( plug ).GetPage()
+	property = __sdrProperty( plug )
+	return property.GetPage() if property else None
 
 def __label( plug ) :
 
@@ -121,7 +127,8 @@ def __label( plug ) :
 	if property :
 		return property.GetMetadata( "displayName" )
 
-	return __sdrProperty( plug ).GetLabel() or None
+	property = __sdrProperty( plug )
+	return ( property.GetLabel() or None ) if property else None
 
 def __description( plug ) :
 
@@ -154,7 +161,7 @@ def __widgetType( plug ) :
 
 		property = __sdrProperty( plug )
 
-		if property.GetWidget() not in ( "", "default" ) :
+		if property and property.GetWidget() not in ( "", "default" ) :
 			# The UsdPreviewSurface shaders don't provide any useful widget
 			# metadata, but we'd love to use it if they did, so alert
 			# ourselves if it appears in future.
@@ -165,7 +172,7 @@ def __widgetType( plug ) :
 				)
 			)
 
-		if property.GetOptions() :
+		if property and property.GetOptions() :
 			return "GafferUI.PresetsPlugValueWidget"
 
 	# Fall back to metadata we provide ourselves.
@@ -181,7 +188,7 @@ def __presetNames( plug ) :
 		return IECore.StringVectorData( allowedTokens ) if allowedTokens else None
 
 	property = __sdrProperty( plug )
-	options = property.GetOptions()
+	options = property.GetOptions() if property else None
 	if options :
 		return IECore.StringVectorData( [ o[0] for o in options ] )
 
@@ -193,7 +200,7 @@ def __presetValues( plug ) :
 		return IECore.StringVectorData( allowedTokens ) if allowedTokens else None
 
 	property = __sdrProperty( plug )
-	options = property.GetOptions()
+	options = property.GetOptions() if property else None
 	if options :
 		if len( options ) > 1 and all( o[1] == "" for o in options ) :
 			# USD's `_CreateSdrShaderProperty` method in `shaderDefUtils.cpp`
@@ -289,7 +296,7 @@ def __noduleType( plug ) :
 	property = __sdrProperty( plug )
 	# `None` means "no opinion", so a nodule will be created based
 	# on the plug's type. `""` means "no nodule please".
-	return None if property.IsConnectable() else ""
+	return None if property and property.IsConnectable() else ""
 
 # The following are for MaterialX and its many signatures to support
 # drop-down + refresh to change the underlying shader.

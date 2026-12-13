@@ -147,6 +147,14 @@ conflict resolutions), and the later commits build on it.
   locations from a material location in the scene, such as a USD Material prim read by SceneReader,
   for all purposes, `full` or `preview`, and updates `usd:material:binding` to match. All purposes
   also removes existing purpose-specific shaders and bindings, which USD would otherwise prefer.
+- New `GafferUSD.EditMaterial` node (USD > MaterialX Edit Material), like Solaris' or Katana's
+  edit material nodes : "Load from Upstream" rebuilds the MaterialX networks of a material location
+  (such as a USD Material prim read by SceneReader) as USDShader nodes inside it, which can be edited
+  freely : values, connections, new nodes. The result is assigned back to the material location and
+  copied to the locations bound to it, with the purpose of their binding. It is a snapshot : upstream
+  changes are ignored until the next load, which discards the edits. Node graphs are flattened, and
+  texture colour spaces are kept as `<input>_colorspace` plugs.
+- USDShader's UI no longer raises for parameter plugs that aren't Sdr properties.
 - color4 and vector4 inputs keep their connections from any source. Cycles and RenderMan split them
   into components, which needs the source's output type; it was guessed from the nodedef name ending
   in `color4`/`vector4`, so sources such as `multiply_color4FA`, `ifgreater_color4I` or

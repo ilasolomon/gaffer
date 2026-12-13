@@ -98,6 +98,20 @@ class USDShaderUITest( GafferUITest.TestCase ) :
 		preview.loadShader( "UsdPreviewSurface" )
 		self.assertEqual( visible( preview ), { p.getName() for p in preview["parameters"].children() } )
 
+	def testDynamicParameterMetadata( self ) :
+
+		# Parameters that aren't Sdr properties, such as the `<name>_colorspace`
+		# plugs that EditMaterial adds, have no metadata from Sdr, and no nodule.
+
+		node = GafferUSD.USDShader()
+		node.loadShader( "ND_image_color3" )
+		node["parameters"]["file_colorspace"] = Gaffer.StringPlug( flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
+
+		plug = node["parameters"]["file_colorspace"]
+		for name in ( "label", "description", "layout:section", "plugValueWidget:type", "presetNames", "presetValues" ) :
+			self.assertIsNone( Gaffer.Metadata.value( plug, name ), name )
+		self.assertEqual( Gaffer.Metadata.value( plug, "nodule:type" ), "" )
+
 if __name__ == "__main__":
 	unittest.main()
 

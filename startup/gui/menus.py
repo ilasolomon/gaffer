@@ -566,6 +566,7 @@ nodeMenu.append( "/USD/Attributes", GafferUSD.USDAttributes, searchText = "USDAt
 nodeMenu.append( "/USD/Layer Writer", GafferUSD.USDLayerWriter, searchText = "USDLayerWriter" )
 nodeMenu.append( "/USD/Promote Instances", GafferUSD.PromotePointInstances, searchText = "PromotePointInstances" )
 nodeMenu.append( "/USD/MaterialX Assign", GafferUSD.MaterialXAssign, searchText = "MaterialXAssign" )
+nodeMenu.append( "/USD/MaterialX Edit Material", GafferUSD.EditMaterial, searchText = "EditMaterial" )
 nodeMenu.append( "/USD/MaterialX Library", GafferUSDUI.MaterialXLibrary.create, searchText = "MaterialXLibrary" )
 
 # MaterialX shader menu
