@@ -37,3 +37,4 @@
 from .DocumentationTest import DocumentationTest
 from .NodeUITest import NodeUITest
 from .USDShaderUITest import USDShaderUITest
+from .MaterialXLibraryTest import MaterialXLibraryTest

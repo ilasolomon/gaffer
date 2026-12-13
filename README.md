@@ -95,6 +95,15 @@ conflict resolutions), and the later commits build on it.
   before any shader is converted, so it doesn't depend on the order of the shader names. (In the
   first version it ran during conversion, and a shader whose name sorted before the node it fed, eg.
   `a_std` into `z_mix`, made Cycles and RenderMan fail with "Connection ... not in network".)
+- USD > MaterialX Library creates an editable Box for a USD-style material library : a Scope location
+  (the Box's `name`, under its `parent`) with a Material location per material built inside it. Each
+  material is a Group named after it with a ShaderAssignment of its network, connected to the `Library`
+  Group (one starter material is included). Written to USD they are `Scope` and `Material` prims.
+  The Box is loaded from `startup/gui/materialXLibrary.gfr`, which can be edited in Gaffer.
+- MaterialX shader nodes show only their main inputs in the GraphEditor, like Gaffer's other
+  shaders, with + to show the rest : a curated set for the large surface shaders (eg. 9 of
+  `standard_surface`'s 42), and the inputs MaterialX doesn't mark `uniform` or `uiadvanced` for other
+  nodes. Connected inputs stay visible.
 - New `GafferUSD.MaterialXAssign` node (USD > MaterialX Assign) : assigns a material to the filtered
   locations from a material location in the scene, such as a USD Material prim read by SceneReader,
   for all purposes, `full` or `preview`, and updates `usd:material:binding` to match. All purposes

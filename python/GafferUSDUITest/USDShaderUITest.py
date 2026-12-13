@@ -34,6 +34,8 @@
 #
 ##########################################################################
 
+import unittest
+
 import IECore
 
 import Gaffer
@@ -52,3 +54,50 @@ class USDShaderUITest( GafferUITest.TestCase ) :
 			Gaffer.Metadata.value( node["parameters"]["opacityMode"], "presetNames" ),
 			IECore.StringVectorData( [ "transparent", "presence" ] )
 		)
+
+	def testMaterialXNoduleVisibility( self ) :
+
+		# Like Gaffer's other shaders, MaterialX shaders show only their main inputs
+		# in the GraphEditor. The rest can be shown with the "+" button.
+
+		def visible( node ) :
+			return {
+				p.getName() for p in node["parameters"].children()
+				if Gaffer.Metadata.value( p, "noduleLayout:visible" ) is not False
+			}
+
+		surface = GafferUSD.USDShader()
+		surface.loadShader( "ND_standard_surface_surfaceshader" )
+		self.assertEqual(
+			visible( surface ),
+			{
+				"base_color", "metalness", "specular_roughness", "transmission", "subsurface",
+				"coat", "emission_color", "opacity", "normal",
+			}
+		)
+		self.assertEqual(
+			Gaffer.Metadata.value( surface["parameters"], "noduleLayout:customGadget:addButton:gadgetType" ),
+			"GafferUI.PlugVisibilityGadget"
+		)
+
+		# Other nodes hide MaterialX's `uniform` and `uiadvanced` inputs.
+		image = GafferUSD.USDShader()
+		image.loadShader( "ND_image_color3" )
+		self.assertEqual( visible( image ), { "default", "texcoord" } )
+
+		mix = GafferUSD.USDShader()
+		mix.loadShader( "ND_mix_color3" )
+		self.assertEqual( visible( mix ), { "fg", "bg", "mix" } )
+
+		# Connected inputs stay visible.
+		surface["parameters"]["specular_color"].setInput( image["out"]["out"] )
+		self.assertTrue( Gaffer.Metadata.value( surface["parameters"]["specular_color"], "noduleLayout:visible" ) )
+
+		# Non-MaterialX shaders are unchanged.
+		preview = GafferUSD.USDShader()
+		preview.loadShader( "UsdPreviewSurface" )
+		self.assertEqual( visible( preview ), { p.getName() for p in preview["parameters"].children() } )
+
+if __name__ == "__main__":
+	unittest.main()
+

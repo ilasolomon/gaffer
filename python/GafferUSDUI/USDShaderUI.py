@@ -203,6 +203,79 @@ def __presetValues( plug ) :
 		else :
 			return IECore.StringVectorData( [ o[1] for o in options ] )
 
+# MaterialX shaders show only their main inputs in the GraphEditor, like Gaffer's other
+# shaders, and the rest can be shown with the "+" button. The main inputs are curated
+# for the large surface shaders. For other nodes they are the inputs that MaterialX
+# doesn't mark as `uniform` (settings such as file names and modes) or `uiadvanced`.
+__mtlxMainInputs = {
+	"ND_standard_surface_surfaceshader" : {
+		"base_color", "metalness", "specular_roughness", "transmission", "subsurface",
+		"coat", "emission_color", "opacity", "normal",
+	},
+	"ND_open_pbr_surface_surfaceshader" : {
+		"base_color", "base_metalness", "specular_roughness", "transmission_weight", "subsurface_weight",
+		"coat_weight", "emission_color", "geometry_opacity", "geometry_normal",
+	},
+	"ND_gltf_pbr_surfaceshader" : {
+		"base_color", "metallic", "roughness", "normal", "occlusion", "emissive", "alpha",
+	},
+	"ND_UsdPreviewSurface_surfaceshader" : {
+		"diffuseColor", "metallic", "roughness", "normal", "emissiveColor", "opacity", "displacement",
+	},
+}
+
+@functools.lru_cache( maxsize = None )
+def __mtlxMainInputNames( shaderName ) :
+
+	if shaderName in __mtlxMainInputs :
+		return __mtlxMainInputs[shaderName]
+
+	try :
+		document = __mtlxDocument()
+		nodeDef = document.getNodeDef( shaderName ) if document is not None else None
+	except Exception :
+		return None
+
+	if nodeDef is None :
+		return None
+
+	return {
+		i.getName() for i in nodeDef.getActiveInputs()
+		if not i.getIsUniform() and i.getAttribute( "uiadvanced" ) != "true"
+	}
+
+@functools.lru_cache( maxsize = None )
+def __mtlxDocument() :
+
+	import os
+	import MaterialX
+
+	document = MaterialX.createDocument()
+	MaterialX.loadLibraries(
+		[ "libraries" ], MaterialX.FileSearchPath( os.environ.get( "PXR_MTLX_STDLIB_SEARCH_PATHS", "" ) ), document
+	)
+	return document
+
+def __noduleVisible( plug ) :
+
+	if plug.getInput() is not None :
+		# Keep connections visible.
+		return True
+
+	node = plug.node()
+	if isinstance( node, GafferUSD.USDLight ) :
+		return None
+
+	shaderName = __shaderName( plug )
+	if not shaderName.startswith( "ND_" ) :
+		return None
+
+	mainInputs = __mtlxMainInputNames( shaderName )
+	if mainInputs is None :
+		return None
+
+	return plug.relativeName( node["parameters"] ).split( "." )[0] in mainInputs
+
 def __noduleType( plug ) :
 
 	property = __primProperty( plug )
@@ -321,6 +394,7 @@ Gaffer.Metadata.registerNode(
 		"parameters.*" : {
 
 			"nodule:type" : __noduleType,
+			"noduleLayout:visible" : __noduleVisible,
 
 		},
 
