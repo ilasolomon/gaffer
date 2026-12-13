@@ -102,7 +102,18 @@ conflict resolutions), and the later commits build on it.
   (`volume_emission()` in volumes, `emission()` on surfaces), `volume`, `mix_vdf`, `add_vdf` and
   `multiply_vdf` use the MaterialX `add_bsdf`, `mix_bsdf` and `multiply_bsdf` shaders (the same OSL for
   any closure), and `geompropvalue` (float, color3, vector3) in a volume network becomes Arnold's
-  `volume_sample_float` or `volume_sample_rgb`. RenderMan doesn't render MaterialX volumes yet.
+  `volume_sample_float` or `volume_sample_rgb`.
+- MaterialX volumes render in RenderMan. RenderMan has no OSL closures, so at render time the VDFs become
+  OSL patterns that pass their coefficients on (`__renderman/__MaterialXVDF`, and
+  `__renderman/__MaterialXVDFCombine` for `mix_vdf`, `add_vdf` and `multiply_vdf`), and `volume` becomes
+  `PxrVolume`, fed by `__renderman/__MaterialXVolumeParameters` : density = absorption + scattering,
+  albedo = scattering / density, and `uniform_edf` emission divided by the density (`PxrVolume`
+  multiplies it back). `mtlx:volume` is read as a volume shader. `volume:dsominmax` defaults to off for
+  MaterialX volumes : RenderMan bounds a VDB's density with its grids' min and max, which is too low
+  when the shader raises the density (eg. a `power` or a constant), and renders far too bright.
+- RenderMan : `vector3` values with no interpretation (as MaterialX gives) are passed with the type of
+  the shader parameter (`vector`, `point` or `normal`). Passed as three floats, RenderMan silently drops
+  the node.
 - MaterialX documents read through USD's MaterialX file format plugin (eg. a `.mtlx` file referenced
   from a USD stage) render. The plugin names shader outputs after their type (`surface`), where the
   generated OSL uses `out` : at render time, an output the OSL shader doesn't have is mapped to its

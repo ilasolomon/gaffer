@@ -641,6 +641,135 @@ class RendererTest( GafferTest.TestCase ) :
 				image = OpenImageIO.ImageBuf( fileName )
 				self.assertEqual( image.getpixel( 320, 240, 0 ), ( 1.0, 0.5, 0.25, 1.0 ) )
 
+	def testMaterialXVolume( self ) :
+
+		# `mtlx:volume` is converted to `PxrVolume`, with the MaterialX VDFs passed as
+		# their coefficients. A unit box with no lights : alpha is `1 - exp( -absorption )`,
+		# and emission adds `edf / absorption * alpha`.
+
+		def volume( vdfs, connections, edf = None ) :
+
+			shaders = { "volume" : IECoreScene.Shader( "ND_volume", "mtlx:volume" ) }
+			shaders.update( vdfs )
+			connections = connections + [ ( ( "vdf", "out" ), ( "volume", "vdf" ) ) ]
+			if edf is not None :
+				shaders["edf"] = IECoreScene.Shader( "ND_uniform_edf", "mtlx:shader", { "color" : edf } )
+				connections.append( ( ( "edf", "out" ), ( "volume", "edf" ) ) )
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = ( "volume", "out" ) )
+
+		absorbed = 1 - math.exp( -1 )
+		anisotropic = IECoreScene.Shader( "ND_anisotropic_vdf", "mtlx:shader", { "absorption" : imath.V3f( 1 ), "scattering" : imath.V3f( 0 ) } )
+		for name, network, expected in [
+			( "anisotropic_vdf", volume( { "vdf" : anisotropic }, [] ), imath.Color4f( 0, 0, 0, absorbed ) ),
+			(
+				# The `vector3` value of `multiply_vector3FA` has no interpretation, which
+				# RenderMan doesn't accept for a `vector` parameter unless it is converted.
+				"absorption_vdf",
+				volume(
+					{
+						"vdf" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader" ),
+						"multiply" : IECoreScene.Shader( "ND_multiply_vector3FA", "mtlx:shader", { "in1" : imath.V3f( 2 ), "in2" : 0.5 } ),
+					},
+					[ ( ( "multiply", "out" ), ( "vdf", "absorption" ) ) ]
+				),
+				imath.Color4f( 0, 0, 0, absorbed )
+			),
+			(
+				"mix_vdf",
+				volume(
+					{
+						"vdf" : IECoreScene.Shader( "ND_mix_vdf", "mtlx:shader", { "mix" : 0.25 } ),
+						"fg" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 4 ) } ),
+						"bg" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 0 ) } ),
+					},
+					[ ( ( "fg", "out" ), ( "vdf", "fg" ) ), ( ( "bg", "out" ), ( "vdf", "bg" ) ) ]
+				),
+				imath.Color4f( 0, 0, 0, absorbed )
+			),
+			(
+				"edf",
+				volume( { "vdf" : anisotropic }, [], edf = imath.Color3f( 1, 0.5, 0 ) ),
+				imath.Color4f( absorbed, absorbed * 0.5, 0, absorbed )
+			),
+		] :
+			with self.subTest( name = name ) :
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = str( self.temporaryDirectory() / "test.exr" )
+				renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+				renderer.object(
+					"box",
+					IECoreScene.MeshPrimitive.createBox( imath.Box3f( imath.V3f( -0.5 ), imath.V3f( 0.5 ) ) ),
+					renderer.attributes( IECore.CompoundObject( { "mtlx:volume" : network } ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				color = OpenImageIO.ImageBuf( fileName ).getpixel( 320, 240 )
+				for i in range( 4 ) :
+					self.assertAlmostEqual( color[i], expected[i], delta = 0.02 )
+
+	def testMaterialXVolumeDensityBound( self ) :
+
+		# RenderMan bounds the density of a VDB with the min and max of its grids
+		# (`volume:dsominmax`), which is wrong when the shader computes a higher density,
+		# as MaterialX volumes can. So `dsominmax` is off for `mtlx:volume` unless it is
+		# set explicitly. A constant density must render as a native `PxrVolume` does with
+		# `dsominmax` off.
+
+		def render( attributes ) :
+
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				self.renderer,
+				GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+			)
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			renderer.object(
+				"sphere",
+				IECoreVDB.VDBObject( str( pathlib.Path( __file__ ).parent / "volumes" / "sphere.vdb" ) ),
+				renderer.attributes( IECore.CompoundObject( attributes ) )
+			).transform( imath.M44f().translate( imath.V3f( 0, -2, -2 ) ) )
+
+			renderer.render()
+			del renderer
+
+			image = OpenImageIO.ImageBuf( fileName )
+			return [ image.getpixel( x, 240 )[3] for x in ( 320, 350 ) ]
+
+		materialX = IECoreScene.ShaderNetwork(
+			shaders = {
+				"volume" : IECoreScene.Shader( "ND_volume", "mtlx:volume" ),
+				"vdf" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 2 ) } ),
+			},
+			connections = [ ( ( "vdf", "out" ), ( "volume", "vdf" ) ) ],
+			output = ( "volume", "out" ),
+		)
+
+		native = render( {
+			"ri:volume" : IECoreScene.ShaderNetwork(
+				shaders = { "volume" : IECoreScene.Shader( "PxrVolume", "ri:volume", { "densityFloat" : 2.0, "diffuseColor" : imath.Color3f( 0 ) } ) },
+				output = ( "volume", "" ),
+			),
+			"ri:volume:dsominmax" : IECore.IntData( 0 ),
+		} )
+		self.assertGreater( native[1], 0.5 )
+
+		for a, b in zip( render( { "mtlx:volume" : materialX } ), native ) :
+			self.assertAlmostEqual( a, b, delta = 0.05 )
+
+		# An explicit value is respected.
+		explicit = render( { "mtlx:volume" : materialX, "ri:volume:dsominmax" : IECore.IntData( 1 ) } )
+		self.assertGreater( max( abs( a - b ) for a, b in zip( explicit, native ) ), 0.1 )
+
 	def testFullPurposeSurfaceFallback( self ) :
 
 		# USD material bindings with the `full` purpose are loaded with a `:full`
@@ -4866,6 +4995,12 @@ class XPURendererTest( RendererTest ) :
 	def testPortalLight( self ) :
 
 		RendererTest.testPortalLight( self )
+
+	# XPU renders the box opaque, with a native `PxrVolume` (density 1) too.
+	@unittest.expectedFailure
+	def testMaterialXVolume( self ) :
+
+		RendererTest.testMaterialXVolume( self )
 
 	# RenderManXPU portal light illumination does not respect light groups.
 	@unittest.expectedFailure

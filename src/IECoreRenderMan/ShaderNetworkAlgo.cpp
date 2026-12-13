@@ -58,6 +58,7 @@
 
 #include "fmt/format.h"
 
+#include <array>
 #include <regex>
 #include <unordered_set>
 
@@ -783,6 +784,33 @@ void convertShaderNetworkWalk( const ShaderNetwork::Parameter &outputParameter, 
 			// `inputMaterial, unknown or mismatched input parameter` warning that we'd get
 			// if we tried to pass a value for it.
 			continue;
+		}
+		else if( auto v3f = runTimeCast<const V3fData>( parameterValue.get() ); v3f && v3f->getInterpretation() == GeometricData::None )
+		{
+			// V3f values without an interpretation (eg. MaterialX `vector3` values) would be
+			// passed as three floats, which RenderMan doesn't accept for `vector`, `point` or
+			// `normal` parameters : the whole node is dropped silently. Use the parameter's
+			// own type instead.
+			GeometricData::Interpretation interpretation = GeometricData::None;
+			if( const ParameterInfo *parameterInfo = shaderInfo->parameterInfo( parameterName ) )
+			{
+				switch( parameterInfo->type )
+				{
+					case pxrcore::DataType::k_vector : interpretation = GeometricData::Vector; break;
+					case pxrcore::DataType::k_point : interpretation = GeometricData::Point; break;
+					case pxrcore::DataType::k_normal : interpretation = GeometricData::Normal; break;
+					default : break;
+				}
+			}
+			if( interpretation != GeometricData::None )
+			{
+				V3fDataPtr tagged = new V3fData( v3f->readable(), interpretation );
+				ParamListAlgo::convertParameter( RtUString( parameterName.c_str() ), tagged.get(), node.params );
+			}
+			else
+			{
+				ParamListAlgo::convertParameter( RtUString( parameterName.c_str() ), parameterValue.get(), node.params );
+			}
 		}
 		else
 		{
@@ -1900,11 +1928,210 @@ void convertUSDUVTextures( ShaderNetwork *network )
 	}
 }
 
+// MaterialX volumes
+// =================
+//
+// RenderMan has no OSL closures, so MaterialX VDFs are converted to patterns
+// that pass their coefficients on, and the `volume` node to `PxrVolume`. See
+// `shaders/__renderman/__MaterialXVDF.osl`.
+
+const InternedString g_absorptionParameter( "absorption" );
+const InternedString g_absorptionOutParameter( "absorptionOut" );
+const InternedString g_amountParameter( "amount" );
+const InternedString g_anisotropyParameter( "anisotropy" );
+const InternedString g_anisotropyOutParameter( "anisotropyOut" );
+const InternedString g_bgParameter( "bg" );
+const InternedString g_densityFloatParameter( "densityFloat" );
+const InternedString g_edfParameter( "edf" );
+const InternedString g_fgParameter( "fg" );
+const InternedString g_in1Parameter( "in1" );
+const InternedString g_in2Parameter( "in2" );
+const InternedString g_mixParameter( "mix" );
+const InternedString g_modeParameter( "mode" );
+const InternedString g_multiScatterParameter( "multiScatter" );
+const InternedString g_scatteringParameter( "scattering" );
+const InternedString g_scatteringOutParameter( "scatteringOut" );
+const InternedString g_vdfParameter( "vdf" );
+const InternedString g_weightParameter( "weight" );
+const InternedString g_weightFParameter( "weightF" );
+
+const std::string g_mtlxVDFShader( "__renderman/__MaterialXVDF.oso" );
+const std::string g_mtlxVDFCombineShader( "__renderman/__MaterialXVDFCombine.oso" );
+
+const std::array<InternedString, 3> g_vdfCoefficients = { g_absorptionParameter, g_scatteringParameter, g_anisotropyParameter };
+const std::array<InternedString, 3> g_vdfCoefficientOutputs = { g_absorptionOutParameter, g_scatteringOutParameter, g_anisotropyOutParameter };
+
+InternedString convertMtlxVDF( ShaderNetwork *network, InternedString handle );
+
+// Converts the VDF connected to `input`, and connects its coefficients to the inputs
+// named `<prefix><Coefficient>` (or `<coefficient>` without a prefix) instead.
+void connectMtlxVDF( ShaderNetwork *network, const ShaderNetwork::Parameter &input, const std::string &prefix )
+{
+	const ShaderNetwork::Parameter source = network->input( input );
+	if( !source )
+	{
+		return;
+	}
+	network->removeConnection( { source, input } );
+
+	const InternedString vdf = convertMtlxVDF( network, source.shader );
+	if( vdf.string().empty() )
+	{
+		return;
+	}
+
+	for( size_t i = 0; i < g_vdfCoefficients.size(); ++i )
+	{
+		std::string name = g_vdfCoefficients[i].string();
+		if( !prefix.empty() )
+		{
+			name = prefix + char( toupper( name[0] ) ) + name.substr( 1 );
+		}
+		network->addConnection( { { vdf, g_vdfCoefficientOutputs[i] }, { input.shader, name } } );
+	}
+}
+
+// Replaces a MaterialX VDF node with a pattern that outputs its coefficients, returning
+// its handle, or an empty handle if the VDF isn't supported.
+InternedString convertMtlxVDF( ShaderNetwork *network, InternedString handle )
+{
+	ConstShaderPtr shader = network->getShader( handle );
+	if( shader->getName() == g_mtlxVDFShader || shader->getName() == g_mtlxVDFCombineShader )
+	{
+		// Already converted, for another output connection.
+		return handle;
+	}
+
+	ShaderPtr newShader;
+	if( shader->getName() == "ND_anisotropic_vdf" || shader->getName() == "ND_absorption_vdf" )
+	{
+		newShader = new Shader( g_mtlxVDFShader, "osl:shader" );
+		for( const auto &name : g_vdfCoefficients )
+		{
+			auto it = shader->parameters().find( name );
+			if( it == shader->parameters().end() )
+			{
+				continue;
+			}
+			newShader->parameters()[name] = it->second;
+		}
+		network->setShader( handle, std::move( newShader ) );
+		return handle;
+	}
+
+	std::array<InternedString, 2> inputs;
+	int mode = 0;
+	if( shader->getName() == "ND_mix_vdf" )
+	{
+		inputs = { g_fgParameter, g_bgParameter };
+	}
+	else if( shader->getName() == "ND_add_vdf" )
+	{
+		inputs = { g_in1Parameter, g_in2Parameter };
+		mode = 1;
+	}
+	else if( shader->getName() == "ND_multiply_vdfC" || shader->getName() == "ND_multiply_vdfF" )
+	{
+		inputs = { g_in1Parameter, InternedString() };
+		mode = 2;
+	}
+	else
+	{
+		IECore::msg(
+			IECore::Msg::Warning, "IECoreRenderMan",
+			fmt::format( "MaterialX VDF \"{}\" is not supported in a volume.", shader->getName() )
+		);
+		return InternedString();
+	}
+
+	newShader = new Shader( g_mtlxVDFCombineShader, "osl:shader" );
+	newShader->parameters()[g_modeParameter] = new IntData( mode );
+	if( mode == 0 )
+	{
+		transferUSDParameter( network, handle, shader.get(), g_mixParameter, newShader.get(), g_amountParameter, 0.0f );
+	}
+	else if( mode == 2 )
+	{
+		if( shader->getName() == "ND_multiply_vdfC" )
+		{
+			transferUSDParameter( network, handle, shader.get(), g_in2Parameter, newShader.get(), g_weightParameter, Color3f( 1.0f ) );
+		}
+		else
+		{
+			transferUSDParameter( network, handle, shader.get(), g_in2Parameter, newShader.get(), g_weightFParameter, 1.0f );
+		}
+	}
+	network->setShader( handle, std::move( newShader ) );
+
+	connectMtlxVDF( network, { handle, inputs[0] }, "a" );
+	if( !inputs[1].string().empty() )
+	{
+		connectMtlxVDF( network, { handle, inputs[1] }, "b" );
+	}
+
+	return handle;
+}
+
+// Converts a network whose output is a MaterialX `volume` node to `PxrVolume`.
+void convertMtlxVolume( ShaderNetwork *network )
+{
+	const InternedString handle = network->getOutput().shader;
+	ConstShaderPtr volume = network->outputShader();
+	if( !volume || volume->getName() != "ND_volume" )
+	{
+		return;
+	}
+
+	ShaderPtr parameters = new Shader( "__renderman/__MaterialXVolumeParameters.oso", "osl:shader" );
+	network->setShader( handle, std::move( parameters ) );
+
+	connectMtlxVDF( network, { handle, g_vdfParameter }, "" );
+
+	if( const ShaderNetwork::Parameter edfInput = network->input( { handle, g_edfParameter } ) )
+	{
+		network->removeConnection( { edfInput, { handle, g_edfParameter } } );
+		const Shader *edf = network->getShader( edfInput.shader );
+		if( edf->getName() == "ND_uniform_edf" )
+		{
+			// Transfers the value or connection of `color` to `emission`.
+			ShaderPtr updatedParameters = network->getShader( handle )->copy();
+			if( const ShaderNetwork::Parameter colorInput = network->input( { edfInput.shader, g_colorParameter } ) )
+			{
+				network->addConnection( { colorInput, { handle, g_emissionParameter } } );
+			}
+			else
+			{
+				updatedParameters->parameters()[g_emissionParameter] = new Color3fData( parameterValue( edf, g_colorParameter, Color3f( 1.0f ) ) );
+			}
+			network->setShader( handle, std::move( updatedParameters ) );
+		}
+		else
+		{
+			IECore::msg(
+				IECore::Msg::Warning, "IECoreRenderMan",
+				fmt::format( "MaterialX EDF \"{}\" is not supported in a volume. Only `uniform_edf` is.", edf->getName() )
+			);
+		}
+	}
+
+	ShaderPtr pxrVolume = new Shader( "PxrVolume", "ri:volume" );
+	pxrVolume->parameters()[g_densityFloatParameter] = new FloatData( 1.0f );
+	// MaterialX VDFs describe the medium, which scatters light any number of times.
+	pxrVolume->parameters()[g_multiScatterParameter] = new IntData( 1 );
+	const InternedString pxrVolumeHandle = network->addShader( handle.string() + "PxrVolume", std::move( pxrVolume ) );
+	for( const auto &name : { "densityColor", "diffuseColor", "anisotropy", "emitColor" } )
+	{
+		network->addConnection( { { handle, InternedString( std::string( name ) + "Out" ) }, { pxrVolumeHandle, name } } );
+	}
+	network->setOutput( { pxrVolumeHandle, "" } );
+}
+
 } // namespace
 
 void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNetwork )
 {
 	convertUSDUVTextures( shaderNetwork );
+	convertMtlxVolume( shaderNetwork );
 
 	for( const auto &[handle, shader] : shaderNetwork->shaders() )
 	{

@@ -112,6 +112,8 @@ boost::container::flat_map<InternedString, RtUString> g_prototypeAttributes = {
 
 const string g_renderManPrefix( "ri:" );
 const IECore::InternedString g_automaticInstancingAttributeName( "gaffer:automaticInstancing" );
+const IECore::InternedString g_dsoMinMaxAttributeName( "ri:volume:dsominmax" );
+const IECore::InternedString g_mtlxVolumeAttributeName( "mtlx:volume" );
 const InternedString g_doubleSidedAttributeName( "doubleSided" );
 const InternedString g_lightAttributeName( "light" );
 const InternedString g_lightMuteAttributeName( "light:mute" );
@@ -136,7 +138,8 @@ std::vector<IECore::InternedString> withFullPurpose( std::initializer_list<IECor
 const vector<InternedString> g_displacementAttributeNames = withFullPurpose( { "ri:displacement", "mtlx:displacement", "osl:displacement", "displacement" } );
 const vector<InternedString> g_lightAttributeNames = { "ri:light", "light" };
 const vector<InternedString> g_surfaceAttributeNames = withFullPurpose( { "ri:surface", "mtlx:surface", "surface" } );
-const vector<InternedString> g_volumeAttributeNames = withFullPurpose( { "ri:volume", "volume" } );
+// `mtlx:volume` is converted to `PxrVolume` by `ShaderNetworkAlgo::convertUSDShaders()`.
+const vector<InternedString> g_volumeAttributeNames = withFullPurpose( { "ri:volume", "mtlx:volume", "volume" } );
 
 template<typename T>
 T *attributeCast( const IECore::RunTimeTyped *v, const IECore::InternedString &name )
@@ -399,6 +402,23 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, MaterialCache 
 		}
 
 		value->hash( m_instanceAttributesHash );
+	}
+
+	if(
+		volume && boost::starts_with( volumeName.string(), g_mtlxVolumeAttributeName.string() ) &&
+		attributes->members().find( g_dsoMinMaxAttributeName ) == attributes->members().end()
+	)
+	{
+		// RenderMan bounds the density of a VDB using the min and max of its grids,
+		// which assumes that the volume shader doesn't increase the density. A MaterialX
+		// volume computes its density with patterns (`power`, constants...) that can,
+		// and a majorant that is too low gives a much too bright render. So use RenderMan's
+		// unbiased default unless the user asks otherwise.
+		m_prototypeAttributes.SetInteger( Loader::strings().k_volume_dsominmax, 0 );
+		if( m_prototypeHash )
+		{
+			m_prototypeHash->append( g_dsoMinMaxAttributeName );
+		}
 	}
 
 	m_lightFilter = attribute<ShaderNetwork>( attributes->members(), g_renderManLightFilterAttributeName );
