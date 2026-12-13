@@ -170,7 +170,9 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 
 		import pxr.Usd, pxr.UsdShade
 		stage = pxr.Usd.Stage.CreateInMemory()
-		stage.DefinePrim( "/set/chair" ).GetReferences().AddReference( str( script["writer"]["fileName"].getValue() ), "/asset" )
+		# The asset root is the file's default prim, so no prim path is needed.
+		self.assertEqual( pxr.Usd.Stage.Open( str( script["writer"]["fileName"].getValue() ) ).GetDefaultPrim().GetPath(), "/asset" )
+		stage.DefinePrim( "/set/chair" ).GetReferences().AddReference( str( script["writer"]["fileName"].getValue() ) )
 		self.assertTrue( stage.GetPrimAtPath( "/set/chair/mtl/material1" ).IsA( pxr.UsdShade.Material ) )
 		material = pxr.UsdShade.MaterialBindingAPI( stage.GetPrimAtPath( "/set/chair/sphere" ) ).ComputeBoundMaterial()[0]
 		self.assertEqual( material.GetPath(), "/set/chair/mtl/material1" )
