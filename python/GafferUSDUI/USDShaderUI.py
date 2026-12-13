@@ -202,11 +202,13 @@ def __presetValues( plug ) :
 	property = __sdrProperty( plug )
 	options = property.GetOptions() if property else None
 	if options :
-		if len( options ) > 1 and all( o[1] == "" for o in options ) :
+		if all( o[1] == "" for o in options ) :
 			# USD's `_CreateSdrShaderProperty` method in `shaderDefUtils.cpp`
 			# always uses an empty string for the option value when converting
 			# from `allowedTokens`. Ignore that, and use the names as the values
-			# as intended by the author of `allowedTokens`.
+			# as intended by the author of `allowedTokens`. This includes single
+			# options, such as MaterialX's `distribution` enums, which only
+			# have `ggx`.
 			return IECore.StringVectorData( [ o[0] for o in options ] )
 		else :
 			return IECore.StringVectorData( [ o[1] for o in options ] )

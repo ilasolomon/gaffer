@@ -98,6 +98,20 @@ class USDShaderUITest( GafferUITest.TestCase ) :
 		preview.loadShader( "UsdPreviewSurface" )
 		self.assertEqual( visible( preview ), { p.getName() for p in preview["parameters"].children() } )
 
+	def testSingleOptionPresets( self ) :
+
+		# USD gives the only option of `distribution` an empty value. The
+		# value must be the name, as with several options, so that the
+		# default isn't shown as invalid.
+
+		node = GafferUSD.USDShader()
+		node.loadShader( "ND_conductor_bsdf" )
+
+		plug = node["parameters"]["distribution"]
+		self.assertEqual( plug.getValue(), "ggx" )
+		self.assertEqual( Gaffer.Metadata.value( plug, "presetNames" ), IECore.StringVectorData( [ "ggx" ] ) )
+		self.assertEqual( Gaffer.Metadata.value( plug, "presetValues" ), IECore.StringVectorData( [ "ggx" ] ) )
+
 	def testDynamicParameterMetadata( self ) :
 
 		# Parameters that aren't Sdr properties, such as the `<name>_colorspace`

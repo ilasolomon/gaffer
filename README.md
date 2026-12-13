@@ -155,6 +155,8 @@ conflict resolutions), and the later commits build on it.
   changes are ignored until the next load, which discards the edits. Node graphs are flattened, and
   texture colour spaces are kept as `<input>_colorspace` plugs.
 - USDShader's UI no longer raises for parameter plugs that aren't Sdr properties.
+- MaterialX `distribution` inputs (dielectric, conductor, generalized_schlick BSDFs) showed `Invalid` instead of
+  `ggx` : USD gives a lone enum option an empty value, which the UI only replaced with the name for two or more.
 - color4 and vector4 inputs keep their connections from any source. Cycles and RenderMan split them
   into components, which needs the source's output type; it was guessed from the nodedef name ending
   in `color4`/`vector4`, so sources such as `multiply_color4FA`, `ifgreater_color4I` or
