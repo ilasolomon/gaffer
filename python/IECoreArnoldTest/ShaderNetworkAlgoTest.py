@@ -443,6 +443,74 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 		inputShader = convertedNetwork.getShader( inputConnection.shader )
 		self.assertEqual( inputShader.name, "image" )
 
+	def testConvertMaterialXVolume( self ) :
+
+		# MaterialX VDFs and `uniform_edf` call OSL closures that Arnold doesn't provide,
+		# and OSL's `getattribute()` doesn't see volume grids in Arnold.
+
+		def network( outputName, outputType ) :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader( outputName, outputType ),
+					"density" : IECoreScene.Shader( "ND_geompropvalue_vector3", "mtlx:shader", { "geomprop" : "density" } ),
+					"anisotropic" : IECoreScene.Shader( "ND_anisotropic_vdf", "mtlx:shader", { "scattering" : imath.V3f( 0.5 ), "anisotropy" : 0.25 } ),
+					"absorption" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 2 ) } ),
+					"mix" : IECoreScene.Shader( "ND_mix_vdf", "mtlx:shader", { "mix" : 0.75 } ),
+					"edf" : IECoreScene.Shader( "ND_uniform_edf", "mtlx:shader", { "color" : imath.Color3f( 1, 0.5, 0 ) } ),
+				},
+				connections = [
+					( ( "density", "out" ), ( "anisotropic", "absorption" ) ),
+					( ( "anisotropic", "out" ), ( "mix", "fg" ) ),
+					( ( "absorption", "out" ), ( "mix", "bg" ) ),
+				] + (
+					[ ( ( "mix", "out" ), ( "output", "vdf" ) ), ( ( "edf", "out" ), ( "output", "edf" ) ) ]
+					if outputName == "ND_volume" else
+					[ ( ( "edf", "out" ), ( "output", "edf" ) ), ( ( "density", "out" ), ( "edf", "color" ) ) ]
+				),
+				output = ( "output", "out" ),
+			)
+
+		volume = network( "ND_volume", "mtlx:volume" )
+		IECoreArnold.ShaderNetworkAlgo.convertUSDShaders( volume )
+
+		self.assertEqual( volume.getShader( "output" ).name, "ND_add_bsdf" )
+		self.assertEqual( volume.input( ( "output", "in1" ) ), ( "mix", "out" ) )
+		self.assertEqual( volume.input( ( "output", "in2" ) ), ( "edf", "out" ) )
+		self.assertEqual( volume.getShader( "mix" ).name, "ND_mix_bsdf" )
+		self.assertEqual( volume.getShader( "mix" ).parameters["mix"], IECore.FloatData( 0.75 ) )
+		self.assertEqual( volume.input( ( "mix", "fg" ) ), ( "anisotropic", "out" ) )
+		self.assertEqual( volume.input( ( "mix", "bg" ) ), ( "absorption", "out" ) )
+
+		anisotropic = volume.getShader( "anisotropic" )
+		self.assertEqual( ( anisotropic.name, anisotropic.type ), ( "__arnold/MaterialXVDF", "osl:shader" ) )
+		self.assertEqual( anisotropic.parameters["scattering"], IECore.V3fData( imath.V3f( 0.5 ) ) )
+		self.assertEqual( anisotropic.parameters["anisotropy"], IECore.FloatData( 0.25 ) )
+		self.assertEqual( volume.input( ( "anisotropic", "absorption" ) ).shader, "density" )
+
+		absorption = volume.getShader( "absorption" )
+		self.assertEqual( absorption.name, "__arnold/MaterialXVDF" )
+		self.assertEqual( absorption.parameters["absorption"], IECore.V3fData( imath.V3f( 2 ) ) )
+		self.assertNotIn( "scattering", absorption.parameters )
+
+		density = volume.getShader( "density" )
+		self.assertEqual( ( density.name, density.type ), ( "volume_sample_rgb", "ai:shader" ) )
+		self.assertEqual( density.parameters["channel"], IECore.StringData( "density" ) )
+
+		edf = volume.getShader( "edf" )
+		self.assertEqual( ( edf.name, edf.type ), ( "__arnold/MaterialXUniformEDF", "osl:shader" ) )
+		self.assertEqual( edf.parameters["emittance"], IECore.Color3fData( imath.Color3f( 1, 0.5, 0 ) ) )
+		self.assertEqual( edf.parameters["volume"], IECore.IntData( 1 ) )
+
+		# Outside volumes, `uniform_edf` emits from surfaces and `geompropvalue` is
+		# left to read primitive variables.
+
+		surface = network( "ND_surface", "mtlx:surface" )
+		IECoreArnold.ShaderNetworkAlgo.convertUSDShaders( surface )
+		self.assertEqual( surface.getShader( "edf" ).parameters["volume"], IECore.IntData( 0 ) )
+		self.assertEqual( surface.getShader( "density" ).name, "ND_geompropvalue_vector3" )
+		self.assertEqual( surface.input( ( "edf", "emittance" ) ), ( "density", "out" ) )
+
 	def testConvertUSDFloat3ToColor3f( self ) :
 
 		# Although UsdPreviewSurface parameters are defined to be `color3f` in the spec,

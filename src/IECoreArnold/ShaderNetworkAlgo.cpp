@@ -667,6 +667,12 @@ void transferUSDParameter( ShaderNetwork *network, InternedString shaderHandle, 
 {
 	shader->parameters()[name] = new typename DataTraits<T>::DataType( parameterValue( usdShader, usdName, defaultValue ) );
 
+	// With the same name, the connection is already in place.
+	if( name == usdName )
+	{
+		return;
+	}
+
 	if( ShaderNetwork::Parameter input = network->input( { shaderHandle, usdName } ) )
 	{
 		network->addConnection( { input, { shaderHandle, name } } );
@@ -674,6 +680,8 @@ void transferUSDParameter( ShaderNetwork *network, InternedString shaderHandle, 
 	}
 }
 
+const InternedString g_absorptionParameter( "absorption" );
+const InternedString g_anisotropyParameter( "anisotropy" );
 const InternedString g_aParameter( "a" );
 const InternedString g_angleParameter( "angle" );
 const InternedString g_attributeParameter( "attribute" );
@@ -682,6 +690,7 @@ const InternedString g_bParameter( "b" );
 const InternedString g_baseColorParameter( "base_color" );
 const InternedString g_bottomParameter( "bottom" );
 const InternedString g_castShadowsParameter( "cast_shadows" );
+const InternedString g_channelParameter( "channel" );
 const InternedString g_clearcoatParameter( "clearcoat" );
 const InternedString g_clearcoatRoughnessParameter( "clearcoatRoughness" );
 const InternedString g_coatParameter( "coat" );
@@ -697,18 +706,23 @@ const InternedString g_defaultParameter( "default" );
 const InternedString g_displacementParameter( "displacement" );
 const InternedString g_diffuseParameter( "diffuse" );
 const InternedString g_diffuseColorParameter( "diffuseColor" );
+const InternedString g_edfParameter( "edf" );
 const InternedString g_emissionParameter( "emission" );
 const InternedString g_emissiveColorParameter( "emissiveColor" );
 const InternedString g_emissionColorParameter( "emission_color" );
+const InternedString g_emittanceParameter( "emittance" );
 const InternedString g_enableColorTemperatureParameter( "enableColorTemperature" );
 const InternedString g_exposureParameter( "exposure" );
 const InternedString g_fallbackParameter( "fallback" );
 const InternedString g_fileParameter( "file" );
 const InternedString g_filenameParameter( "filename" );
 const InternedString g_formatParameter( "format" );
+const InternedString g_geompropParameter( "geomprop" );
 const InternedString g_gParameter( "g" );
 const InternedString g_heightParameter( "height" );
 const InternedString g_ignoreMissingTexturesParameter( "ignore_missing_textures" );
+const InternedString g_in1Parameter( "in1" );
+const InternedString g_in2Parameter( "in2" );
 const InternedString g_inParameter( "in" );
 const InternedString g_inputParameter( "input" );
 const InternedString g_input1Parameter( "input1" );
@@ -735,6 +749,7 @@ const InternedString g_radiusParameter( "radius" );
 const InternedString g_roughnessParameter( "roughness" );
 const InternedString g_rotationParameter( "rotation" );
 const InternedString g_scaleParameter( "scale" );
+const InternedString g_scatteringParameter( "scattering" );
 const InternedString g_shadeModeParameter( "shade_mode" );
 const InternedString g_shadowEnableParameter( "shadow:enable" );
 const InternedString g_shadowColorParameter( "shadow:color" );
@@ -764,7 +779,9 @@ const InternedString g_useSpecularWorkflowParameter( "useSpecularWorkflow" );
 const InternedString g_uvCoordsParameter( "uvcoords" );
 const InternedString g_uvSetParameter( "uvset" );
 const InternedString g_varnameParameter( "varname" );
+const InternedString g_vdfParameter( "vdf" );
 const InternedString g_verticesParameter( "vertices" );
+const InternedString g_volumeParameter( "volume" );
 const InternedString g_widthParameter( "width" );
 const InternedString g_wrapSParameter( "wrapS" );
 const InternedString g_wrapTParameter( "wrapT" );
@@ -1025,6 +1042,24 @@ std::pair<ShaderNetwork::Parameter, ShaderNetwork::Parameter> surfaceGlowParamet
 	return { emissionColorParameter, emissionColorInput };
 }
 
+// MaterialX VDF nodes with an OSL implementation that Arnold can use as it is,
+// because VDFs and BSDFs are both closures in OSL. MaterialX 1.39.4 has no OSL
+// implementation of the VDF ones.
+const std::unordered_map<std::string, std::string> g_mtlxVDFRenames = {
+	{ "ND_mix_vdf", "ND_mix_bsdf" },
+	{ "ND_add_vdf", "ND_add_bsdf" },
+	{ "ND_multiply_vdfC", "ND_multiply_bsdfC" },
+	{ "ND_multiply_vdfF", "ND_multiply_bsdfF" },
+};
+
+// Arnold volume nodes that read a grid, for MaterialX `geompropvalue` nodes in a
+// volume network. OSL's `getattribute()` doesn't see volume grids in Arnold.
+const std::unordered_map<std::string, std::string> g_mtlxVolumeSamplers = {
+	{ "ND_geompropvalue_float", "volume_sample_float" },
+	{ "ND_geompropvalue_color3", "volume_sample_rgb" },
+	{ "ND_geompropvalue_vector3", "volume_sample_rgb" },
+};
+
 } // namespace
 
 void IECoreArnold::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNetwork )
@@ -1033,10 +1068,62 @@ void IECoreArnold::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 	// UsdPrimvarReader inputs.
 	convertUSDUVTextures( shaderNetwork );
 
+	const Shader *outputShader = shaderNetwork->outputShader();
+	const bool mtlxVolume = outputShader && outputShader->getName() == "ND_volume";
+
 	for( const auto &[handle, shader] : shaderNetwork->shaders() )
 	{
 		ShaderPtr newShader;
-		if( shader->getName() == "UsdPreviewSurface" )
+		if( auto it = g_mtlxVDFRenames.find( shader->getName() ); it != g_mtlxVDFRenames.end() )
+		{
+			// Same inputs and outputs, so the connections stay as they are.
+			ShaderPtr renamed = new Shader( it->second, shader->getType(), shader->parameters() );
+			shaderNetwork->setShader( handle, std::move( renamed ) );
+			continue;
+		}
+		else if( shader->getName() == "ND_volume" )
+		{
+			// `volume` combines a VDF and an EDF (MaterialX 1.39.4 has no OSL implementation
+			// of it). `add_bsdf` adds two closures.
+			ShaderPtr add = new Shader( "ND_add_bsdf", shader->getType() );
+			for( const auto &[from, to] : { std::pair( g_vdfParameter, g_in1Parameter ), std::pair( g_edfParameter, g_in2Parameter ) } )
+			{
+				if( const ShaderNetwork::Parameter input = shaderNetwork->input( { handle, from } ) )
+				{
+					shaderNetwork->removeConnection( { input, { handle, from } } );
+					shaderNetwork->addConnection( { input, { handle, to } } );
+				}
+			}
+			shaderNetwork->setShader( handle, std::move( add ) );
+			continue;
+		}
+		else if( shader->getName() == "ND_anisotropic_vdf" || shader->getName() == "ND_absorption_vdf" )
+		{
+			newShader = new Shader( "__arnold/MaterialXVDF", "osl:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_absorptionParameter, newShader.get(), g_absorptionParameter, V3f( 0.0f ) );
+			if( shader->getName() == "ND_anisotropic_vdf" )
+			{
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_scatteringParameter, newShader.get(), g_scatteringParameter, V3f( 0.0f ) );
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_anisotropyParameter, newShader.get(), g_anisotropyParameter, 0.0f );
+			}
+			// An OSL shader with the same `out` output, so output connections stay as they are.
+			shaderNetwork->setShader( handle, std::move( newShader ) );
+			continue;
+		}
+		else if( shader->getName() == "ND_uniform_edf" )
+		{
+			newShader = new Shader( "__arnold/MaterialXUniformEDF", "osl:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_colorParameter, newShader.get(), g_emittanceParameter, Color3f( 1.0f ) );
+			newShader->parameters()[g_volumeParameter] = new IntData( mtlxVolume );
+			shaderNetwork->setShader( handle, std::move( newShader ) );
+			continue;
+		}
+		else if( auto it = g_mtlxVolumeSamplers.find( shader->getName() ); mtlxVolume && it != g_mtlxVolumeSamplers.end() )
+		{
+			newShader = new Shader( it->second, "ai:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_geompropParameter, newShader.get(), g_channelParameter, string() );
+		}
+		else if( shader->getName() == "UsdPreviewSurface" )
 		{
 			newShader = new Shader( "standard_surface" );
 

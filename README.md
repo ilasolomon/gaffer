@@ -93,8 +93,16 @@ conflict resolutions), and the later commits build on it.
   `absorption_vdf` to `volume_coefficients`, `volume` and `add_vdf` to `add_closure`, `mix_vdf` to
   `mix_closure`. MaterialX 1.39.4 has no OSL implementation of `volume` and `absorption_vdf`, and
   implements `anisotropic_vdf` with an OSL closure Cycles doesn't provide. EDFs such as `uniform_edf`
-  stay MaterialX OSL shaders and emit in volumes. `multiply_vdf` isn't supported. Arnold and RenderMan
-  don't render MaterialX volumes yet.
+  stay MaterialX OSL shaders and emit in volumes. `multiply_vdf` isn't supported.
+- MaterialX volumes render in Arnold, and MaterialX `uniform_edf` emission works there. Arnold doesn't
+  provide the `anisotropic_vdf()` and `uniform_edf()` OSL closures that the MaterialX OSL shaders call
+  (its own `stdosl.h` defines them as functions), and OSL's `getattribute()` doesn't see volume grids.
+  At render time : `anisotropic_vdf` and `absorption_vdf` use Gaffer's `__arnold/MaterialXVDF` OSL
+  shader (Arnold's `volume_henyey_greenstein()` closure), `uniform_edf` uses `__arnold/MaterialXUniformEDF`
+  (`volume_emission()` in volumes, `emission()` on surfaces), `volume`, `mix_vdf`, `add_vdf` and
+  `multiply_vdf` use the MaterialX `add_bsdf`, `mix_bsdf` and `multiply_bsdf` shaders (the same OSL for
+  any closure), and `geompropvalue` (float, color3, vector3) in a volume network becomes Arnold's
+  `volume_sample_float` or `volume_sample_rgb`. RenderMan doesn't render MaterialX volumes yet.
 - MaterialX documents read through USD's MaterialX file format plugin (eg. a `.mtlx` file referenced
   from a USD stage) render. The plugin names shader outputs after their type (`surface`), where the
   generated OSL uses `out` : at render time, an output the OSL shader doesn't have is mapped to its
