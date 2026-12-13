@@ -26,7 +26,8 @@ conflict resolutions), and the later commits build on it.
 - New `IECoreMaterialX` library and `GafferMaterialX` module. MaterialX nodes are converted to OSL
   shaders using MaterialX's OSL code generator, which runs at build time for the node definitions
   Gaffer supports, and on demand for any others.
-- A *USD > MaterialX* section in the node menu, which creates MaterialX nodes as `USDShader` nodes.
+- A *MaterialX* menu at the root of the node menu : the material tools (Material Library, Assign Material,
+  Edit Material), then the MaterialX shaders by category, created as `USDShader` nodes.
 - MaterialX shaders are assigned as `mtlx:surface`, `mtlx:displacement` and `mtlx:volume`
   attributes, alongside each renderer's own attributes.
 - Cycles renders MaterialX surfaces. Volume assignments are supported too, but have not been
@@ -134,7 +135,7 @@ conflict resolutions), and the later commits build on it.
   before any shader is converted, so it doesn't depend on the order of the shader names. (In the
   first version it ran during conversion, and a shader whose name sorted before the node it fed, eg.
   `a_std` into `z_mix`, made Cycles and RenderMan fail with "Connection ... not in network".)
-- USD > MaterialX Library creates an editable Box for a USD-style material library : a Scope location
+- MaterialX > Material Library creates an editable Box for a USD-style material library : a Scope location
   (the Box's `name`, under its `parent`) with a Material location per material built inside it. Each
   material is a Group named after it with a ShaderAssignment of its network, connected to the `Library`
   Group (one starter material is included). Written to USD they are `Scope` and `Material` prims.
@@ -143,11 +144,11 @@ conflict resolutions), and the later commits build on it.
   shaders, with + to show the rest : a curated set for the large surface shaders (eg. 9 of
   `standard_surface`'s 42), and the inputs MaterialX doesn't mark `uniform` or `uiadvanced` for other
   nodes. Connected inputs stay visible.
-- New `GafferUSD.MaterialXAssign` node (USD > MaterialX Assign) : assigns a material to the filtered
+- New `GafferUSD.MaterialXAssign` node (MaterialX > Assign Material) : assigns a material to the filtered
   locations from a material location in the scene, such as a USD Material prim read by SceneReader,
   for all purposes, `full` or `preview`, and updates `usd:material:binding` to match. All purposes
   also removes existing purpose-specific shaders and bindings, which USD would otherwise prefer.
-- New `GafferUSD.EditMaterial` node (USD > MaterialX Edit Material), like Solaris' or Katana's
+- New `GafferUSD.EditMaterial` node (MaterialX > Edit Material), like Solaris' or Katana's
   edit material nodes : "Load from Upstream" rebuilds the MaterialX networks of a material location
   (such as a USD Material prim read by SceneReader) as USDShader nodes inside it, which can be edited
   freely : values, connections, new nodes. The result is assigned back to the material location and

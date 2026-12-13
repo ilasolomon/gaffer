@@ -565,13 +565,15 @@ if os.environ.get( "GAFFERUSD_HIDE_LIGHT_UI", "" ) != "1" :
 nodeMenu.append( "/USD/Attributes", GafferUSD.USDAttributes, searchText = "USDAttributes" )
 nodeMenu.append( "/USD/Layer Writer", GafferUSD.USDLayerWriter, searchText = "USDLayerWriter" )
 nodeMenu.append( "/USD/Promote Instances", GafferUSD.PromotePointInstances, searchText = "PromotePointInstances" )
-nodeMenu.append( "/USD/MaterialX Assign", GafferUSD.MaterialXAssign, searchText = "MaterialXAssign" )
-nodeMenu.append( "/USD/MaterialX Edit Material", GafferUSD.EditMaterial, searchText = "EditMaterial" )
-nodeMenu.append( "/USD/MaterialX Library", GafferUSDUI.MaterialXLibrary.create, searchText = "MaterialXLibrary" )
 
-# MaterialX shader menu
+# MaterialX nodes : the material tools, then the shaders by category.
 
-GafferUSDUI.MaterialXShaderMenu.appendShaders( nodeMenu.definition() )
+nodeMenu.append( "/MaterialX/Material Library", GafferUSDUI.MaterialXLibrary.create, searchText = "MaterialXLibrary" )
+nodeMenu.append( "/MaterialX/Assign Material", GafferUSD.MaterialXAssign, searchText = "MaterialXAssign" )
+nodeMenu.append( "/MaterialX/Edit Material", GafferUSD.EditMaterial, searchText = "EditMaterial" )
+nodeMenu.definition().append( "/MaterialX/ShadersDivider", { "divider" : True } )
+
+GafferUSDUI.MaterialXShaderMenu.appendShaders( nodeMenu.definition(), prefix = "/MaterialX" )
 
 # Dispatch nodes
 

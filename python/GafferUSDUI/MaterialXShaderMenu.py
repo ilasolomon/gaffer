@@ -46,7 +46,7 @@ def __usdShaderCreator( shaderName, label ) :
 	node.loadShader( shaderName )
 	return node
 
-def appendShaders( menuDefinition, prefix="/USD/MaterialX" ) :
+def appendShaders( menuDefinition, prefix="/MaterialX" ) :
 
 	MenuItem = collections.namedtuple( "MenuItem", [ "menuPath", "nodeCreator" ] )
 	menuItems = []
