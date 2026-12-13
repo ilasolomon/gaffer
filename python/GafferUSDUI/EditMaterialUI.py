@@ -59,6 +59,13 @@ Gaffer.Metadata.registerNode(
 
 	"icon", "boxNode.png",
 
+	# Hide the plug creators that Box adds around the node. Users can turn
+	# them back on in the UI Editor ("Plug Creators").
+	"noduleLayout:customGadget:addButtonTop:visible", False,
+	"noduleLayout:customGadget:addButtonBottom:visible", False,
+	"noduleLayout:customGadget:addButtonLeft:visible", False,
+	"noduleLayout:customGadget:addButtonRight:visible", False,
+
 	plugs = {
 
 		"*" : {
