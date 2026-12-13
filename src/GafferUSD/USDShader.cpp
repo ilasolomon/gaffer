@@ -460,7 +460,16 @@ void USDShader::loadShader( const std::string &shaderName, bool keepExistingValu
 	if( primDefinitions.empty() )
 	{
 		SdrRegistry &registry = SdrRegistry::GetInstance();
-		shader = registry.GetShaderNodeByName( shaderName );
+		// Look up by identifier first. Versioned nodes share a name : MaterialX's
+		// `ND_standard_surface_surfaceshader` (version 1.0.1, the default) and
+		// `ND_standard_surface_surfaceshader_100` (version 1.0.0) are both named
+		// `ND_standard_surface_surfaceshader`, and the lookup by name returns the
+		// older one, with its different defaults.
+		shader = registry.GetShaderNodeByIdentifier( TfToken( shaderName ) );
+		if( !shader )
+		{
+			shader = registry.GetShaderNodeByName( shaderName );
+		}
 		if( !shader )
 		{
 			throw Exception( fmt::format( "Shader \"{}\" not found in SdrRegistry or UsdSchemaRegistry", shaderName ) );

@@ -79,7 +79,8 @@ def __primProperty( plug ) :
 
 def __sdrProperty( plug ) :
 
-	sdrNode = Sdr.Registry().GetShaderNodeByName( __shaderName( plug ) )
+	# By identifier first, as in `USDShader::loadShader()`.
+	sdrNode = Sdr.Registry().GetShaderNodeByIdentifier( __shaderName( plug ) ) or Sdr.Registry().GetShaderNodeByName( __shaderName( plug ) )
 	if plug.direction() == Gaffer.Plug.Direction.In :
 		return sdrNode.GetShaderInput( plug.getName() )
 	else :
