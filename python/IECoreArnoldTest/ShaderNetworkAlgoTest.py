@@ -38,6 +38,7 @@ import ctypes
 import unittest
 import math
 import os
+import pathlib
 import subprocess
 
 import arnold
@@ -46,6 +47,7 @@ import imath
 
 import IECore
 import IECoreScene
+import IECoreMaterialX
 import IECoreArnold
 
 class ShaderNetworkAlgoTest( unittest.TestCase ) :
@@ -442,6 +444,60 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 		inputConnection = convertedNetwork.input( ( normalConnection.shader, "input" ) )
 		inputShader = convertedNetwork.getShader( inputConnection.shader )
 		self.assertEqual( inputShader.name, "image" )
+
+	def testMaterialXClosuresCompiledForArnold( self ) :
+
+		# Arnold's OSL doesn't provide the closures the MaterialX OSL shaders call as
+		# builtins : its `stdosl.h` defines them as functions of its own closures. So
+		# MaterialX shaders with closure outputs are compiled against that header for
+		# Arnold, and `conductor_bsdf()` uses Arnold's `metal()`, because Arnold's
+		# `conductor_bsdf()` ignores `ior` and `extinction`.
+
+		def network() :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader( "ND_surface", "mtlx:surface" ),
+					"mix" : IECoreScene.Shader( "ND_mix_bsdf", "mtlx:shader", { "mix" : 0.5 } ),
+					"conductor" : IECoreScene.Shader( "ND_conductor_bsdf", "mtlx:shader" ),
+					"diffuse" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "mtlx:shader" ),
+					"colour" : IECoreScene.Shader( "ND_constant_color3", "mtlx:shader", { "value" : imath.Color3f( 1, 0.5, 0 ) } ),
+				},
+				connections = [
+					( ( "colour", "out" ), ( "diffuse", "color" ) ),
+					( ( "conductor", "out" ), ( "mix", "fg" ) ),
+					( ( "diffuse", "out" ), ( "mix", "bg" ) ),
+					( ( "mix", "out" ), ( "surface", "bsdf" ) ),
+				],
+				output = ( "surface", "out" ),
+			)
+
+		arnold = network()
+		IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( arnold, "arnold", True, True )
+
+		def code( shader ) :
+
+			with open( shader.name + ".oso", encoding = "utf-8" ) as f :
+				return f.read()
+
+		for handle in ( "surface", "mix", "conductor", "diffuse" ) :
+			with self.subTest( handle = handle ) :
+				shader = arnold.getShader( handle )
+				self.assertTrue( shader.type.startswith( "osl:" ) )
+				self.assertIn( "_arnold_", pathlib.Path( shader.name ).name )
+				self.assertTrue( pathlib.Path( shader.name + ".oso" ).is_file() )
+
+		self.assertIn( '"metal"', code( arnold.getShader( "conductor" ) ) )
+		self.assertIn( '"oren_nayar"', code( arnold.getShader( "diffuse" ) ) )
+
+		# Shaders without closures are shared with the other renderers.
+		self.assertNotIn( "_arnold_", arnold.getShader( "colour" ).name )
+
+		# Other renderers are unaffected.
+		cycles = network()
+		IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( cycles, "cycles", True, True )
+		for handle in ( "surface", "mix", "conductor", "diffuse" ) :
+			self.assertNotIn( "_arnold_", cycles.getShader( handle ).name )
 
 	def testConvertMaterialXVolume( self ) :
 

@@ -103,6 +103,16 @@ conflict resolutions), and the later commits build on it.
   `multiply_vdf` use the MaterialX `add_bsdf`, `mix_bsdf` and `multiply_bsdf` shaders (the same OSL for
   any closure), and `geompropvalue` (float, color3, vector3) in a volume network becomes Arnold's
   `volume_sample_float` or `volume_sample_rgb`.
+- MaterialX BSDF, EDF and surface nodes render in Arnold (`oren_nayar_diffuse_bsdf`, `dielectric_bsdf`,
+  `conductor_bsdf`, `layer`, `mix`, `open_pbr_surface`...). Arnold's OSL doesn't provide the MaterialX
+  closures as builtins : its own `stdosl.h` defines them as functions of Arnold's closures. So for Arnold,
+  MaterialX shaders with closure outputs are generated again and compiled against
+  `$ARNOLD_ROOT/osl/include` into the on-demand shader cache (names end in `_arnold_<hash>`).
+  Two calls are adapted for Arnold : `subsurface_bssrdf()` (MaterialX 1.39 uses the OSL 1.14 form) and
+  `conductor_bsdf()`, which Arnold ignores `ior` and `extinction` for, so it uses Arnold's `metal()`
+  closure as Arnold's own MaterialX implementation does (thin film ignored).
+  `sheen_bsdf` renders MaterialX's default Conty-Kulla model in Arnold, but the Zeltner model in Cycles (the
+  generated OSL ignores `mode`, and neither renderer has the other model), so cloth sheen is much darker in Cycles.
 - MaterialX volumes render in RenderMan. RenderMan has no OSL closures, so at render time the VDFs become
   OSL patterns that pass their coefficients on (`__renderman/__MaterialXVDF`, and
   `__renderman/__MaterialXVDFCombine` for `mix_vdf`, `add_vdf` and `multiply_vdf`), and `volume` becomes

@@ -78,7 +78,7 @@ class ScopedDirectory : boost::noncopyable
 
 } // namespace
 
-std::filesystem::path CompileAlgo::compile( const std::string &shaderName, const std::string &shaderSource )
+std::filesystem::path CompileAlgo::compile( const std::string &shaderName, const std::string &shaderSource, const std::vector<std::string> &includePaths )
 {
 
 	// We need to ensure the existence of a unique .oso file
@@ -140,9 +140,13 @@ std::filesystem::path CompileAlgo::compile( const std::string &shaderName, const
 	OSLCompiler compiler( &errorHandler );
 
 	vector<string> options;
-	if( const char *includePaths = getenv( "OSL_SHADER_PATHS" ) )
+	for( const auto &p : includePaths )
 	{
-		SearchPath searchPaths( includePaths );
+		options.push_back( string( "-I" ) + p );
+	}
+	if( const char *oslShaderPaths = getenv( "OSL_SHADER_PATHS" ) )
+	{
+		SearchPath searchPaths( oslShaderPaths );
 		for( const auto &p : searchPaths.paths )
 		{
 			options.push_back( string( "-I" ) + p.generic_string() );

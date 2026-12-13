@@ -40,6 +40,7 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace IECoreMaterialX
 {
@@ -48,7 +49,8 @@ namespace CompileAlgo
 {
 
 /// Compile OSL shader source code and return the OSL bytecode result.
-IECOREMATERIALX_API std::filesystem::path compile( const std::string &shaderName, const std::string &shaderSource );
+/// `includePaths` are searched before any other, so can provide a renderer's own `stdosl.h`.
+IECOREMATERIALX_API std::filesystem::path compile( const std::string &shaderName, const std::string &shaderSource, const std::vector<std::string> &includePaths = {} );
 
 } // namespace CompileAlgo
 

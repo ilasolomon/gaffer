@@ -39,6 +39,7 @@
 #include "IECoreMaterialX/CompileAlgo.h"
 
 #include "IECore/LRUCache.h"
+#include "IECore/MurmurHash.h"
 #include "IECore/MessageHandler.h"
 #include "IECore/SearchPath.h"
 #include "IECore/SimpleTypedData.h"
@@ -61,6 +62,7 @@
 #include "boost/algorithm/string.hpp"
 #include "boost/algorithm/string/predicate.hpp"
 #include "boost/container/flat_map.hpp"
+#include "boost/regex.hpp"
 
 #include "fmt/format.h"
 
@@ -235,6 +237,96 @@ fs::path shaderCacheGetter( const std::string &shaderName, size_t &cost )
 
 typedef IECore::LRUCache<std::string, fs::path> ShaderSearchPathCache;
 ShaderSearchPathCache g_shaderSearchPathCache( shaderCacheGetter, 10000 );
+
+// Arnold
+// ======
+//
+// Arnold's OSL doesn't provide the closures that the MaterialX OSL shaders call
+// (`oren_nayar_diffuse_bsdf()`, `dielectric_bsdf()`, `layer()`...) as builtins :
+// its own `stdosl.h` defines them as functions of Arnold's closures. So shaders
+// with closure outputs are compiled a second time for Arnold, against that header.
+
+// - MaterialX 1.39 calls the OSL 1.14 form of `subsurface_bssrdf()`, with a mean free
+//   path, which Arnold's `stdosl.h` doesn't declare.
+// - Arnold's builtin `conductor_bsdf()` ignores `ior` and `extinction` (every metal is
+//   grey), so calls to it are redirected to Arnold's `metal()` closure, as Arnold's own
+//   MaterialX implementation does. The thin film is ignored.
+const std::string g_arnoldCompatibilityCode = R"(
+closure color subsurface_bssrdf( normal N, color albedo, color radius, float anisotropy )
+{
+	return randomwalk_bssrdf( vector( radius ), albedo, anisotropy );
+}
+closure color __gafferConductorBSDF( normal N, vector U, float roughness_x, float roughness_y, color ior, color extinction, string distribution )
+{
+	return metal( distribution, N, U, ior, extinction, roughness_x, roughness_y );
+}
+closure color __gafferConductorBSDF( normal N, vector U, float roughness_x, float roughness_y, color ior, color extinction, string distribution, string label1, float value1, string label2, float value2 )
+{
+	return metal( distribution, N, U, ior, extinction, roughness_x, roughness_y );
+}
+)";
+
+const boost::regex g_conductorBSDFCall( R"(\bconductor_bsdf\s*\()" );
+
+std::string arnoldIncludePath()
+{
+	const char *arnoldRoot = getenv( "ARNOLD_ROOT" );
+	if( !arnoldRoot )
+	{
+		return "";
+	}
+	const fs::path includePath = fs::path( arnoldRoot ) / "osl" / "include";
+	return fs::exists( includePath / "stdosl.h" ) ? includePath.generic_string() : "";
+}
+
+fs::path arnoldShaderCacheGetter( const std::string &shaderName, size_t &cost )
+{
+	cost = 1;
+	static const std::string includePath = arnoldIncludePath();
+	if( includePath.empty() )
+	{
+		return {};
+	}
+
+	try
+	{
+		const std::string source = IECoreMaterialX::ShaderNetworkAlgo::convertToOSL( fmt::format( "__mtlx/__{}", shaderName ), shaderName );
+		if( source.empty() )
+		{
+			return {};
+		}
+		const std::string arnoldSource = g_arnoldCompatibilityCode + boost::regex_replace( source, g_conductorBSDFCall, "__gafferConductorBSDF(" );
+		// The compiled shader is cached by name, so the name includes a hash of the code
+		// and of Arnold's `stdosl.h` location, to recompile when either changes.
+		IECore::MurmurHash h;
+		h.append( arnoldSource );
+		h.append( includePath );
+		return IECoreMaterialX::CompileAlgo::compile( fmt::format( "{}_arnold_{}", shaderName, h.toString().substr( 0, 12 ) ), arnoldSource, { includePath } );
+	}
+	catch( const std::exception &e )
+	{
+		msg(
+			Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo",
+			fmt::format( "Couldn't compile MaterialX shader \"{}\" for Arnold : {}", shaderName, e.what() )
+		);
+		return {};
+	}
+}
+
+ShaderSearchPathCache g_arnoldShaderCache( arnoldShaderCacheGetter, 10000 );
+
+bool hasClosureOutput( const OSL::OSLQuery &query )
+{
+	for( size_t i = 0; i < query.nparams(); ++i )
+	{
+		const OSL::OSLQuery::Parameter *parameter = query.getparam( i );
+		if( parameter->isoutput && parameter->isclosure )
+		{
+			return true;
+		}
+	}
+	return false;
+}
 
 const InternedString remapOutputParameterName( const InternedString name, const InternedString shaderName )
 {
@@ -1000,6 +1092,17 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 				fmt::format( "Couldn't open OSL shader \"{}\".", handle.string() )
 			);
 			continue;
+		}
+
+		if( renderer == g_arnoldRendererName && hasClosureOutput( *query ) )
+		{
+			const fs::path arnoldPath = g_arnoldShaderCache.get( shaderName );
+			auto arnoldQuery = std::make_unique<OSL::OSLQuery>();
+			if( !arnoldPath.empty() && arnoldQuery->open( fs::path( arnoldPath ).replace_extension().generic_string() ) )
+			{
+				path = arnoldPath;
+				query = std::move( arnoldQuery );
+			}
 		}
 
 		remapUnknownOutputs( network, handle, *query );
