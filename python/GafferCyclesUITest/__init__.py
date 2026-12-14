@@ -38,3 +38,4 @@ from .DocumentationTest import DocumentationTest
 from .NodeUITest import NodeUITest
 from .CyclesSceneGadgetTest import CyclesSceneGadgetTest
 from .ViewerSettingsTest import ViewerSettingsTest
+from .CacheMenuTest import CacheMenuTest

@@ -225,6 +225,8 @@ if os.environ.get( "CYCLES_ROOT" ) and moduleSearchPath.find( "GafferCycles" ) :
 			nodeMenu.append( "/Cycles/Attributes", GafferCycles.CyclesAttributes, searchText = "CyclesAttributes" )
 			nodeMenu.append( "/Cycles/Shader Ball", GafferCycles.CyclesShaderBall, searchText = "CyclesShaderBall" )
 
+			GafferCyclesUI.CacheMenu.appendDefinitions( scriptWindowMenu, "/Tools/Cycles" )
+
 	except Exception as m :
 
 		stacktrace = traceback.format_exc()

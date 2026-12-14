@@ -104,6 +104,9 @@ bool isTexture( const fs::path &path )
 std::mutex g_mutex;
 // Guarded by `g_mutex`.
 unordered_map<string, shared_ptr<std::mutex>> g_fileMutexes;
+// Destination -> source for every conversion made, for `refreshTextures()`.
+// Guarded by `g_mutex`.
+unordered_map<string, fs::path> g_conversions;
 
 shared_ptr<std::mutex> fileMutex( const string &fileName )
 {
@@ -140,7 +143,14 @@ bool convert( const fs::path &source, const fs::path &destination )
 		return false;
 	}
 
-	if( fs::exists( destination, ec ) && fs::last_write_time( destination, ec ) >= sourceTime && !ec )
+	{
+		std::lock_guard conversionsLock( g_mutex );
+		g_conversions[destination.string()] = source;
+	}
+
+	// Converted textures are given the modification time of their source, so
+	// any change of the source, even to an older file, is converted again.
+	if( fs::exists( destination, ec ) && fs::last_write_time( destination, ec ) == sourceTime && !ec )
 	{
 		return true;
 	}
@@ -164,6 +174,7 @@ bool convert( const fs::path &source, const fs::path &destination )
 		return false;
 	}
 
+	fs::last_write_time( temporary, sourceTime, ec );
 	fs::rename( temporary, destination, ec );
 	if( ec )
 	{
@@ -258,4 +269,27 @@ string IECoreCycles::TextureAlgo::textureFileName( const string &fileName )
 	}
 
 	return ( destinationDirectory / ( sourceName + ".tx" ) ).string();
+}
+
+void IECoreCycles::TextureAlgo::refreshTextures()
+{
+	vector<pair<fs::path, fs::path>> conversions;
+	{
+		std::lock_guard lock( g_mutex );
+		for( const auto &[destination, source] : g_conversions )
+		{
+			conversions.push_back( { source, fs::path( destination ) } );
+		}
+	}
+
+	// `convert()` only converts the textures whose source is newer.
+	tbb::parallel_for(
+		tbb::blocked_range<size_t>( 0, conversions.size(), 1 ),
+		[&]( const tbb::blocked_range<size_t> &range ) {
+			for( size_t i = range.begin(); i != range.end(); ++i )
+			{
+				convert( conversions[i].first, conversions[i].second );
+			}
+		}
+	);
 }

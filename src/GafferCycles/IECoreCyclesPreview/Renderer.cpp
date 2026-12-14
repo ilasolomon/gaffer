@@ -42,6 +42,8 @@
 #include "GafferCycles/IECoreCyclesPreview/ShaderNetworkAlgo.h"
 #include "GafferCycles/IECoreCyclesPreview/SocketAlgo.h"
 
+#include "TextureAlgo.h"
+
 #include "Attributes.h"
 #include "IEDisplayOutputDriver.h"
 #include "NodeDeleter.h"
@@ -1600,6 +1602,12 @@ class CyclesRenderer final : public IECoreScenePreview::Renderer
 				updateOptions();
 				return sessionParamsAsData( m_session->params );
 			}
+			else if( name == "cycles:reloadTextures" )
+			{
+				acquireSession();
+				reloadTextures();
+				return new IECore::BoolData( true );
+			}
 			else if( boost::starts_with( name.string(), "cycles:" ) || name.string().find( ":" ) == string::npos )
 			{
 				IECore::msg( IECore::Msg::Warning, "CyclesRenderer::command", fmt::format( "Unknown command \"{}\"", name.c_str() ) );
@@ -1677,6 +1685,30 @@ class CyclesRenderer final : public IECoreScenePreview::Renderer
 			params.texture_limit = optionValue<int>( g_textureLimitOptionName, params.texture_limit, modified );
 			params.shadingsystem = nameToShadingSystemEnum( optionValue<string>( g_shadingsystemOptionName, "OSL", modified ) );
 			return params;
+		}
+
+		// Rereads the textures used by OSL shaders, including MaterialX's, so that
+		// edits made to them on disk show in a running render. Textures converted
+		// by `TextureAlgo` are converted again first if their source has changed.
+		/// \todo Native Cycles image nodes are loaded by Cycles' `ImageManager`,
+		/// which has no way to reload a single image : they aren't reloaded.
+		void reloadTextures()
+		{
+			TextureAlgo::refreshTextures();
+#ifdef WITH_OSL
+			if( m_scene->shader_manager->use_osl() )
+			{
+				if( OSL::TextureSystem *textureSystem = m_scene->osl_manager->get_texture_system() )
+				{
+					textureSystem->invalidate_all( /* force = */ true );
+				}
+			}
+#endif
+			if( m_rendering )
+			{
+				// Restart sampling, so the whole image uses the new textures.
+				m_session->reset( m_session->params, m_bufferParams );
+			}
 		}
 
 		void acquireSession()

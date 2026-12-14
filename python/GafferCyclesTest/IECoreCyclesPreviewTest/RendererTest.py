@@ -2069,6 +2069,15 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertAlmostEqual( color.g, 0, delta = 0.01 )
 		self.assertGreater( converted()[0].stat().st_mtime_ns, convertedTime )
 
+		# Even when the changed source is older, as when an earlier version is restored.
+
+		writeImage( source, ( 0, 0, 1 ) )
+		os.utime( source, ns = ( convertedTime - 10**9, ) * 2 )
+		color = render( source )
+		self.assertAlmostEqual( color.b, 1, delta = 0.01 )
+		self.assertAlmostEqual( color.r, 0, delta = 0.01 )
+		self.assertEqual( converted()[0].stat().st_mtime_ns, source.stat().st_mtime_ns )
+
 		# Every `<UDIM>` tile is converted.
 
 		writeImage( self.temporaryDirectory() / "udim.1001.exr", ( 0, 1, 0 ) )
@@ -2096,6 +2105,78 @@ class RendererTest( GafferTest.TestCase ) :
 		color = render( self.temporaryDirectory() / "off.exr" )
 		self.assertAlmostEqual( color.r, 0.5, delta = 0.01 )
 		self.assertEqual( list( self.temporaryDirectory().glob( "*/off.exr.tx" ) ), [] )
+
+	def testReloadTextures( self ) :
+
+		# The `cycles:reloadTextures` command rereads textures edited on disk in a
+		# running render, converting them again first if they were converted.
+
+		for cache in ( "converted", "" ) :
+			with self.subTest( cache = cache ) :
+
+				self.__setEnv( "GAFFERCYCLES_TEXTURE_CACHE", str( self.temporaryDirectory() / cache ) if cache else "" )
+
+				textureFileName = self.temporaryDirectory() / "flush{}.exr".format( cache )
+				def writeTexture( color, time ) :
+					image = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 16, 16, 3, "half" ) )
+					OpenImageIO.ImageBufAlgo.fill( image, color )
+					self.assertTrue( image.write( str( textureFileName ) ) )
+					# Explicit times, so the edit is seen as newer than any conversion.
+					os.utime( textureFileName, ( time, time ) )
+
+				writeTexture( ( 1, 0, 0 ), 1000000000 )
+
+				renderer = self.createRenderer(
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive,
+					extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) }
+				)
+				renderer.camera(
+					"testCamera",
+					IECoreScene.Camera(
+						parameters = {
+							"resolution" : imath.V2i( 16, 16 ),
+							"projection" : "orthographic",
+							"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+						}
+					)
+				)
+				renderer.option( "camera", IECore.StringData( "testCamera" ) )
+				handle = "testReloadTextures" + cache
+				renderer.output(
+					"testOutput",
+					IECoreScene.Output( "test", "ieDisplay", "rgba", { "driverType" : "ImageDisplayDriver", "handle" : handle } )
+				)
+
+				plane = renderer.object(
+					"/plane",
+					IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) ),
+					renderer.attributes( IECore.CompoundObject( {
+						"cycles:surface" : IECoreScene.ShaderNetwork(
+							shaders = {
+								"output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0 } ),
+								"image" : IECoreScene.Shader( "ND_image_color3", "shader", { "file" : str( textureFileName ) } ),
+							},
+							connections = [ ( ( "image", "out" ), ( "output", "color" ) ) ],
+							output = "output",
+						)
+					} ) )
+				)
+				plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+				renderer.render()
+
+				def assertColor( expected ) :
+					color = self.__colorAtUV( handle, imath.V2f( 0.5 ) )
+					for c in range( 3 ) :
+						self.assertAlmostEqual( color[c], expected[c], delta = 0.01 )
+
+				self.assertEventually( lambda : assertColor( ( 1, 0, 0 ) ) )
+
+				writeTexture( ( 0, 1, 0 ), 1000000100 )
+				self.assertIs( renderer.command( "cycles:reloadTextures", {} ), True )
+				self.assertEventually( lambda : assertColor( ( 0, 1, 0 ) ) )
+
+				del plane, renderer
 
 	def __setEnv( self, name, value ) :
 

@@ -58,4 +58,9 @@ namespace IECoreCycles::TextureAlgo
 /// unchanged.
 std::string textureFileName( const std::string &fileName );
 
+/// Converts again every texture converted by `textureFileName()` in this
+/// process whose source image has changed since. Renders keep reading the
+/// previous conversion until their texture cache is flushed.
+void refreshTextures();
+
 } // namespace IECoreCycles::TextureAlgo

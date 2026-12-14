@@ -184,8 +184,17 @@ conflict resolutions), and the later commits build on it.
   plain images (PNG, scanline EXR...) in emulated tiles, decoding much of the file again each time :
   NVIDIA's Lion took 274 s to its first sample, and takes 8 s once converted. The copies are cached in
   `$GAFFERCYCLES_TEXTURE_CACHE` (default `gafferCyclesTextures` in the temporary directory; an empty
-  value turns conversion off) and reused until the source changes. `<UDIM>` tiles are all converted,
+  value turns conversion off) and reused until the source's modification time changes, even to an older
+  one. `<UDIM>` tiles are all converted,
   and images that are already tiled and MIP-mapped are used as they are. Authored data is unchanged.
+- Tools > Cycles > Cache :
+  - Reload Textures : running Cycles renders reread their textures (the `cycles:reloadTextures` renderer command), so
+    edits made on disk show without restarting the render. Converted textures whose source changed are
+    converted again first. Native Cycles image nodes aren't reloaded : Cycles' ImageManager can't reload a
+    single image. New renders always read textures afresh.
+  - Purge Converted Textures... : deletes the texture copies in `GAFFERCYCLES_TEXTURE_CACHE`, after confirmation
+    (showing the folder and size), and only while no render is running. Only `.tx` files in the cache's
+    hash-named folders are deleted.
 - Texture colour spaces are applied once in Arnold. Gaffer converts colour textures with MaterialX's colour
   transform nodes, because Cycles ignores the colour space that MaterialX 1.39's OSL image shaders also pass
   to `texture()`. Arnold applies it, so sRGB textures were decoded twice and rendered far too dark (the Lion's
