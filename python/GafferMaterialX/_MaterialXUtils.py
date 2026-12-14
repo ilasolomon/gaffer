@@ -1053,6 +1053,10 @@ def generateOSLCode( buildDir ) :
 			implementation.removeAttribute( "sourcecode" )
 			implementation.setFile( "gaffer/genosl/mx_{}.osl".format( name ) )
 			implementation.setFunction( "mx_{}".format( name ) )
+	# Backports Cycles 5.2's fix to the `subsurface_bssrdf` closure. Remove with Cycles 5.2.
+	implementation = mxDoc.getImplementation( "IM_subsurface_bsdf_genosl" )
+	if implementation is not None :
+		implementation.setFile( "gaffer/genosl/mx_subsurface_bsdf.osl" )
 	# This runs from the source tree at build time, and the installed tree otherwise.
 	gafferMaterialXDir = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ), "..", "..", "materialX" )
 

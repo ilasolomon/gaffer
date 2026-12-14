@@ -47,6 +47,14 @@ conflict resolutions), and the later commits build on it.
   plain binding, in Cycles, Arnold and RenderMan. Bindings without a purpose take precedence.
 - MaterialX `translucent_bsdf` (used by `standard_surface` for `thin_walled` subsurface) is
   implemented with Cycles' `translucent` closure. Before, it rendered black.
+- MaterialX `subsurface_bsdf` in Cycles backports Cycles 5.2's fix to the OSL `subsurface_bssrdf`
+  closure: the albedo is part of the weight (it rendered near-white), and `radius` is the mean free
+  path, without Cycles 5.1's legacy 1/(4π) scaling. It now matches Cycles' native random walk
+  subsurface (with its `subsurface_scale` at 4π times the radius). Remove the override
+  (`materialX/gaffer/genosl/mx_subsurface_bsdf.osl`) with Cycles 5.2 or later.
+- On-demand compiled MaterialX shaders are cached under a name that includes a hash of their code
+  (`<node>_<hash>.oso`), so changed implementations are recompiled. A stale shader compiled before
+  a change used to be reused.
 - Cycles viewport : the Full lighting mode now uses the scene's own caustics settings (they were
   always off, which made milk inside glass black), and a new Max Bounces setting overrides the
   scene's bounces for Full. Direct and One Bounce are unchanged.

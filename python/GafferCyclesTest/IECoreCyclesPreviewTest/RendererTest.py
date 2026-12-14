@@ -2851,6 +2851,91 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertGreater( color.g, color.r * 2 )
 		self.assertFalse( [ m for m in mh.messages if "translucent" in m.message ] )
 
+	def testMaterialXSubsurfaceAlbedo( self ) :
+
+		# Cycles 5.1's OSL `subsurface_bssrdf` closure left the albedo out of its weight,
+		# while the random walk divides it out, so MaterialX subsurface rendered near-white.
+		# Gaffer's `subsurface_bsdf` implementation backports the Cycles 5.2 fix. A thick
+		# slab under a uniform dome should match Cycles' native random walk subsurface.
+
+		albedo = imath.Color3f( 0.8, 0.3, 0.1 )
+		networks = {
+			"mtlx:surface" : IECoreScene.ShaderNetwork(
+				shaders = {
+					"bsdf" : IECoreScene.Shader(
+						"ND_subsurface_bsdf", "osl:shader",
+						{ "weight" : 1.0, "color" : albedo, "radius" : imath.Color3f( 0.1 ), "anisotropy" : 0.0 }
+					),
+					"surface" : IECoreScene.Shader( "ND_surface", "surface", {} ),
+				},
+				connections = [ ( ( "bsdf", "out" ), ( "surface", "bsdf" ) ) ],
+				output = "surface",
+			),
+			"cycles:surface" : IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader(
+						"principled_bsdf", "cycles:surface",
+						{
+							"base_color" : albedo, "subsurface_weight" : 1.0, "subsurface_radius" : imath.V3f( 1 ),
+							"subsurface_scale" : 0.1, "subsurface_method" : "random_walk", "specular_ior_level" : 0.0,
+						}
+					),
+				},
+				output = "output",
+			),
+		}
+
+		colors = {}
+		for attributeName, network in networks.items() :
+
+			renderer = self.createRenderer( extraOptions = {
+				"cycles:shadingsystem" : IECore.StringData( "OSL" ),
+				"cycles:session:samples" : IECore.IntData( 64 ),
+			} )
+
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 16, 16 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "subsurface{}.exr".format( len( colors ) )
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			dome = renderer.light(
+				"/dome", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "output" : IECoreScene.Shader( "background_light", "cycles:light", { "color" : imath.Color3f( 1 ) } ) },
+						output = "output",
+					)
+				} ) )
+			)
+
+			slab = renderer.object(
+				"/slab",
+				IECoreScene.MeshPrimitive.createBox( imath.Box3f( imath.V3f( -5, -5, -10 ), imath.V3f( 5, 5, 0 ) ) ),
+				renderer.attributes( IECore.CompoundObject( { attributeName : network } ) )
+			)
+			slab.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+			renderer.render()
+			del slab, dome
+
+			colors[attributeName] = self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+
+		mtlx, native = colors["mtlx:surface"], colors["cycles:surface"]
+		for i in range( 3 ) :
+			self.assertAlmostEqual( mtlx[i], native[i], delta = 0.05 )
+		# Not near-white.
+		self.assertLess( mtlx.g, 0.4 )
+
 	def testCustomAttributePrecedence( self ) :
 
 		renderer = self.createRenderer()

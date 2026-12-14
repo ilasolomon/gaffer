@@ -691,6 +691,8 @@ const std::vector<std::pair<std::string, std::string>> g_gafferOSLImplementation
 	// Implemented inline by MaterialX. Cycles crashes on a `layer()` with an empty base.
 	{ "IM_layer_bsdf_genosl", "gaffer/genosl/mx_layer_bsdf.osl" },
 	{ "IM_layer_vdf_genosl", "gaffer/genosl/mx_layer_vdf.osl" },
+	// Backports Cycles 5.2's fix to the `subsurface_bssrdf` closure. Remove with Cycles 5.2.
+	{ "IM_subsurface_bsdf_genosl", "gaffer/genosl/mx_subsurface_bsdf.osl" },
 };
 
 const InternedString g_fileColorspaceParameterName( "file_colorspace" );
@@ -1034,7 +1036,12 @@ std::string IECoreMaterialX::ShaderNetworkAlgo::convertToOSL( const std::string 
 
 fs::path IECoreMaterialX::ShaderNetworkAlgo::convertToOSO( const std::string &shaderName, const std::string &mxNodeName )
 {
-	return IECoreMaterialX::CompileAlgo::compile( mxNodeName, convertToOSL( shaderName, mxNodeName ) );
+	// The compiled shader is cached by name, so the name includes a hash of the code,
+	// to recompile when it changes (eg. a Gaffer OSL implementation override).
+	const std::string source = convertToOSL( shaderName, mxNodeName );
+	IECore::MurmurHash h;
+	h.append( source );
+	return IECoreMaterialX::CompileAlgo::compile( fmt::format( "{}_{}", mxNodeName, h.toString().substr( 0, 12 ) ), source );
 }
 
 void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *network, const InternedString renderer, const bool usdNodes, const bool addAdapters )

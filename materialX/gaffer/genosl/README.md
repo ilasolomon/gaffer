@@ -49,3 +49,15 @@ A layer over nothing is just the top layer, so the override returns that.
 `mx_layer_vdf.osl` does the same for the VDF variant of `layer`. It isn't
 precompiled, so it only matters once it can be compiled on demand, and a
 `layer_vdf` with nothing connected to its base crashed Cycles there.
+
+`subsurface_bsdf`
+-----------------
+
+`mx_subsurface_bsdf.osl` backports Cycles 5.2's fix to its OSL `subsurface_bssrdf`
+closure (blender/cycles 4f1067b3) to Cycles 5.1. Cycles' random walk divides
+its throughput by the albedo, expecting the closure weight to include it, but
+Cycles 5.1 leaves the albedo out of the weight, so MaterialX subsurface rendered
+near-white. Cycles 5.1 also scales the random walk radius by 1/(4pi), which 5.2
+drops for this closure to match MaterialX. The override multiplies the weight by
+the albedo and the radius by 4pi. Remove it when moving to Cycles 5.2 or later,
+which does both itself (with it, the albedo would apply twice).
