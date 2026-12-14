@@ -96,6 +96,9 @@ class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
 					{ c.source.shader for c in network.inputConnections( transform[0] ) }, { "image" }
 				)
 				self.assertEqual( { c.destination.shader for c in network.outputConnections( "image" ) }, { transform[0] } )
+				# The OSL image shaders also pass `file_colorspace` to `texture()`, which
+				# Arnold applies, so it must be removed to convert only once.
+				self.assertNotIn( "file_colorspace", network.getShader( "image" ).parameters )
 
 	def testImageWithoutColorConversion( self ) :
 
@@ -188,6 +191,8 @@ class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
 					self.assertEqual( self.__shaderName( n, roughness.shader ), "ND_extract_color3" )
 					self.assertEqual( n.getShader( roughness.shader ).parameters["index"].value, 1 )
 					self.assertEqual( n.input( ( roughness.shader, "in" ) ).shader, diffuse.shader )
+					# Converted once only : not by `texture()` too.
+					self.assertEqual( n.getShader( "texture" ).parameters["file_colorspace"].value, "raw" )
 				else :
 					self.assertEqual( diffuse.shader, "texture" )
 					self.assertEqual( roughness.shader, "texture" )

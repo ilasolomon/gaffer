@@ -826,6 +826,22 @@ void rerouteOutputs( ShaderNetwork *network, const InternedString &source, const
 	}
 }
 
+// Called once a colour transform has been inserted after `handle`. MaterialX's OSL image
+// shaders also pass the authored colour space to OSL's `texture()`, as `file.colorspace`.
+// Cycles ignores it, but Arnold converts the texels with it, converting them twice. So the
+// colour space is removed from the shader, leaving the conversion to the transform alone.
+void removeTextureColorSpace( ShaderNetwork *network, const InternedString &handle )
+{
+	ShaderPtr shader = network->getShader( handle )->copy();
+	shader->parameters().erase( g_fileColorspaceParameterName );
+	if( shader->parameters().count( g_sourceColorSpaceParameterName ) )
+	{
+		// `UsdUVTexture`, whose `sourceColorSpace` is passed as `file.colorspace` too.
+		shader->parameters()[g_sourceColorSpaceParameterName] = new StringData( "raw" );
+	}
+	network->setShader( handle, std::move( shader ) );
+}
+
 // Converts colour textures from the colour space authored on them to the working
 // colour space, by inserting the MaterialX colour transform nodes that MaterialX's
 // own shader generation would insert for a document. The authored colour space comes
@@ -852,6 +868,7 @@ void addColorTransforms( ShaderNetwork *network, const bool usdNodes )
 			}
 			rerouteOutputs( network, handle, g_outParameter, { transform, g_outParameter } );
 			network->addConnection( { { handle, g_outParameter }, { transform, g_inParameter } } );
+			removeTextureColorSpace( network, handle );
 		}
 		else if( usdNodes && name == "UsdUVTexture" )
 		{
@@ -886,6 +903,7 @@ void addColorTransforms( ShaderNetwork *network, const bool usdNodes )
 			}
 			rerouteOutputs( network, handle, g_rgbParameterName, { transform, g_outParameter } );
 			network->addConnection( { { handle, g_rgbParameterName }, { transform, g_inParameter } } );
+			removeTextureColorSpace( network, handle );
 
 			// The single channel outputs are extracted from the converted colour.
 			int index = 0;

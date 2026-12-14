@@ -186,6 +186,11 @@ conflict resolutions), and the later commits build on it.
   `$GAFFERCYCLES_TEXTURE_CACHE` (default `gafferCyclesTextures` in the temporary directory; an empty
   value turns conversion off) and reused until the source changes. `<UDIM>` tiles are all converted,
   and images that are already tiled and MIP-mapped are used as they are. Authored data is unchanged.
+- Texture colour spaces are applied once in Arnold. Gaffer converts colour textures with MaterialX's colour
+  transform nodes, because Cycles ignores the colour space that MaterialX 1.39's OSL image shaders also pass
+  to `texture()`. Arnold applies it, so sRGB textures were decoded twice and rendered far too dark (the Lion's
+  brown base rendered near-black, 3.7x darker than Cycles). Once a transform node is inserted, the image's
+  `file_colorspace` is now removed (`sourceColorSpace` set to `raw` on `UsdUVTexture`).
 - Tests for the `full` purpose fallback, UDIM tiles, unsupported custom attribute types and
   texture colour spaces (`GafferCyclesTest` `RendererTest`), and for the colour transforms
   (`IECoreMaterialXTest`).
