@@ -603,13 +603,17 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		script["library"] = GafferUSDUI.MaterialXLibrary.create()
 		script["box"] = Gaffer.Box()
 
-		# Last in the library's Settings, after the plug creator, and on no other Box.
+		# Last in the library's Settings, and on no other Box. The library
+		# hides the Node Editor's plug creator, which other Boxes keep.
 		order = GafferUI.PlugLayout.layoutOrder( script["library"], includeCustomWidgets = True, section = "Settings" )
 		self.assertEqual( order[-1], "exportMaterials" )
-		self.assertNotIn(
-			"exportMaterials",
-			GafferUI.PlugLayout.layoutOrder( script["box"], includeCustomWidgets = True, section = "Settings" )
-		)
+		self.assertNotIn( "addButton", order )
+		boxOrder = GafferUI.PlugLayout.layoutOrder( script["box"], includeCustomWidgets = True, section = "Settings" )
+		self.assertNotIn( "exportMaterials", boxOrder )
+		self.assertIn( "addButton", boxOrder )
+
+		script["container"] = GafferUSDUI.MaterialXLibrary.createContainer()
+		self.assertNotIn( "addButton", GafferUI.PlugLayout.layoutOrder( script["container"], includeCustomWidgets = True ) )
 
 		with GafferUI.Window() as window :
 			widget = GafferUSDUI.MaterialXLibrary._ExportWidget( script["library"] )

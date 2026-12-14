@@ -737,5 +737,5 @@ def __exportWidgetType( box ) :
 
 Gaffer.Metadata.registerValue( Gaffer.Box, "layout:customWidget:exportMaterials:widgetType", __exportWidgetType )
 Gaffer.Metadata.registerValue( Gaffer.Box, "layout:customWidget:exportMaterials:section", "Settings" )
-# After the plug creator, which Gaffer.BoxUI places at -2.
+# Last, after the plug creator that Gaffer.BoxUI places at -2 (hidden by MaterialXUI).
 Gaffer.Metadata.registerValue( Gaffer.Box, "layout:customWidget:exportMaterials:index", -1 )

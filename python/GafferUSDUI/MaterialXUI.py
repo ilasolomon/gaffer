@@ -155,6 +155,14 @@ Gaffer.Metadata.registerValue( Gaffer.Box, "typeLabel", __boxTypeLabel )
 Gaffer.Metadata.registerValue( Gaffer.Box, "icon", __boxIcon )
 Gaffer.Metadata.registerValue( Gaffer.Box, "nodeGadget:color", __boxColor )
 
+def __boxAddButtonWidgetType( node ) :
+
+	# Our Boxes hide the Node Editor's plug creator, as they hide the Graph
+	# Editor's. Otherwise as registered for `Gaffer.Box` by GafferUI.BoxUI.
+	return "" if _helpPage( node ) else "GafferUI.PlugCreationWidget"
+
+Gaffer.Metadata.registerValue( Gaffer.Box, "layout:customWidget:addButton:widgetType", __boxAddButtonWidgetType )
+
 for nodeType, page in (
 	( GafferUSD.MaterialXAssign, "MaterialXAssign" ),
 	( GafferUSD.EditMaterial, "EditMaterial" ),
