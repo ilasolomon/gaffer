@@ -346,6 +346,60 @@ def _loadFromFileClicked( box, button ) :
 		"Its loaded materials still work. To load files, make a new MaterialX Library and use \"Add Files...\"."
 	)
 
+## Writes the materials of the library `box` to `.mtlx` files, as the
+# MaterialX Writer does : all in `fileName`, or one per material when it
+# contains `${material}`. Only the library's own materials are written, not
+# those of its input. Returns the files written. The file name is kept, to
+# be offered by the next export.
+def exportMaterials( box, fileName, absoluteTextures = False ) :
+
+	if "Library" not in box :
+		raise RuntimeError( "This library was made by an earlier version : make a new MaterialX Library to export its materials." )
+
+	scene = box["Library"]["out"]
+	script = box.scriptNode()
+	context = Gaffer.Context( script.context() ) if script is not None else Gaffer.Context()
+
+	def materialFileName( material ) :
+		c = Gaffer.Context( context )
+		c["material"] = material
+		return c.substitute( fileName )
+
+	with context :
+		paths = GafferScene.SceneAlgo.findAllWithAttribute( scene, "usd:schemaType", IECore.StringData( "Material" ) ).paths()
+		if not paths :
+			raise RuntimeError( "The library has no materials to export." )
+		documents = GafferUSD.MaterialXWriter.writeDocuments(
+			scene, paths, materialFileName,
+			absoluteTextures = absoluteTextures,
+			messageContext = box.relativeName( script ) if script is not None else box.getName(),
+		)
+		if not documents :
+			raise RuntimeError( "None of the library's materials could be exported : see the Messages." )
+		result = GafferUSD.MaterialXWriter.writeFiles( documents )
+
+	Gaffer.Metadata.registerValue( box, "materialXLibrary:exportFileName", fileName )
+	return result
+
+def _chooseExportFile( box, parentWindow = None ) :
+
+	previous = Gaffer.Metadata.value( box, "materialXLibrary:exportFileName" ) or ""
+	path = Gaffer.FileSystemPath(
+		previous or os.path.join( os.getcwd(), box.getName() + ".mtlx" ),
+		filter = Gaffer.FileSystemPath.createStandardFilter( [ "mtlx" ], "Show only MaterialX files" )
+	)
+	dialogue = GafferUI.PathChooserDialogue(
+		path, title = "Export MaterialX Materials", confirmLabel = "Export", valid = False, leaf = True,
+		bookmarks = GafferUI.Bookmarks.acquire( parentWindow, category = "materialX" ) if parentWindow is not None else None
+	)
+	chosen = dialogue.waitForPath( parentWindow = parentWindow )
+	if chosen is None :
+		return None
+	fileName = str( chosen )
+	if not fileName.endswith( ".mtlx" ) :
+		fileName += ".mtlx"
+	return fileName
+
 def _chooseFiles( parentWindow = None ) :
 
 	path = Gaffer.FileSystemPath(
@@ -522,6 +576,11 @@ class _FilesWidget( GafferUI.Widget ) :
 			addButton.clickedSignal().connect( Gaffer.WeakMethod( self.__addClicked ) )
 			reloadAllButton = GafferUI.Button( "Reload All", toolTip = "Load every file again. Edits to their materials are lost." )
 			reloadAllButton.clickedSignal().connect( Gaffer.WeakMethod( self.__reloadAllClicked ) )
+			exportButton = GafferUI.Button(
+				"Export Materials...",
+				toolTip = "Write the library's materials to a `.mtlx` file, or a file per material with `${material}` in its name. Texture paths are written relative to the file."
+			)
+			exportButton.clickedSignal().connect( Gaffer.WeakMethod( self.__exportClicked ) )
 		self.__column.append( buttons )
 
 		node["files"].childAddedSignal().connect( Gaffer.WeakMethod( self.__childrenChanged ) )
@@ -629,3 +688,26 @@ class _FilesWidget( GafferUI.Widget ) :
 		)
 		if confirm.waitForConfirmation( parentWindow = self.ancestor( GafferUI.Window ) ) :
 			self.__do( "Reload All", lambda : reloadAll( self.__node ) )
+
+	def __exportClicked( self, button ) :
+
+		window = self.ancestor( GafferUI.Window )
+		fileName = _chooseExportFile( self.__node, parentWindow = window )
+		if fileName is None :
+			return
+
+		with GafferUI.ErrorDialogue.ErrorHandler(
+			title = "Export Failed", parentWindow = window,
+			handleErrorMessages = False, handleWarningMessages = False
+		) :
+			with IECore.CapturingMessageHandler() as messages :
+				written = exportMaterials( self.__node, fileName )
+			# Pass the warnings on to the Messages too.
+			for m in messages.messages :
+				IECore.msg( m.level, m.context, m.message )
+			text = "Wrote :\n\n" + "\n".join( written )
+			if messages.messages :
+				text += "\n\nWarnings :\n\n" + "\n".join( m.message for m in messages.messages )
+			GafferUI.ConfirmationDialogue(
+				"MaterialX Materials Exported", text, confirmLabel = "OK", cancelLabel = None
+			).waitForConfirmation( parentWindow = window )

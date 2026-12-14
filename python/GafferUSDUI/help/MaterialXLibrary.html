@@ -37,12 +37,18 @@ Written to USD they become <code>Scope</code> and <code>Material</code> prims, w
 </table>
 <p><b>Reload All</b> reloads every file. Files are read as they are on disk, even when a SceneReader
 in the script has them open.</p>
+<p><b>Export Materials...</b> writes the library&apos;s own materials (not those of its input) to a
+<code>.mtlx</code> file, as the <a href="MaterialXWriter.html">MaterialX Writer</a> does : all in one file,
+or one per material with <code>${material}</code> in the file name. Texture paths are written relative
+to the file. When it is done, a window lists the files written and any warnings. The next export offers
+the same file name.</p>
 <div class="note">
 <b>Names.</b> All materials sit directly under the Scope. A material named like one already in
 the library gets its file&apos;s name as a suffix (eg. <code>red_metal</code>), with a warning.<br>
 <b>Looks.</b> The <code>&lt;look&gt;</code> material assignments of a file are not loaded (a warning
 says so) : use Assign Material.<br>
-<b>Textures.</b> Texture paths are stored as absolute paths when a file is loaded.
+<b>Textures.</b> Texture paths are stored as absolute paths when a file is loaded. A texture missing
+from disk keeps the path written in the file, which an export writes unchanged.
 </div>
 
 <h2>Adding materials by hand</h2>

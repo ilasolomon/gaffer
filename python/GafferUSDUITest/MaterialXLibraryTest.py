@@ -43,6 +43,8 @@ import pxr.Usd
 import pxr.UsdGeom
 import pxr.UsdShade
 
+import MaterialX
+
 import IECore
 
 import Gaffer
@@ -551,6 +553,62 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		rows[0]["enabled"].setValue( False )
 		self.waitForIdle( 1000 )
 		self.assertIn( "changed on disk", widget._statuses()[rows[0].getName()] )
+
+	def testExportMaterials( self ) :
+
+		# An asset with a MaterialX material of its own, which isn't the
+		# library's and mustn't be exported.
+		script = Gaffer.ScriptNode()
+		script["asset"] = GafferUSDUI.MaterialXLibrary.create()
+		script["asset"]["name"].setValue( "assetLooks" )
+		script["asset"]["MaterialXContainer"]["name"].setValue( "assetMaterial" )
+
+		script["library"] = GafferUSDUI.MaterialXLibrary.create()
+		library = script["library"]
+		library["in"].setInput( script["asset"]["out"] )
+		library["MaterialXContainer"]["name"].setValue( "gold" )
+		mtlxFile = self.__mtlxFile( "files/library.mtlx", look = False )
+		( self.temporaryDirectory() / "files" / "texture.png" ).touch()
+		GafferUSDUI.MaterialXLibrary.addFiles( library, [ mtlxFile ] )
+
+		fileName = str( self.temporaryDirectory() / "export" / "library.mtlx" )
+		with IECore.CapturingMessageHandler() as mh :
+			written = GafferUSDUI.MaterialXLibrary.exportMaterials( library, fileName )
+		self.assertEqual( [ m.message for m in mh.messages ], [] )
+		self.assertEqual( written, [ fileName ] )
+		self.assertEqual( Gaffer.Metadata.value( library, "materialXLibrary:exportFileName" ), fileName )
+
+		document = MaterialX.createDocument()
+		MaterialX.readFromXmlFile( document, fileName )
+		self.assertEqual( sorted( m.getName() for m in document.getMaterialNodes() ), [ "gold", "green", "red" ] )
+		# The texture of the loaded file, relative to the exported file.
+		image = document.getNodeGraph( "NG_red" ).getNode( "tex" )
+		self.assertEqual( image.getInput( "file" ).getValueString(), os.path.join( "..", "files", "texture.png" ) )
+
+		# A file per material.
+		written = GafferUSDUI.MaterialXLibrary.exportMaterials( library, str( self.temporaryDirectory() / "perMaterial" / "${material}.mtlx" ) )
+		self.assertEqual(
+			[ os.path.basename( f ) for f in written ],
+			[ "gold.mtlx", "green.mtlx", "red.mtlx" ]
+		)
+
+		# An empty library.
+		script["empty"] = GafferUSDUI.MaterialXLibrary.create( starter = False )
+		with self.assertRaisesRegex( RuntimeError, "no materials" ) :
+			GafferUSDUI.MaterialXLibrary.exportMaterials( script["empty"], fileName )
+
+	def testExportButton( self ) :
+
+		script = Gaffer.ScriptNode()
+		script["library"] = GafferUSDUI.MaterialXLibrary.create()
+		with GafferUI.Window() as window :
+			widget = GafferUSDUI.MaterialXLibrary._FilesWidget( script["library"] )
+		window.setVisible( True )
+		self.waitForIdle( 1000 )
+
+		from Qt import QtWidgets
+		buttons = [ b.text() for b in widget._qtWidget().findChildren( QtWidgets.QPushButton ) ]
+		self.assertIn( "Export Materials...", buttons )
 
 if __name__ == "__main__":
 	unittest.main()

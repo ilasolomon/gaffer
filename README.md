@@ -183,7 +183,9 @@ conflict resolutions), and the later commits build on it.
   library's Scope : one named like another in the library gets its file's name as a suffix, with a
   warning. Files are read as they are on disk, even if a SceneReader holds them open. The material
   assignments of a file's looks aren't loaded (a warning says so). MaterialX > Import MaterialX
-  Files... asks for files and makes a library of just their materials.
+  Files... asks for files and makes a library of just their materials. "Export Materials..." writes the
+  library's own materials to `.mtlx` with the MaterialX Writer's code (one file, or one per material with
+  `${material}`, textures relative to the file).
 - MaterialX > MaterialX Container creates a Box for one material : a location named by its Material Name
   plug, a `standard_surface` assigned as `mtlx:surface`, and an `ND_displacement_float` assigned as
   `mtlx:displacement` by an assignment that is off until enabled. Turned off (its `enabled` plug, or D

@@ -101,9 +101,7 @@ class MaterialXWriter( GafferDispatch.TaskNode ) :
 			messageContext = self.fullName(),
 		)
 
-		for fileName, document in documents.items() :
-			os.makedirs( os.path.dirname( fileName ) or ".", exist_ok = True )
-			MaterialX.writeToXmlFile( document, fileName )
+		writeFiles( documents )
 
 	def __fileName( self, material ) :
 
@@ -272,6 +270,15 @@ def writeDocuments( scene, materialPaths, fileNameFunction, absoluteTextures = F
 
 	return documents
 
+## Writes the documents returned by `writeDocuments()`, creating directories
+# as needed. Returns the file names written, sorted.
+def writeFiles( documents ) :
+
+	for fileName, document in documents.items() :
+		os.makedirs( os.path.dirname( fileName ) or ".", exist_ok = True )
+		MaterialX.writeToXmlFile( document, fileName )
+	return sorted( documents.keys() )
+
 class _NotMaterialX( Exception ) :
 
 	pass
@@ -412,3 +419,7 @@ def __writeLooks( scene, written ) :
 			look = looks[fileName] = document.addLook( "default" )
 		assign = look.addMaterialAssign( look.createValidChildName( "MA_" + MaterialX.createValidName( location.strip( "/" ) ) ), materialName )
 		assign.setGeom( location )
+
+# For writing without a node, as the MaterialX Library's "Export Materials..." does.
+MaterialXWriter.writeDocuments = staticmethod( writeDocuments )
+MaterialXWriter.writeFiles = staticmethod( writeFiles )
