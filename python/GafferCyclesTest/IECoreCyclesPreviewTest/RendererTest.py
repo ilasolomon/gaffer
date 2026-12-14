@@ -34,6 +34,7 @@
 #
 ##########################################################################
 
+import os
 import pathlib
 import math
 import time
@@ -1981,6 +1982,129 @@ class RendererTest( GafferTest.TestCase ) :
 				color = self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
 				self.assertAlmostEqual( color.r, expected, delta = 0.01 )
 				self.assertAlmostEqual( color.g, expected, delta = 0.01 )
+
+	def testOSLTextureConversion( self ) :
+
+		# In OSL mode, MaterialX image nodes read plain images through tiled,
+		# MIP-mapped copies made in `GAFFERCYCLES_TEXTURE_CACHE`.
+
+		def writeImage( fileName, value, tiled = False ) :
+			spec = OpenImageIO.ImageSpec( 64, 64, 3, "half" )
+			if tiled :
+				spec.tile_width = spec.tile_height = 32
+			image = OpenImageIO.ImageBuf( spec )
+			OpenImageIO.ImageBufAlgo.fill( image, value )
+			self.assertTrue( image.write( str( fileName ) ) )
+
+		def network( fileName ) :
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0 } ),
+					"image" : IECoreScene.Shader( "ND_image_color3", "shader", { "file" : str( fileName ) } ),
+				},
+				connections = [ ( ( "image", "out" ), ( "output", "color" ) ) ],
+				output = "output",
+			)
+
+		def render( fileName ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 16, 16 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+			outputFileName = self.temporaryDirectory() / "textureConversion.exr"
+			renderer.output( "testOutput", IECoreScene.Output( str( outputFileName ), "exr", "rgba", {} ) )
+			plane = renderer.object(
+				"/plane",
+				IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) ),
+				renderer.attributes( IECore.CompoundObject( { "cycles:surface" : network( fileName ) } ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+			renderer.render()
+			del plane, renderer
+			return self.__colorAtUV( OpenImageIO.ImageBuf( str( outputFileName ) ), imath.V2f( 0.5 ) )
+
+		def assertTexture( fileName ) :
+			image = OpenImageIO.ImageInput.open( str( fileName ) )
+			self.assertIsNotNone( image )
+			self.assertGreater( image.spec().tile_width, 0 )
+			self.assertTrue( image.seek_subimage( 0, 1 ) )
+			image.close()
+
+		def converted() :
+			return sorted( cache.glob( "*/*" ) )
+
+		cache = self.temporaryDirectory() / "textureCache"
+		self.__setEnv( "GAFFERCYCLES_TEXTURE_CACHE", str( cache ) )
+
+		# A plain image is converted, and renders as before.
+
+		source = self.temporaryDirectory() / "plain.exr"
+		writeImage( source, ( 0.25, 0.5, 0.75 ) )
+		color = render( source )
+		self.assertAlmostEqual( color.r, 0.25, delta = 0.01 )
+		self.assertAlmostEqual( color.g, 0.5, delta = 0.01 )
+		self.assertAlmostEqual( color.b, 0.75, delta = 0.01 )
+		self.assertEqual( [ f.name for f in converted() ], [ "plain.exr.tx" ] )
+		assertTexture( converted()[0] )
+
+		# The conversion is reused until the source changes.
+
+		convertedTime = converted()[0].stat().st_mtime_ns
+		render( source )
+		self.assertEqual( converted()[0].stat().st_mtime_ns, convertedTime )
+
+		writeImage( source, ( 1, 0, 0 ) )
+		os.utime( source, ns = ( convertedTime + 10**9, ) * 2 )
+		color = render( source )
+		self.assertAlmostEqual( color.r, 1, delta = 0.01 )
+		self.assertAlmostEqual( color.g, 0, delta = 0.01 )
+		self.assertGreater( converted()[0].stat().st_mtime_ns, convertedTime )
+
+		# Every `<UDIM>` tile is converted.
+
+		writeImage( self.temporaryDirectory() / "udim.1001.exr", ( 0, 1, 0 ) )
+		writeImage( self.temporaryDirectory() / "udim.1002.exr", ( 0, 0, 1 ) )
+		color = render( self.temporaryDirectory() / "udim.<UDIM>.exr" )
+		self.assertAlmostEqual( color.r, 0, delta = 0.01 )
+		self.assertAlmostEqual( color.g, 1, delta = 0.01 )
+		self.assertEqual(
+			[ f.name for f in converted() ],
+			[ "plain.exr.tx", "udim.1001.exr.tx", "udim.1002.exr.tx" ]
+		)
+
+		# Images that are already tiled and MIP-mapped are used as they are.
+
+		tiled = self.temporaryDirectory() / "tiled.exr"
+		OpenImageIO.ImageBufAlgo.make_texture( OpenImageIO.MakeTxTexture, str( converted()[0] ), str( tiled ) )
+		render( tiled )
+		self.assertNotIn( "tiled.exr.tx", [ f.name for f in converted() ] )
+
+		# An empty `GAFFERCYCLES_TEXTURE_CACHE` turns conversion off.
+
+		cache = self.temporaryDirectory() / "unusedCache"
+		self.__setEnv( "GAFFERCYCLES_TEXTURE_CACHE", "" )
+		writeImage( self.temporaryDirectory() / "off.exr", ( 0.5, 0.5, 0.5 ) )
+		color = render( self.temporaryDirectory() / "off.exr" )
+		self.assertAlmostEqual( color.r, 0.5, delta = 0.01 )
+		self.assertEqual( list( self.temporaryDirectory().glob( "*/off.exr.tx" ) ), [] )
+
+	def __setEnv( self, name, value ) :
+
+		previous = os.environ.get( name )
+		os.environ[name] = value
+		if previous is None :
+			self.addCleanup( os.environ.pop, name, None )
+		else :
+			self.addCleanup( os.environ.__setitem__, name, previous )
 
 	def testFaceSetShaders( self ) :
 

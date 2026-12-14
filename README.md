@@ -175,6 +175,13 @@ conflict resolutions), and the later commits build on it.
   the whole base when such a closure is in the top, so at render time the layer is distributed over
   the mix, `mix( layer( fg, base ), layer( bg, base ), m )`, which is exact for MaterialX's albedo
   scaling. NVIDIA's MaterialX Teapot ceramic rendered nearly black before.
+- Cycles converts the textures of MaterialX image nodes to tiled, MIP-mapped `.tx` copies at render
+  time (OSL mode only), with OpenImageIO's `make_texture()`, as RenderMan does with `txmake`. OSL reads
+  plain images (PNG, scanline EXR...) in emulated tiles, decoding much of the file again each time :
+  NVIDIA's Lion took 274 s to its first sample, and takes 8 s once converted. The copies are cached in
+  `$GAFFERCYCLES_TEXTURE_CACHE` (default `gafferCyclesTextures` in the temporary directory; an empty
+  value turns conversion off) and reused until the source changes. `<UDIM>` tiles are all converted,
+  and images that are already tiled and MIP-mapped are used as they are. Authored data is unchanged.
 - Tests for the `full` purpose fallback, UDIM tiles, unsupported custom attribute types and
   texture colour spaces (`GafferCyclesTest` `RendererTest`), and for the colour transforms
   (`IECoreMaterialXTest`).

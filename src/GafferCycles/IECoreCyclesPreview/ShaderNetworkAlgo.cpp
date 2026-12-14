@@ -39,6 +39,8 @@
 
 #include "GafferCycles/IECoreCyclesPreview/SocketAlgo.h"
 
+#include "TextureAlgo.h"
+
 #include "IECoreScene/Shader.h"
 #include "IECoreScene/ShaderNetworkAlgo.h"
 
@@ -70,6 +72,9 @@ IECORE_POP_DEFAULT_VISIBILITY
 #include "OSL/oslquery.h"
 
 #include "fmt/format.h"
+
+#include "tbb/blocked_range.h"
+#include "tbb/parallel_for.h"
 
 #include <filesystem>
 #include <set>
@@ -612,6 +617,57 @@ Imath::Color3f constantLightStrength( const IECoreScene::ShaderNetwork *light )
 const InternedString g_empty( "" );
 const InternedString g_out( "out" );
 
+// The MaterialX image nodes, converted to OSL shaders, read their `file` with
+// OSL's `texture()`, which is only efficient with tiled, MIP-mapped textures.
+// Replace plain images with converted copies (see `TextureAlgo`). Native
+// Cycles image nodes load whole images, so they don't need this.
+const InternedString g_oslFileParameter( "file" );
+
+void convertOSLTextures( ShaderNetwork *network )
+{
+	struct Texture
+	{
+		InternedString handle;
+		const Shader *shader;
+		ShaderPtr converted;
+	};
+
+	vector<Texture> textures;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( shader->parametersData()->member<StringData>( g_oslFileParameter ) && boost::starts_with( shader->getType(), "osl:" ) )
+		{
+			textures.push_back( { handle, shader.get(), nullptr } );
+		}
+	}
+
+	// Convert in parallel, since a first conversion can take seconds per image.
+	tbb::parallel_for(
+		tbb::blocked_range<size_t>( 0, textures.size(), 1 ),
+		[&]( const tbb::blocked_range<size_t> &range ) {
+			for( size_t i = range.begin(); i != range.end(); ++i )
+			{
+				Texture &t = textures[i];
+				const string &fileName = t.shader->parametersData()->member<StringData>( g_oslFileParameter )->readable();
+				const string texture = IECoreCycles::TextureAlgo::textureFileName( fileName );
+				if( texture != fileName )
+				{
+					t.converted = t.shader->copy();
+					t.converted->parameters()[g_oslFileParameter] = new StringData( texture );
+				}
+			}
+		}
+	);
+
+	for( auto &t : textures )
+	{
+		if( t.converted )
+		{
+			network->setShader( t.handle, std::move( t.converted ) );
+		}
+	}
+}
+
 } // namespace
 
 namespace IECoreCycles
@@ -710,6 +766,7 @@ std::unique_ptr<ccl::ShaderGraph> convertGraph( const IECoreScene::ShaderNetwork
 		if( scene->shader_manager->use_osl() )
 		{
 			IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( toConvert.get(), "cycles", /* usdNodes */ usdNodes, /* addAdapters */ true );
+			convertOSLTextures( toConvert.get() );
 		}
 		IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( toConvert.get() );
 		// The above only added component connection adaptors for OSL and MaterialX. Now add them for
