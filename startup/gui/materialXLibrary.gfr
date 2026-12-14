@@ -100,6 +100,10 @@ __children["MaterialXLibrary"]["Dot"]["__uiPosition"].setValue( imath.V2f( 3, -8
 __children["MaterialXLibrary"]["Dot"]["__uiInputConnectionsMinimised"].setValue( True )
 __children["MaterialXLibrary"]["Merge"]["in"][0].setInput( __children["MaterialXLibrary"]["BoxIn"]["out"] )
 __children["MaterialXLibrary"]["Merge"]["in"][1].setInput( __children["MaterialXLibrary"]["Library"]["out"] )
+# The library's attributes win where its locations are already in the input,
+# such as an asset's own `Looks` : otherwise they stay untyped and Cortex
+# doesn't write the material shaders inside the Material prims.
+__children["MaterialXLibrary"]["Merge"]["attributesMode"].setValue( 2 )
 __children["MaterialXLibrary"]["Merge"]["__uiPosition"].setValue( imath.V2f( -8, -80.0710068 ) )
 Gaffer.Metadata.registerValue( __children["MaterialXLibrary"]["files"], 'description', 'The MaterialX files (`.mtlx`), or other files SceneReader reads such as USD material\nlibraries, whose materials are loaded into the library : one row per file, added with\n"Add Files...". Each file\'s materials are a Box inside, with a Box per material holding its\nshader nodes.' )
 Gaffer.Metadata.registerValue( __children["MaterialXLibrary"]["files"], 'nodule:type', '' )

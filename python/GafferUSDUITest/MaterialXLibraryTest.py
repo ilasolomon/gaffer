@@ -39,6 +39,10 @@ import unittest
 
 import imath
 
+import pxr.Usd
+import pxr.UsdGeom
+import pxr.UsdShade
+
 import IECore
 
 import Gaffer
@@ -448,6 +452,42 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		preview.loadShader( "UsdPreviewSurface" )
 		self.assertNotEqual( Gaffer.Metadata.value( preview, "nodeGadget:color" ), GafferUSDUI.MaterialXUI.color )
 		self.assertTrue( Gaffer.Metadata.value( preview, "description" ).startswith( "Loads shaders from USD" ) )
+
+	def testNamedLikeAnAssetLocation( self ) :
+
+		# An asset's own `/asset/Looks` Xform, and a library named `Looks`
+		# under `/asset` : the library's typing must win, or the materials are
+		# written to USD without their shaders.
+
+		script = Gaffer.ScriptNode()
+		script["sphere"] = GafferScene.Sphere()
+		script["looks"] = GafferScene.Group()
+		script["looks"]["name"].setValue( "Looks" )
+		script["asset"] = GafferScene.Group()
+		script["asset"]["name"].setValue( "asset" )
+		script["asset"]["in"][0].setInput( script["sphere"]["out"] )
+		script["asset"]["in"][1].setInput( script["looks"]["out"] )
+
+		script["library"] = GafferUSDUI.MaterialXLibrary.create()
+		script["library"]["in"].setInput( script["asset"]["out"] )
+		script["library"]["name"].setValue( "Looks" )
+		script["library"]["parent"].setValue( "/asset" )
+		out = script["library"]["out"]
+
+		self.assertEqual( out.childNames( "/asset" ), IECore.InternedStringVectorData( [ "sphere", "Looks" ] ) )
+		self.assertEqual( out.attributes( "/asset/Looks" )["usd:schemaType"], IECore.StringData( "Scope" ) )
+		self.assertEqual( out.attributes( "/asset/Looks/material1" )["usd:schemaType"], IECore.StringData( "Material" ) )
+
+		script["writer"] = GafferScene.SceneWriter()
+		script["writer"]["in"].setInput( out )
+		script["writer"]["fileName"].setValue( self.temporaryDirectory() / "asset.usda" )
+		script["writer"]["task"].execute()
+
+		stage = pxr.Usd.Stage.Open( str( self.temporaryDirectory() / "asset.usda" ) )
+		self.assertTrue( stage.GetPrimAtPath( "/asset/Looks" ).IsA( pxr.UsdGeom.Scope ) )
+		material = pxr.UsdShade.Material( stage.GetPrimAtPath( "/asset/Looks/material1" ) )
+		self.assertTrue( material )
+		self.assertTrue( material.GetSurfaceOutput( "mtlx" ).HasConnectedSource() )
 
 	def testUIForEarlierBoxes( self ) :
 
