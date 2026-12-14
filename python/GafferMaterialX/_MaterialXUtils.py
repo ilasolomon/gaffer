@@ -1047,7 +1047,8 @@ def generateOSLCode( buildDir ) :
 			implementation.setFile( "gaffer/genosl/mx_image_{}.osl".format( t ) )
 	# MaterialX implements these inline. `translucent_bsdf` uses a closure that Cycles
 	# doesn't provide, and Cycles crashes on a `layer()` with an empty base.
-	for name in ( "translucent_bsdf", "layer_bsdf", "layer_vdf" ) :
+	# `viewdirection` uses the renderer's `I`, which renderers define differently.
+	for name in ( "translucent_bsdf", "layer_bsdf", "layer_vdf", "viewdirection_vector3" ) :
 		implementation = mxDoc.getImplementation( "IM_{}_genosl".format( name ) )
 		if implementation is not None :
 			implementation.removeAttribute( "sourcecode" )

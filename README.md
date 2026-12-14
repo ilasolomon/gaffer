@@ -55,6 +55,11 @@ conflict resolutions), and the later commits build on it.
 - On-demand compiled MaterialX shaders are cached under a name that includes a hash of their code
   (`<node>_<hash>.oso`), so changed implementations are recompiled. A stale shader compiled before
   a change used to be reused.
+- MaterialX `viewdirection` is computed from the camera, as the spec defines it (a unit vector from
+  the camera to the shading point, the same for secondary rays), in Cycles, RenderMan and Arnold.
+  MaterialX implements it with OSL's `I`, which isn't normalized in RenderMan (NVIDIA's Teapot
+  rendered 9% darker than in Cycles) and points the other way in Cycles. Orthographic cameras use
+  the viewing axis.
 - Cycles viewport : the Full lighting mode now uses the scene's own caustics settings (they were
   always off, which made milk inside glass black), and a new Max Bounces setting overrides the
   scene's bounces for Full. Direct and One Bounce are unchanged.

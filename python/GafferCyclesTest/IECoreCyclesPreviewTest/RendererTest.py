@@ -2936,6 +2936,73 @@ class RendererTest( GafferTest.TestCase ) :
 		# Not near-white.
 		self.assertLess( mtlx.g, 0.4 )
 
+	def testMaterialXViewDirection( self ) :
+
+		# MaterialX's `viewdirection` is a normalized vector from the camera to the shading
+		# point. MaterialX implements it with OSL's `I`, which points the other way in Cycles
+		# (and isn't normalized in RenderMan), so Gaffer computes it from the camera.
+
+		cameraTransform = imath.M44f().rotate( imath.V3f( 0.2, 0.5, 0 ) ).translate( imath.V3f( 1, 2, 3 ) )
+		forward = cameraTransform.multDirMatrix( imath.V3f( 0, 0, -1 ) )
+
+		for projection in ( "orthographic", "perspective" ) :
+
+			renderer = self.createRenderer( extraOptions = {
+				"cycles:shadingsystem" : IECore.StringData( "OSL" ),
+				"cycles:session:samples" : IECore.IntData( 4 ),
+			} )
+
+			camera = IECoreScene.Camera( parameters = { "resolution" : imath.V2i( 64 ), "projection" : projection } )
+			if projection == "orthographic" :
+				camera.setAperture( imath.V2f( 2 ) )
+			else :
+				# A 90 degree field of view : the camera space ray through screen point
+				# ( x, y ) is ( x, y, -1 ).
+				camera.setFocalLength( 1 )
+				camera.setAperture( imath.V2f( 2 ) )
+			renderer.camera( "testCamera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( cameraTransform )
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "viewDirection{}.exr".format( projection )
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			plane = renderer.object(
+				"/plane",
+				IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -10 ), imath.V2f( 10 ) ) ),
+				renderer.attributes( IECore.CompoundObject( {
+					"mtlx:surface" : IECoreScene.ShaderNetwork(
+						shaders = {
+							"view" : IECoreScene.Shader( "ND_viewdirection_vector3", "shader", { "space" : "world" } ),
+							"color" : IECoreScene.Shader( "ND_convert_vector3_color3", "shader" ),
+							"edf" : IECoreScene.Shader( "ND_uniform_edf", "shader" ),
+							"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+						},
+						connections = [
+							( ( "view", "out" ), ( "color", "in" ) ),
+							( ( "color", "out" ), ( "edf", "color" ) ),
+							( ( "edf", "out" ), ( "surface", "edf" ) ),
+						],
+						output = "surface",
+					)
+				} ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -2 ) ) * cameraTransform )
+
+			renderer.render()
+			del plane
+
+			image = OpenImageIO.ImageBuf( str( fileName ) )
+			for x, y in ( ( 32, 32 ), ( 48, 16 ), ( 8, 56 ) ) :
+				if projection == "orthographic" :
+					expected = forward
+				else :
+					screen = imath.V2f( ( x + 0.5 ) / 32 - 1, 1 - ( y + 0.5 ) / 32 )
+					expected = cameraTransform.multDirMatrix( imath.V3f( screen.x, screen.y, -1 ) ).normalized()
+				pixel = imath.V3f( *image.getpixel( x, y )[:3] )
+				with self.subTest( projection = projection, pixel = ( x, y ) ) :
+					self.assertAlmostEqual( pixel.length(), 1, delta = 0.01 )
+					self.assertTrue( pixel.equalWithAbsError( expected, 0.03 ), "{} != {}".format( pixel, expected ) )
+
 	def testCustomAttributePrecedence( self ) :
 
 		renderer = self.createRenderer()

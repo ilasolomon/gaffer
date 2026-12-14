@@ -693,6 +693,8 @@ const std::vector<std::pair<std::string, std::string>> g_gafferOSLImplementation
 	{ "IM_layer_vdf_genosl", "gaffer/genosl/mx_layer_vdf.osl" },
 	// Backports Cycles 5.2's fix to the `subsurface_bssrdf` closure. Remove with Cycles 5.2.
 	{ "IM_subsurface_bsdf_genosl", "gaffer/genosl/mx_subsurface_bsdf.osl" },
+	// Implemented inline by MaterialX with the renderer's `I`, which renderers define differently.
+	{ "IM_viewdirection_vector3_genosl", "gaffer/genosl/mx_viewdirection_vector3.osl" },
 };
 
 const InternedString g_fileColorspaceParameterName( "file_colorspace" );

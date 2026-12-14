@@ -61,3 +61,17 @@ near-white. Cycles 5.1 also scales the random walk radius by 1/(4pi), which 5.2
 drops for this closure to match MaterialX. The override multiplies the weight by
 the albedo and the radius by 4pi. Remove it when moving to Cycles 5.2 or later,
 which does both itself (with it, the albedo would apply twice).
+
+`viewdirection`
+---------------
+
+`mx_viewdirection_vector3.osl` replaces MaterialX's inline `transform( space, I )`.
+The spec defines `viewdirection` as a normalized vector from the viewer position to
+the shading position, the direction of primary camera rays, independent of
+secondary rays. `I` is none of these reliably : RenderMan's isn't normalized
+(NVIDIA's Teapot ceramic, whose colour depends on |V.N|, rendered 9% darker),
+Cycles' points from the surface to the camera, and in every renderer it is the
+current ray's direction. The override computes the direction from the camera's
+position (`P - point( "camera", 0, 0, 0 )`), or, for an orthographic camera
+(detected because it projects points at two depths on one camera space line to
+the same screen position), the camera's viewing axis.
