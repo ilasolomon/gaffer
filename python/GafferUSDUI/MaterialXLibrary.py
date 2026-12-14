@@ -576,11 +576,6 @@ class _FilesWidget( GafferUI.Widget ) :
 			addButton.clickedSignal().connect( Gaffer.WeakMethod( self.__addClicked ) )
 			reloadAllButton = GafferUI.Button( "Reload All", toolTip = "Load every file again. Edits to their materials are lost." )
 			reloadAllButton.clickedSignal().connect( Gaffer.WeakMethod( self.__reloadAllClicked ) )
-			exportButton = GafferUI.Button(
-				"Export Materials...",
-				toolTip = "Write the library's materials to a `.mtlx` file, or a file per material with `${material}` in its name. Texture paths are written relative to the file."
-			)
-			exportButton.clickedSignal().connect( Gaffer.WeakMethod( self.__exportClicked ) )
 		self.__column.append( buttons )
 
 		node["files"].childAddedSignal().connect( Gaffer.WeakMethod( self.__childrenChanged ) )
@@ -689,6 +684,28 @@ class _FilesWidget( GafferUI.Widget ) :
 		if confirm.waitForConfirmation( parentWindow = self.ancestor( GafferUI.Window ) ) :
 			self.__do( "Reload All", lambda : reloadAll( self.__node ) )
 
+##########################################################################
+# Node Editor widget for exporting, at the end of the Settings tab
+##########################################################################
+
+class _ExportWidget( GafferUI.Widget ) :
+
+	def __init__( self, node, **kw ) :
+
+		column = GafferUI.ListContainer( spacing = 8 )
+		GafferUI.Widget.__init__( self, column, **kw )
+
+		self.__node = node
+		with column :
+			GafferUI.Divider()
+			with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4 ) :
+				GafferUI.Spacer( imath.V2i( 1 ), imath.V2i( 999999, 1 ), parenting = { "expand" : True } )
+				exportButton = GafferUI.Button(
+					"Export Materials...",
+					toolTip = "Write the library's materials to a `.mtlx` file, or a file per material with `${material}` in its name. Texture paths are written relative to the file."
+				)
+				exportButton.clickedSignal().connect( Gaffer.WeakMethod( self.__exportClicked ) )
+
 	def __exportClicked( self, button ) :
 
 		window = self.ancestor( GafferUI.Window )
@@ -711,3 +728,14 @@ class _FilesWidget( GafferUI.Widget ) :
 			GafferUI.ConfirmationDialogue(
 				"MaterialX Materials Exported", text, confirmLabel = "OK", cancelLabel = None
 			).waitForConfirmation( parentWindow = window )
+
+# Registered for all Boxes, so that libraries made by earlier versions get it
+# too. PlugLayout skips custom widgets with an empty type.
+def __exportWidgetType( box ) :
+
+	return "GafferUSDUI.MaterialXLibrary._ExportWidget" if MaterialXUI._helpPage( box ) == "MaterialXLibrary" else ""
+
+Gaffer.Metadata.registerValue( Gaffer.Box, "layout:customWidget:exportMaterials:widgetType", __exportWidgetType )
+Gaffer.Metadata.registerValue( Gaffer.Box, "layout:customWidget:exportMaterials:section", "Settings" )
+# After the plug creator, which Gaffer.BoxUI places at -2.
+Gaffer.Metadata.registerValue( Gaffer.Box, "layout:customWidget:exportMaterials:index", -1 )

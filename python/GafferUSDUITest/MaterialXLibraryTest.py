@@ -601,14 +601,24 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 
 		script = Gaffer.ScriptNode()
 		script["library"] = GafferUSDUI.MaterialXLibrary.create()
+		script["box"] = Gaffer.Box()
+
+		# Last in the library's Settings, after the plug creator, and on no other Box.
+		order = GafferUI.PlugLayout.layoutOrder( script["library"], includeCustomWidgets = True, section = "Settings" )
+		self.assertEqual( order[-1], "exportMaterials" )
+		self.assertNotIn(
+			"exportMaterials",
+			GafferUI.PlugLayout.layoutOrder( script["box"], includeCustomWidgets = True, section = "Settings" )
+		)
+
 		with GafferUI.Window() as window :
-			widget = GafferUSDUI.MaterialXLibrary._FilesWidget( script["library"] )
+			widget = GafferUSDUI.MaterialXLibrary._ExportWidget( script["library"] )
 		window.setVisible( True )
 		self.waitForIdle( 1000 )
 
 		from Qt import QtWidgets
 		buttons = [ b.text() for b in widget._qtWidget().findChildren( QtWidgets.QPushButton ) ]
-		self.assertIn( "Export Materials...", buttons )
+		self.assertEqual( buttons, [ "Export Materials..." ] )
 
 if __name__ == "__main__":
 	unittest.main()
