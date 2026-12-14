@@ -94,9 +94,9 @@ conflict resolutions), and the later commits build on it.
   network; the authored network is unchanged. Layers use Lama's "Fresnel Blend" mode, MaterialX's model.
   A weighted node in the top of a layer is mixed with a clear dielectric rather than scaled with
   `LamaAdd`, which with a connected weight attenuates the base by the weight itself, as if the top were
-  opaque. NVIDIA's Lion renders close to Cycles (7-13% darker). Differences : Lama hides the base under
-  a diffuse in a layer top, where MaterialX lets it show through by the diffuse's albedo; Lama's sheen
-  model differs from both of MaterialX's; anisotropic roughness and `thinfilm_thickness` are ignored with
+  opaque. A diffuse (or other opaque BSDF) in a layer top hides the base by its weight, as the MaterialX
+  specification defines. NVIDIA's Lion renders like Cycles (object mean within 2%; its gold alone is
+  about 13% darker). Differences : Lama's sheen model differs from both of MaterialX's; anisotropic roughness and `thinfilm_thickness` are ignored with
   a warning; constant colour weights (`multiply` by a `color3`) are averaged, connected ones ignored. Other BSDFs
   (`burley_diffuse_bsdf`, `chiang_hair_bsdf`, ...) are left out with a warning.
 - `mtlx:displacement` is used as displacement in Cycles and Arnold. It was a surface shader fallback in
@@ -195,8 +195,18 @@ conflict resolutions), and the later commits build on it.
 - MaterialX `layer` nodes whose top is a `mix` containing a BSDF that isn't layerable (eg. a diffuse
   applied through a mask over a zero-weight dielectric) render in Cycles. Cycles' `layer()` hides
   the whole base when such a closure is in the top, so at render time the layer is distributed over
-  the mix, `mix( layer( fg, base ), layer( bg, base ), m )`, which is exact for MaterialX's albedo
-  scaling. NVIDIA's MaterialX Teapot ceramic rendered nearly black before.
+  the mix, `mix( layer( fg, base ), layer( bg, base ), m )`, which is exact as MaterialX layering is
+  linear in the top. NVIDIA's MaterialX Teapot ceramic rendered nearly black before.
+- MaterialX `layer` nodes whose top is itself a `layer` attenuate the base in Cycles. Cycles doesn't
+  support a layer in the top of another (it asserts against it, in debug builds only), and in release
+  builds the base showed at full strength. At render time `layer( layer( a, b ), c )` is re-associated
+  as `layer( a, layer( b, c ) )`, which is the same under MaterialX's layering. NVIDIA's Lion has this
+  for its dust (a sheen layered over a masked diffuse); its dust mask is small, so it changes little there.
+- RenderMan renders MaterialX `tiledimage` (and other image nodes that stay OSL shaders rather than
+  becoming a `PxrTexture`). Their files are now converted with `txmake` too: RenderMan's OSL `texture()`
+  returned black for other images, without an error. Their unconnected `texcoord` reads the `st` primvar
+  (Gaffer's `uv`), as Cycles reads `uv`; the OSL default rendered black too. NVIDIA's Lion has a tiled
+  cracks normal map, which made its gold about 30% darker than in Cycles.
 - Cycles converts the textures of MaterialX image nodes to tiled, MIP-mapped `.tx` copies at render
   time (OSL mode only), with OpenImageIO's `make_texture()`, as RenderMan does with `txmake`. OSL reads
   plain images (PNG, scanline EXR...) in emulated tiles, decoding much of the file again each time :

@@ -107,6 +107,10 @@ const InternedString g_outDotwParameter( "out.w" );
 const InternedString g_resultParameter( "result" );
 const InternedString g_attributeParameter( "attribute" );
 const InternedString g_UVParameter( "UV" );
+const InternedString g_varnameParameter( "varname" );
+const InternedString g_typeParameter( "type" );
+const InternedString g_resultRParameter( "resultR" );
+const InternedString g_resultGParameter( "resultG" );
 const InternedString g_surfaceParameter( "surface" );
 const InternedString g_opacityModeParameter( "opacityMode" );
 
@@ -600,7 +604,13 @@ void remapUnknownOutputs( ShaderNetwork *network, const InternedString &handle, 
 // rather than the mesh's UVs, so we connect a native Cycles `uvmap` node instead. This also
 // matches the SVM backend, where the native `image_texture` uses the default UVs whenever its
 // `vector` input is unconnected. Like it, an unconnected input's value is ignored.
-void addDefaultUVReaders( ShaderNetwork *network, const bool usdNodes )
+//
+// RenderMan's `u` and `v` are the surface parameterisation too (per face, for meshes), so
+// there we read the `st` primvar (Gaffer's `uv`) with a `PxrPrimvar`, and combine its two
+// components into the `vector2` with a MaterialX `combine2`, converted with the rest below.
+// This mattered for `ND_tiledimage`, which RenderMan doesn't convert to a native `PxrTexture`
+// as it does `ND_image` : the cracks normal map of NVIDIA's Lion pointed in arbitrary directions.
+void addDefaultUVReaders( ShaderNetwork *network, const bool usdNodes, const InternedString &renderer )
 {
 	const UV0InputMap &inputMap = uv0Inputs();
 
@@ -638,10 +648,24 @@ void addDefaultUVReaders( ShaderNetwork *network, const bool usdNodes )
 				continue;
 			}
 
-			ShaderPtr uvMap = new Shader( "uvmap", "cycles:shader" );
-			uvMap->parameters()[g_attributeParameter] = new StringData( "uv" );
-			const InternedString uvMapHandle = network->addShader( handle.string() + "DefaultUV", std::move( uvMap ) );
-			network->addConnection( { { uvMapHandle, g_UVParameter }, { handle, parameterName } } );
+			if( renderer == g_cyclesRendererName )
+			{
+				ShaderPtr uvMap = new Shader( "uvmap", "cycles:shader" );
+				uvMap->parameters()[g_attributeParameter] = new StringData( "uv" );
+				const InternedString uvMapHandle = network->addShader( handle.string() + "DefaultUV", std::move( uvMap ) );
+				network->addConnection( { { uvMapHandle, g_UVParameter }, { handle, parameterName } } );
+			}
+			else
+			{
+				ShaderPtr primvar = new Shader( "PxrPrimvar", "osl:shader" );
+				primvar->parameters()[g_varnameParameter] = new StringData( "st" );
+				primvar->parameters()[g_typeParameter] = new StringData( "float2" );
+				const InternedString primvarHandle = network->addShader( handle.string() + "DefaultST", std::move( primvar ) );
+				const InternedString combineHandle = network->addShader( handle.string() + "DefaultUV", new Shader( "ND_combine2_vector2", "mtlx:shader" ) );
+				network->addConnection( { { primvarHandle, g_resultRParameter }, { combineHandle, g_in1Parameter } } );
+				network->addConnection( { { primvarHandle, g_resultGParameter }, { combineHandle, g_in2Parameter } } );
+				network->addConnection( { { combineHandle, g_outParameter }, { handle, parameterName } } );
+			}
 
 			IECore::msg(
 				IECore::Msg::Debug, "IECoreMaterialX::ShaderNetworkAlgo",
@@ -1020,9 +1044,9 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 		IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( network, g_mtlxPrefix );
 	}
 
-	if( renderer == g_cyclesRendererName )
+	if( renderer == g_cyclesRendererName || renderer == g_rendermanRendererName )
 	{
-		addDefaultUVReaders( network, usdNodes );
+		addDefaultUVReaders( network, usdNodes, renderer );
 	}
 
 	addColorTransforms( network, usdNodes );

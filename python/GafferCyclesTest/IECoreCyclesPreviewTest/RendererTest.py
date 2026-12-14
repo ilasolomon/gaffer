@@ -2596,6 +2596,81 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertGreater( color.r, 0.05 )
 		self.assertGreater( color.b, 0.05 )
 
+	def testMaterialXLayerInLayerTop( self ) :
+
+		# Cycles doesn't support a layer in the top of another layer, and then doesn't
+		# attenuate the base at all. NVIDIA's Lion layers dust, a sheen layered over a
+		# masked diffuse, over its gold, so the layers are re-associated at render time.
+		# With the diffuse at half coverage, half of the base must show.
+
+		def surface( dust ) :
+
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+				"base" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader", { "color" : imath.Color3f( 0, 0, 1 ) } ),
+			}
+			connections = [ ( ( "layer" if dust else "base", "out" ), ( "surface", "bsdf" ) ) ]
+			if dust :
+				shaders.update( {
+					"layer" : IECoreScene.Shader( "ND_layer_bsdf", "shader" ),
+					"dust" : IECoreScene.Shader( "ND_layer_bsdf", "shader" ),
+					"sheen" : IECoreScene.Shader( "ND_sheen_bsdf", "shader", { "color" : imath.Color3f( 1, 0, 0 ), "weight" : 0.5 } ),
+					"mix" : IECoreScene.Shader( "ND_mix_bsdf", "shader", { "mix" : 0.5 } ),
+					"diffuse" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader", { "color" : imath.Color3f( 1, 0, 0 ) } ),
+					"dummy" : IECoreScene.Shader( "ND_dielectric_bsdf", "shader", { "weight" : 0.0, "ior" : 1.0 } ),
+				} )
+				connections += [
+					( ( "diffuse", "out" ), ( "mix", "fg" ) ),
+					( ( "dummy", "out" ), ( "mix", "bg" ) ),
+					( ( "sheen", "out" ), ( "dust", "top" ) ),
+					( ( "mix", "out" ), ( "dust", "base" ) ),
+					( ( "dust", "out" ), ( "layer", "top" ) ),
+					( ( "base", "out" ), ( "layer", "base" ) ),
+				]
+
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = "surface" )
+
+		def render( dust ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+
+			camera = IECoreScene.Camera()
+			camera.setResolution( imath.V2i( 16 ) )
+			camera.setProjection( "orthographic" )
+			renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+			renderer.option( "camera", IECore.StringData( "camera" ) )
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			plane = renderer.object(
+				"/plane", IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : surface( dust ) } ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "light" : IECoreScene.Shader( "distant_light", "cycles:light", { "exposure" : 0.0, "angle" : 0.0 } ) },
+						output = "light",
+					)
+				} ) )
+			)
+			light.transform( imath.M44f() )
+
+			renderer.render()
+			del plane, light, renderer
+
+			return imath.Color3f( *OpenImageIO.ImageBuf( fileName ).getpixel( 8, 8 )[:3] )
+
+		base = render( dust = False )
+		dusty = render( dust = True )
+		self.assertGreater( base.b, 0.1 )
+		self.assertGreater( dusty.r, 0.05 )
+		self.assertAlmostEqual( dusty.b / base.b, 0.5, delta = 0.05 )
+
 	def testMaterialXNormalMapAndBumpOrientation( self ) :
 
 		# A MaterialX normal map tilts the normal along +U for +X, and along +V

@@ -960,6 +960,8 @@ class RendererTest( GafferTest.TestCase ) :
 			( "exr", "ND_image_color3", "emission_color" ),
 			( "png", "ND_image_color3", "emission_color" ),
 			( "exr", "ND_image_float", "emission" ),
+			# Stays an OSL shader rather than becoming a `PxrTexture`.
+			( "png", "ND_tiledimage_color3", "emission_color" ),
 		] :
 			with self.subTest( extension = extension, imageShader = imageShader ) :
 
@@ -999,6 +1001,70 @@ class RendererTest( GafferTest.TestCase ) :
 				self.assertEqual(
 					len( list( cache.glob( "*/grey.{}.tex".format( extension ) ) ) ), 1
 				)
+
+	def testMaterialXTiledImageUVs( self ) :
+
+		# `ND_tiledimage` stays an OSL shader, whose unconnected `texcoord` would read
+		# OSL's `u` and `v`. Those aren't the mesh's UVs in RenderMan, so the `st` primvar
+		# is connected instead. A texture of four colours over a plane of 3x3 faces must
+		# show once, with each colour in its own quarter, as in Cycles.
+
+		cache = self.temporaryDirectory() / "textureCache"
+		os.environ["GAFFERRENDERMAN_TEXTURE_CACHE"] = str( cache )
+
+		colors = { ( 0, 0 ) : ( 1, 0, 0 ), ( 1, 0 ) : ( 0, 1, 0 ), ( 0, 1 ) : ( 0, 0, 1 ), ( 1, 1 ) : ( 1, 1, 1 ) }
+		texture = self.temporaryDirectory() / "quarters.png"
+		image = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 2, 2, 3, OpenImageIO.FLOAT ) )
+		for ( x, y ), color in colors.items() :
+			image.setpixel( x, y, color )
+		image.write( str( texture ) )
+
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			self.renderer,
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+		)
+
+		camera = IECoreScene.Camera(
+			parameters = {
+				"resolution" : imath.V2i( 64 ),
+				"projection" : "orthographic",
+				"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) ),
+			}
+		)
+		renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+		renderer.option( "camera", IECore.StringData( "camera" ) )
+
+		fileName = str( self.temporaryDirectory() / "test.exr" )
+		renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+		renderer.object(
+			"plane",
+			IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) ), imath.V2i( 3 ) ),
+			renderer.attributes( IECore.CompoundObject( {
+				"mtlx:surface" : IECoreScene.ShaderNetwork(
+					shaders = {
+						"image" : IECoreScene.Shader( "ND_tiledimage_color3", "shader", { "file" : str( texture ), "filtertype" : "closest" } ),
+						"edf" : IECoreScene.Shader( "ND_uniform_edf", "shader" ),
+						"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+					},
+					connections = [
+						( ( "image", "out" ), ( "edf", "color" ) ),
+						( ( "edf", "out" ), ( "surface", "edf" ) ),
+					],
+					output = "surface",
+				),
+			} ) )
+		).transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+		renderer.render()
+		del renderer
+
+		# The image's first row is at the top, which is V = 1 in MaterialX.
+		image = OpenImageIO.ImageBuf( fileName )
+		for ( x, y ), color in colors.items() :
+			pixel = image.getpixel( 16 + 32 * x, 16 + 32 * y )
+			for channel in range( 3 ) :
+				self.assertAlmostEqual( pixel[channel], color[channel], delta = 0.02, msg = f"quarter {x}, {y}" )
 
 	def testMaterialXDisplacement( self ) :
 

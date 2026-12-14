@@ -953,12 +953,42 @@ const vector<tuple<InternedString, InternedString, bool>> g_textureParameters = 
 	{ "PxrDomeLight", "lightColorMap", true },
 };
 
+// True for the parameters of MaterialX OSL shaders (from `IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes()`)
+// that name a texture file : `file` on `tiledimage`, `hextiledimage` and so on, and `filex`, `filey`
+// and `filez` on `triplanarprojection`. RenderMan's OSL `texture()` returns black for anything that
+// isn't made by `txmake`, without an error. `ND_image` becomes a native `PxrTexture`, but the others
+// stay as OSL.
+bool isMtlxTextureParameter( const Shader *shader, InternedString parameterName )
+{
+	return
+		shader->getName().find( "/__mtlx/__ND_" ) != string::npos &&
+		boost::starts_with( parameterName.string(), "file" )
+	;
+}
+
 void convertTextures( ShaderNetwork *network )
 {
 	vector<pair<InternedString, ShaderPtr>> newShaders;
 	for( const auto &[handle, shader] : network->shaders() )
 	{
 		ShaderPtr newShader;
+		for( const auto &[parameterName, value] : shader->parameters() )
+		{
+			const auto fileName = runTimeCast<const StringData>( value.get() );
+			if( !fileName || fileName->readable().empty() || !isMtlxTextureParameter( shader.get(), parameterName ) )
+			{
+				continue;
+			}
+			const string texture = TextureAlgo::textureFileName( fileName->readable(), /* environment = */ false );
+			if( texture != fileName->readable() )
+			{
+				if( !newShader )
+				{
+					newShader = shader->copy();
+				}
+				newShader->parameters()[parameterName] = new StringData( texture );
+			}
+		}
 		for( const auto &[shaderName, parameterName, environment] : g_textureParameters )
 		{
 			if( shader->getName() != shaderName.string() )

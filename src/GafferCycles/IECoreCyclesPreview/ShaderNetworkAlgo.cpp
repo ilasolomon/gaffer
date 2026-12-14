@@ -1963,15 +1963,29 @@ void expandMtlxBump( ShaderNetwork *network )
 	}
 }
 
-// MaterialX layers a `top` BSDF over a `base` by albedo scaling, `base * ( 1 - albedo( top ) ) + top`,
-// which is linear in the top. Cycles' `layer()` closure instead hides the base entirely when the
-// top contains a closure that isn't layerable in Cycles, such as a diffuse, however small its
-// weight. Assets mix such a BSDF with a dielectric of zero weight to apply it through a mask
-// (eg. stains or dust over a glaze), and in Cycles the base then disappears everywhere. As
-// albedo scaling is linear in the top, we distribute the layer over the mix instead :
-// `layer( mix( fg, bg, m ), base )` becomes `mix( layer( fg, base ), layer( bg, base ), m )`.
-// Where the mask is zero, only the layer of the dielectric remains, which shows the base.
-void distributeMtlxLayerOverMix( ShaderNetwork *network )
+// MaterialX layers a `top` BSDF over a `base` as `top + base * T( top )`, where `T` is the
+// top's vertical-layering transmittance, and `mix` mixes both responses and transmittances
+// linearly. Cycles' `layer()` closure supports less than this, so two cases are rewritten
+// at render time into equivalent graphs that Cycles does support :
+//
+// - A `mix` in the top containing a closure that isn't layerable in Cycles, such as a
+//   diffuse : Cycles then hides the base entirely, however small the closure's weight.
+//   Assets mix such a BSDF with a dielectric of zero weight to apply it through a mask
+//   (eg. stains or dust over a glaze), and in Cycles the base then disappears everywhere.
+//   As layering is linear in the top, the layer is distributed over the mix :
+//   `layer( mix( fg, bg, m ), base )` becomes `mix( layer( fg, base ), layer( bg, base ), m )`.
+//   Where the mask is zero, only the layer of the dielectric remains, which shows the base.
+//
+// - A `layer` in the top : Cycles doesn't support layers in the top of another layer
+//   (`kernel/osl/osl.h` asserts against it, in debug builds only), and in release builds
+//   the base then isn't attenuated by the top at all. NVIDIA's Lion layers dust, itself
+//   a sheen layered over a masked diffuse, over its gold and glaze, which showed at full
+//   strength through the dust. Layering is associative, so
+//   `layer( layer( a, b ), c )` becomes `layer( a, layer( b, c ) )` : both are
+//   `a + T( a ) * ( b + T( b ) * c )`.
+//
+// Each rewrite can expose the other case, so both are repeated until nothing changes.
+void restructureMtlxLayers( ShaderNetwork *network )
 {
 	static const InternedString g_layerBSDF( "ND_layer_bsdf" );
 	static const InternedString g_mixBSDF( "ND_mix_bsdf" );
@@ -1992,7 +2006,54 @@ void distributeMtlxLayerOverMix( ShaderNetwork *network )
 		return g_layerable.count( network->getShader( source.shader )->getName() ) > 0;
 	};
 
-	// Each pass may create layers whose top is itself a mix, so repeat until nothing changes.
+	// Removes `handle` if nothing uses it any more.
+	auto removeIfUnused = [&] ( InternedString handle ) {
+		if( network->outputConnections( handle ).empty() && network->getOutput().shader != handle )
+		{
+			network->removeShader( handle );
+		}
+	};
+
+	// `layer( layer( a, b ), c )` -> `layer( a, layer( b, c ) )`. The inner layer may be used
+	// elsewhere too, so it is left as it is, and a new layer of `b` over `c` is made.
+	auto reassociateLayer = [&] ( InternedString handle, const ShaderNetwork::Parameter &topInput, const ShaderNetwork::Parameter &baseInput ) {
+		const ShaderNetwork::Parameter a = network->input( { topInput.shader, g_top } );
+		const ShaderNetwork::Parameter b = network->input( { topInput.shader, g_base } );
+
+		network->removeConnection( { topInput, { handle, g_top } } );
+		if( baseInput )
+		{
+			network->removeConnection( { baseInput, { handle, g_base } } );
+		}
+
+		// A missing top passes everything on, and a missing base adds nothing.
+		ShaderNetwork::Parameter newBase = baseInput;
+		if( b && baseInput )
+		{
+			const InternedString bOverC = network->addShader(
+				handle.string() + "Base", new Shader( g_layerBSDF.string(), network->getShader( handle )->getType() )
+			);
+			network->addConnection( { b, { bOverC, g_top } } );
+			network->addConnection( { baseInput, { bOverC, g_base } } );
+			newBase = { bOverC, g_outParameter };
+		}
+		else if( b )
+		{
+			newBase = b;
+		}
+
+		if( a )
+		{
+			network->addConnection( { a, { handle, g_top } } );
+		}
+		if( newBase )
+		{
+			network->addConnection( { newBase, { handle, g_base } } );
+		}
+
+		removeIfUnused( topInput.shader );
+	};
+
 	bool changed = true;
 	while( changed )
 	{
@@ -2008,14 +2069,29 @@ void distributeMtlxLayerOverMix( ShaderNetwork *network )
 
 		for( const auto &handle : layers )
 		{
+			if( !network->getShader( handle ) )
+			{
+				// Removed as unused earlier in this pass.
+				continue;
+			}
 			const ShaderNetwork::Parameter topInput = network->input( { handle, g_top } );
 			const ShaderNetwork::Parameter baseInput = network->input( { handle, g_base } );
-			if( !topInput || !baseInput )
+			if( !topInput )
 			{
+				continue;
+			}
+			if( network->getShader( topInput.shader )->getName() == g_layerBSDF.string() )
+			{
+				reassociateLayer( handle, topInput, baseInput );
+				changed = true;
 				continue;
 			}
 			const Shader *mix = network->getShader( topInput.shader );
 			if( mix->getName() != g_mixBSDF.string() )
+			{
+				continue;
+			}
+			if( !baseInput )
 			{
 				continue;
 			}
@@ -2061,10 +2137,7 @@ void distributeMtlxLayerOverMix( ShaderNetwork *network )
 			}
 
 			// Remove the old mix if nothing else uses it.
-			if( network->outputConnections( topInput.shader ).empty() && network->getOutput().shader != topInput.shader )
-			{
-				network->removeShader( topInput.shader );
-			}
+			removeIfUnused( topInput.shader );
 			changed = true;
 		}
 	}
@@ -2560,7 +2633,7 @@ ConstCompoundObjectPtr IECoreCycles::ShaderNetworkAlgo::convertUSDMeshLightAttri
 void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderNetwork, bool convertTextures )
 {
 	expandMtlxBump( shaderNetwork );
-	distributeMtlxLayerOverMix( shaderNetwork );
+	restructureMtlxLayers( shaderNetwork );
 	convertMtlxVectorDisplacement( shaderNetwork );
 
 	// Must convert these first.
