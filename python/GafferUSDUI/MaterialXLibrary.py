@@ -290,7 +290,7 @@ def importFiles( fileNames = None, parentWindow = None ) :
 			return None
 
 	box = create()
-	for name in ( "material1", "material1Assignment", "material1Surface" ) :
+	for name in ( "material1", "material1Assignment", "material1Surface", "material1DisplacementAssignment", "material1Displacement" ) :
 		box.removeChild( box[name] )
 	addFiles( box, fileNames )
 	return box

@@ -71,6 +71,12 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		self.assertEqual( library["out"].attributes( "/mtl/material1" )["usd:schemaType"], IECore.StringData( "Material" ) )
 		self.assertIn( "mtlx:surface", library["out"].attributes( "/mtl/material1" ) )
 
+		# The displacement assignment is there, off until turned on.
+		self.assertNotIn( "mtlx:displacement", library["out"].attributes( "/mtl/material1" ) )
+		library["material1DisplacementAssignment"]["enabled"].setValue( True )
+		self.assertEqual( library["out"].attributes( "/mtl/material1" )["mtlx:displacement"].outputShader().name, "ND_displacement_float" )
+		library["material1DisplacementAssignment"]["enabled"].setValue( False )
+
 		# Materials are added inside the Box, as a user would.
 		library["material1Surface"]["parameters"]["base_color"].setValue( imath.Color3f( 1, 0, 0 ) )
 		library["material1"]["name"].setValue( "red" )
