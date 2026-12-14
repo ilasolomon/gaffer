@@ -35,7 +35,10 @@
 ##########################################################################
 
 
+import imath
+
 import Gaffer
+import GafferUI
 import GafferUSD
 
 Gaffer.Metadata.registerNode(
@@ -65,6 +68,9 @@ Gaffer.Metadata.registerNode(
 	"noduleLayout:customGadget:addButtonBottom:visible", False,
 	"noduleLayout:customGadget:addButtonLeft:visible", False,
 	"noduleLayout:customGadget:addButtonRight:visible", False,
+
+	"layout:customWidget:upstreamChanged:widgetType", "GafferUSDUI.EditMaterialUI._UpstreamChangedWidget",
+	"layout:customWidget:upstreamChanged:index", 3,
 
 	plugs = {
 
@@ -130,3 +136,55 @@ Gaffer.Metadata.registerNode(
 	}
 
 )
+
+## Shows a warning when the upstream material has changed since it was
+# loaded, for EditMaterial and EditMaterials nodes, which have an
+# `upstreamChanged()` method. Hidden otherwise.
+class _UpstreamChangedWidget( GafferUI.PlugValueWidget ) :
+
+	def __init__( self, node, **kw ) :
+
+		# Only the row inside is hidden, as hidden widgets aren't updated.
+		column = GafferUI.ListContainer()
+
+		# The output depends on the input and on everything inside, so it is
+		# dirtied by upstream changes and by loading.
+		GafferUI.PlugValueWidget.__init__( self, column, node["out"], **kw )
+
+		with column :
+			self.__row = GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4 )
+			with self.__row :
+				GafferUI.Spacer( imath.V2i( GafferUI.PlugWidget.labelWidth() - 20, 1 ), imath.V2i( GafferUI.PlugWidget.labelWidth() - 20, 1 ) )
+				GafferUI.Image( "warningSmall.png" )
+				self.__label = GafferUI.Label()
+
+		self.__row.setVisible( False )
+
+	## The warning shown, or "" if there is none.
+	def text( self ) :
+
+		return self.__label.getText() if self.__row.getVisible() else ""
+
+	def _auxiliaryPlugs( self, plug ) :
+
+		node = plug.node()
+		return [ node["location"] ] if "location" in node else []
+
+	@staticmethod
+	def _valuesForUpdate( plugs, auxiliaryPlugs ) :
+
+		node = next( iter( plugs ) ).node()
+		return [ node.upstreamChanged() ]
+
+	def _updateFromValues( self, values, exception ) :
+
+		changed = values[0] if values and exception is None else False
+		if isinstance( changed, list ) :
+			text = "Changed upstream since loaded : {}. Reload them to update (edits are lost).".format(
+				", ".join( n.getName() for n in changed )
+			)
+		else :
+			text = "Changed upstream since loaded. Load from Upstream to update (edits are lost)."
+
+		self.__label.setText( text )
+		self.__row.setVisible( bool( changed ) )

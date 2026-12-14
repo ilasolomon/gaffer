@@ -65,6 +65,8 @@ class EditMaterial( Gaffer.Box ) :
 		self["loadFromUpstream"] = Gaffer.Plug()
 		self["out"] = GafferScene.ScenePlug( direction = Gaffer.Plug.Direction.Out )
 		self["out"].setInput( self["in"] )
+		# A hash of the networks as loaded, to tell when they change upstream.
+		self["__upstreamHash"] = Gaffer.StringPlug()
 
 	## The MaterialX shader network attributes at `location` in the input
 	# scene, as `{ attributeName : ShaderNetwork }`. Raises if the location is
@@ -92,11 +94,28 @@ class EditMaterial( Gaffer.Box ) :
 
 		return networks
 
+	## True if the upstream networks at `location` differ from those last
+	# loaded, or can no longer be found. False if nothing was loaded yet.
+	# Edits made inside the node don't count.
+	def upstreamChanged( self ) :
+
+		loaded = self["__upstreamHash"].getValue()
+		if not loaded :
+			return False
+
+		try :
+			networks = self.upstreamNetworks()
+		except RuntimeError :
+			return True
+
+		return self.__networksHash( networks ) != loaded
+
 	## Replaces the nodes inside with a copy of the upstream networks at
 	# `location`. Edits made since the last call are lost.
 	def loadFromUpstream( self ) :
 
 		networks = self.upstreamNetworks()
+		self["__upstreamHash"].setValue( self.__networksHash( networks ) )
 
 		for child in list( self.children( Gaffer.Node ) ) :
 			self.removeChild( child )
@@ -389,6 +408,15 @@ class EditMaterial( Gaffer.Box ) :
 			if shuffle is not None :
 				self.__setPosition( shuffle, imath.V2f( 45, -12 * i + 6 ) )
 		self.__setPosition( self["Bypass"], imath.V2f( 90, 0 ) )
+
+	@staticmethod
+	def __networksHash( networks ) :
+
+		h = IECore.MurmurHash()
+		for name, network in networks.items() :
+			h.append( name )
+			h.append( network.hash() )
+		return h.toString()
 
 	## The node graph a shader handle belongs to, or "" for none. Handles of
 	# shaders in USD NodeGraph prims are prefixed by the prim's path within the

@@ -69,6 +69,9 @@ Gaffer.Metadata.registerNode(
 	"noduleLayout:customGadget:addButtonLeft:visible", False,
 	"noduleLayout:customGadget:addButtonRight:visible", False,
 
+	"layout:customWidget:upstreamChanged:widgetType", "GafferUSDUI.EditMaterialUI._UpstreamChangedWidget",
+	"layout:customWidget:upstreamChanged:index", 2,
+
 	plugs = {
 
 		"*" : {

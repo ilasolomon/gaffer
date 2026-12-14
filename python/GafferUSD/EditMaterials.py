@@ -129,6 +129,12 @@ class EditMaterials( Gaffer.Box ) :
 		self.__layout()
 		return result
 
+	## The EditMaterial nodes whose upstream materials changed since they
+	# were loaded.
+	def upstreamChanged( self ) :
+
+		return [ n for n in self.editMaterials() if n.upstreamChanged() ]
+
 	## Loads every material from upstream again, discarding the edits.
 	def reloadAll( self ) :
 

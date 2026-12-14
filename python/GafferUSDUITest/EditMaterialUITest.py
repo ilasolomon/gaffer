@@ -35,9 +35,15 @@
 ##########################################################################
 
 
+import time
 import unittest
 
+import imath
+
+import IECore
+
 import Gaffer
+import GafferScene
 import GafferUI
 import GafferUITest
 import GafferUSD
@@ -61,6 +67,56 @@ class EditMaterialUITest( GafferUITest.TestCase ) :
 
 		Gaffer.Metadata.registerValue( node, "noduleLayout:customGadget:addButtonLeft:visible", True )
 		self.assertTrue( visible( "Left" ) )
+
+	def testUpstreamChangedWidget( self ) :
+
+		fileName = self.temporaryDirectory() / "material.usda"
+		with open( fileName, "w" ) as f :
+			f.write( """#usda 1.0
+def Material "red"
+{
+	token outputs:mtlx:surface.connect = </red/unlit.outputs:out>
+	def Shader "unlit"
+	{
+		uniform token info:id = "ND_surface_unlit"
+		token outputs:out
+	}
+}
+""" )
+
+		script = Gaffer.ScriptNode()
+		script["reader"] = GafferScene.SceneReader()
+		script["reader"]["fileName"].setValue( fileName )
+		script["filter"] = GafferScene.PathFilter()
+		script["filter"]["paths"].setValue( IECore.StringVectorData( [ "/red" ] ) )
+		script["tweaks"] = GafferScene.ShaderTweaks()
+		script["tweaks"]["in"].setInput( script["reader"]["out"] )
+		script["tweaks"]["filter"].setInput( script["filter"]["out"] )
+		script["tweaks"]["shader"].setValue( "mtlx:surface" )
+		script["tweaks"]["tweaks"].addChild( Gaffer.TweakPlug( "unlit.emission", 0.5, mode = Gaffer.TweakPlug.Mode.Create ) )
+		script["tweaks"]["enabled"].setValue( False )
+		script["edit"] = GafferUSD.EditMaterial()
+		script["edit"]["in"].setInput( script["tweaks"]["out"] )
+		script["edit"]["location"].setValue( "/red" )
+		script["edit"].loadFromUpstream()
+
+		with GafferUI.Window() as window :
+			widget = GafferUSDUI.EditMaterialUI._UpstreamChangedWidget( script["edit"] )
+		window.setVisible( True )
+
+		def waitForText( expected ) :
+			deadline = time.time() + 5
+			while time.time() < deadline :
+				self.waitForIdle( 100 )
+				if expected( widget.text() ) :
+					return
+			self.fail( "Unexpected text : {}".format( widget.text() ) )
+
+		waitForText( lambda t : t == "" )
+		script["tweaks"]["enabled"].setValue( True )
+		waitForText( lambda t : t.startswith( "Changed upstream since loaded" ) )
+		script["edit"].loadFromUpstream()
+		waitForText( lambda t : t == "" )
 
 if __name__ == "__main__":
 	unittest.main()

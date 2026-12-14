@@ -432,6 +432,68 @@ def Scope "mtl"
 			[ "constant", "mix_rock_mat", "noise_rock_mat", "surface_rock_mat" ]
 		)
 
+	def testUpstreamChanged( self ) :
+
+		script = Gaffer.ScriptNode()
+		script["reader"] = self.__scene()
+		script["tweaks"] = GafferScene.ShaderTweaks()
+		script["tweaks"]["in"].setInput( script["reader"]["out"] )
+		script["filter"] = GafferScene.PathFilter()
+		script["filter"]["paths"].setValue( IECore.StringVectorData( [ "/mtl/red" ] ) )
+		script["tweaks"]["filter"].setInput( script["filter"]["out"] )
+		script["tweaks"]["shader"].setValue( "mtlx:surface" )
+		script["tweaks"]["tweaks"].addChild( Gaffer.TweakPlug( "surface.base", 0.5 ) )
+		tweak = script["tweaks"]["tweaks"][0]
+		tweak["enabled"].setValue( False )
+
+		script["edit"] = GafferUSD.EditMaterial()
+		edit = script["edit"]
+		edit["in"].setInput( script["tweaks"]["out"] )
+		edit["location"].setValue( "/mtl/red" )
+		self.assertFalse( edit.upstreamChanged() )
+
+		edit.loadFromUpstream()
+		self.assertFalse( edit.upstreamChanged() )
+
+		# Edits inside don't count.
+		edit["surface"]["parameters"]["base"].setValue( 0.25 )
+		self.assertFalse( edit.upstreamChanged() )
+
+		# Upstream changes do, until loaded again.
+		tweak["enabled"].setValue( True )
+		self.assertTrue( edit.upstreamChanged() )
+		tweak["enabled"].setValue( False )
+		self.assertFalse( edit.upstreamChanged() )
+		tweak["enabled"].setValue( True )
+
+		# What was loaded is kept when saved.
+		script2 = Gaffer.ScriptNode()
+		script2.execute( script.serialise() )
+		self.assertTrue( script2["edit"].upstreamChanged() )
+		script2["tweaks"]["tweaks"][0]["enabled"].setValue( False )
+		self.assertFalse( script2["edit"].upstreamChanged() )
+
+		edit.loadFromUpstream()
+		self.assertFalse( edit.upstreamChanged() )
+
+		# So does the location going away, or changing.
+		edit["location"].setValue( "/mtl/none" )
+		self.assertTrue( edit.upstreamChanged() )
+		edit["location"].setValue( "/mtl/red" )
+		self.assertFalse( edit.upstreamChanged() )
+		script["reader"]["fileName"].setValue( "" )
+		self.assertTrue( edit.upstreamChanged() )
+
+		# Undoing a load restores what was loaded before.
+		script["reader"]["fileName"].setValue( script2["reader"]["fileName"].getValue() )
+		tweak["enabled"].setValue( False )
+		self.assertTrue( edit.upstreamChanged() )
+		with Gaffer.UndoScope( script ) :
+			edit.loadFromUpstream()
+		self.assertFalse( edit.upstreamChanged() )
+		script.undo()
+		self.assertTrue( edit.upstreamChanged() )
+
 	def testErrors( self ) :
 
 		reader = self.__scene()

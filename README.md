@@ -199,6 +199,9 @@ conflict resolutions), and the later commits build on it.
   name that DCCs append, eg. `_teapot_ceramic`) are shown without it, through a new `nodeGadget:label`
   node metadata that the GraphEditor shows instead of the name ; the names, and so the exported shader
   names, are kept.
+  The node remembers what it loaded : when the material changes upstream (or goes away), the Node
+  Editor shows "Changed upstream since loaded", and `upstreamChanged()` returns True. Edits inside
+  don't count. EditMaterials lists its materials that changed.
   It can be disabled (Ctrl+D, or the node's Disable menu item) : an internal Switch driven by its `enabled`
   plug then passes the input scene through, like a BoxOut pass-through. Nodes loaded before this change
   get the bypass at their next load.

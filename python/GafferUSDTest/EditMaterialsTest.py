@@ -198,6 +198,30 @@ class EditMaterialsTest( GafferSceneTest.SceneTestCase ) :
 		self.assertEqual( len( script["edit"].children( Gaffer.Node ) ), 0 )
 		self.assertScenesEqual( script["edit"]["out"], script["reader"]["out"] )
 
+	def testUpstreamChanged( self ) :
+
+		script = self.__scene()
+		script["tweaks"] = GafferScene.ShaderTweaks()
+		script["tweaks"]["in"].setInput( script["reader"]["out"] )
+		script["filter"] = GafferScene.PathFilter()
+		script["filter"]["paths"].setValue( IECore.StringVectorData( [ "/mtl/blue" ] ) )
+		script["tweaks"]["filter"].setInput( script["filter"]["out"] )
+		script["tweaks"]["shader"].setValue( "mtlx:surface" )
+		script["tweaks"]["tweaks"].addChild( Gaffer.TweakPlug( "unlit.emission_color", imath.Color3f( 1 ) ) )
+		script["tweaks"]["enabled"].setValue( False )
+		script["edit"]["in"].setInput( script["tweaks"]["out"] )
+
+		edit = script["edit"]
+		self.assertEqual( edit.upstreamChanged(), [] )
+		edit.addMaterials( [ "/mtl/red", "/mtl/blue" ] )
+		self.assertEqual( edit.upstreamChanged(), [] )
+
+		script["tweaks"]["enabled"].setValue( True )
+		self.assertEqual( edit.upstreamChanged(), [ edit["blue"] ] )
+
+		edit.reloadAll()
+		self.assertEqual( edit.upstreamChanged(), [] )
+
 	def testSerialisation( self ) :
 
 		script = self.__scene()
