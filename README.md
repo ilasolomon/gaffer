@@ -271,6 +271,10 @@ conflict resolutions), and the later commits build on it.
   ImageEngine/cortex#1453 (texture colour spaces), #1521 (Material prims and bindings) and #1530
   (GeomSubsets) on top. Texture colour spaces from USD files need it, and so do per-face-set
   materials (GeomSubsets in the `materialBind` family), which render in Cycles, Arnold and RenderMan.
+  It also writes only the MaterialX inputs that differ from their node definition's defaults (from
+  USD's Sdr registry) and aren't connected, so an exported EditMaterial holds what was changed rather
+  than every input. Inputs MaterialX fills from the geometry (`texcoord`, `normal`, `tangent`), which
+  have no default, are no longer written as zero constants.
 - Build with `MATERIALX_ROOT` set, running SCons with a Python that has MaterialX's Python bindings
   (eg. the dependency bundle's), because `SConstruct` generates the OSL shaders.
 - Tested on Linux only, with the Cortex 10.7.4.0 `linux-platform25` dependency bundle (Cycles 5.1.0,
