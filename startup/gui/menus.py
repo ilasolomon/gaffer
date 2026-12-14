@@ -571,6 +571,11 @@ nodeMenu.append( "/USD/Promote Instances", GafferUSD.PromotePointInstances, sear
 # MaterialX nodes : the material tools, then the shaders by category.
 
 nodeMenu.append( "/MaterialX/Material Library", GafferUSDUI.MaterialXLibrary.create, searchText = "MaterialXLibrary" )
+nodeMenu.append(
+	"/MaterialX/Import MaterialX File...",
+	lambda menu : GafferUSDUI.MaterialXLibrary.importFile( parentWindow = menu.ancestor( GafferUI.Window ) ),
+	searchText = "ImportMaterialX"
+)
 nodeMenu.append( "/MaterialX/Assign Material", GafferUSD.MaterialXAssign, searchText = "MaterialXAssign" )
 nodeMenu.append( "/MaterialX/Edit Material", GafferUSD.EditMaterial, searchText = "EditMaterial" )
 nodeMenu.append( "/MaterialX/Edit Materials", GafferUSD.EditMaterials, searchText = "EditMaterials" )

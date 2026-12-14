@@ -40,6 +40,7 @@ from ._GafferUSD import *
 from ._PointInstancerAdaptor import _PointInstancerAdaptor
 from .PromotePointInstances import PromotePointInstances
 from .MaterialXAssign import MaterialXAssign
+from . import USDShaderAlgo
 from .EditMaterial import EditMaterial
 from .EditMaterials import EditMaterials
 

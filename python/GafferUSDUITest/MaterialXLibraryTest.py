@@ -181,5 +181,143 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		library["parent"].setValue( "/" )
 		self.assertEqual( library["out"].childNames( "/" ), IECore.InternedStringVectorData( [ "asset", "mtl" ] ) )
 
+	def __mtlxFile( self, red = "1, 0, 0" ) :
+
+		fileName = self.temporaryDirectory() / "library.mtlx"
+		with open( fileName, "w" ) as f :
+			f.write( """<?xml version="1.0"?>
+<materialx version="1.39">
+  <nodegraph name="redGraph">
+    <image name="tex" type="color3">
+      <input name="file" type="filename" value="texture.png" />
+    </image>
+    <multiply name="tint" type="color3">
+      <input name="in1" type="color3" nodename="tex" />
+      <input name="in2" type="color3" value="{red}" />
+    </multiply>
+    <output name="out" type="color3" nodename="tint" />
+  </nodegraph>
+  <standard_surface name="red_surface" type="surfaceshader" nodedef="ND_standard_surface_surfaceshader">
+    <input name="base_color" type="color3" nodegraph="redGraph" output="out" />
+    <input name="specular_roughness" type="float" value="0.25" />
+  </standard_surface>
+  <surfacematerial name="red" type="material" nodedef="ND_surfacematerial">
+    <input name="surfaceshader" type="surfaceshader" nodename="red_surface" />
+  </surfacematerial>
+  <standard_surface name="green_surface" type="surfaceshader" nodedef="ND_standard_surface_surfaceshader">
+    <input name="base_color" type="color3" value="0, 1, 0" />
+  </standard_surface>
+  <surfacematerial name="green" type="material" nodedef="ND_surfacematerial">
+    <input name="surfaceshader" type="surfaceshader" nodename="green_surface" />
+  </surfacematerial>
+  <look name="default">
+    <materialassign name="ma1" material="red" geom="/a" />
+  </look>
+</materialx>
+""".format( red = red ) )
+
+		return fileName
+
+	def __network( self, scene, path ) :
+
+		return scene.attributes( path )["mtlx:surface"]
+
+	def testLoadFromFile( self ) :
+
+		fileName = self.__mtlxFile()
+		reader = GafferScene.SceneReader()
+		reader["fileName"].setValue( fileName )
+
+		script = Gaffer.ScriptNode()
+		script["library"] = GafferUSDUI.MaterialXLibrary.create()
+		library = script["library"]
+		self.assertEqual( library["fileName"].getValue(), "" )
+		with self.assertRaisesRegex( RuntimeError, "No file name" ) :
+			GafferUSDUI.MaterialXLibrary.loadFromFile( library )
+		library["fileName"].setValue( self.temporaryDirectory() / "missing.mtlx" )
+		with self.assertRaisesRegex( RuntimeError, "does not exist" ) :
+			GafferUSDUI.MaterialXLibrary.loadFromFile( library )
+
+		library["fileName"].setValue( fileName )
+		with IECore.CapturingMessageHandler() as mh :
+			with Gaffer.UndoScope( script ) :
+				boxes = GafferUSDUI.MaterialXLibrary.loadFromFile( library )
+
+		# The looks' assignments aren't loaded, with a warning.
+		self.assertEqual( [ m.message for m in mh.messages if "looks" in m.message ], [ 'The material assignments of the looks in "{}" (default) are not loaded. Use MaterialXAssign to assign the materials.'.format( fileName ) ] )
+
+		# A Box per material, in file order, after the material made by hand.
+		self.assertEqual( [ b.getName() for b in boxes ], [ "red", "green" ] )
+		self.assertEqual( GafferUSDUI.MaterialXLibrary.loadedMaterials( library ), boxes )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green" ] ) )
+
+		for name in ( "red", "green" ) :
+			self.assertEqual( library["out"].attributes( "/mtl/" + name )["usd:schemaType"], IECore.StringData( "Material" ) )
+			network = self.__network( library["out"], "/mtl/" + name )
+			upstream = self.__network( reader["out"], "/MaterialX/Materials/" + name )
+			self.assertEqual( network.outputShader().name, "ND_standard_surface_surfaceshader" )
+			self.assertEqual( set( network.shaders().keys() ), { h.rpartition( "/" )[2] for h in upstream.shaders().keys() } )
+			self.assertEqual( len( network.inputConnections( network.getOutput().shader ) ), len( upstream.inputConnections( upstream.getOutput().shader ) ) )
+
+		red = self.__network( library["out"], "/mtl/red" )
+		self.assertEqual( red.outputShader().parameters["specular_roughness"].value, 0.25 )
+		self.assertEqual( red.getShader( "tint" ).parameters["in2"].value, imath.Color3f( 1, 0, 0 ) )
+
+		# The node graph is framed by a Backdrop.
+		self.assertEqual( [ b["title"].getValue() for b in library["red"].children( Gaffer.Backdrop ) ], [ "redGraph" ] )
+		self.assertEqual( Gaffer.Metadata.value( library["red"], "noduleLayout:customGadget:addButtonTop:visible" ), False )
+
+		# Loading again replaces the loaded materials, but not those made by hand.
+		library["red"]["tint"]["parameters"]["in2"].setValue( imath.Color3f( 0.5, 0, 0 ) )
+		self.__mtlxFile( red = "0.25, 0, 0" )
+		with IECore.CapturingMessageHandler() as mh :
+			with Gaffer.UndoScope( script ) :
+				boxes = GafferUSDUI.MaterialXLibrary.loadFromFile( library )
+		self.assertEqual( len( mh.messages ), 1 )
+		self.assertEqual( [ b.getName() for b in boxes ], [ "red", "green" ] )
+		self.assertEqual( len( library.children( Gaffer.Box ) ), 2 )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green" ] ) )
+		self.assertEqual( self.__network( library["out"], "/mtl/red" ).getShader( "tint" ).parameters["in2"].value, imath.Color3f( 0.25, 0, 0 ) )
+
+		# Another file adds its materials, keeping those of the first.
+		otherFileName = self.temporaryDirectory() / "other.mtlx"
+		with open( otherFileName, "w" ) as f :
+			f.write( open( fileName ).read().replace( '"red"', '"orange"' ).replace( '"green"', '"blue"' ).replace( "<look", "<!--" ).replace( "</look>", "-->" ) )
+		library["fileName"].setValue( otherFileName )
+		with Gaffer.UndoScope( script ) :
+			otherBoxes = GafferUSDUI.MaterialXLibrary.loadFromFile( library )
+		self.assertEqual( [ b.getName() for b in otherBoxes ], [ "orange", "blue" ] )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green", "orange", "blue" ] ) )
+		self.assertEqual( GafferUSDUI.MaterialXLibrary.loadedMaterials( library, str( fileName ) ), boxes )
+		self.assertEqual( GafferUSDUI.MaterialXLibrary.loadedMaterials( library, str( otherFileName ) ), otherBoxes )
+		script.undo()
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green" ] ) )
+		library["fileName"].setValue( fileName )
+
+		# Saved and loaded with the script.
+		script2 = Gaffer.ScriptNode()
+		script2.execute( script.serialise() )
+		self.assertEqual( script2["library"]["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green" ] ) )
+		self.assertEqual( self.__network( script2["library"]["out"], "/mtl/red" ), self.__network( library["out"], "/mtl/red" ) )
+		self.assertEqual( GafferUSDUI.MaterialXLibrary.loadedMaterials( script2["library"] ), [ script2["library"]["red"], script2["library"]["green"] ] )
+
+		# Loads are undoable.
+		script.undo()
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green" ] ) )
+		self.assertEqual( self.__network( library["out"], "/mtl/red" ).getShader( "tint" ).parameters["in2"].value, imath.Color3f( 0.5, 0, 0 ) )
+		script.undo()
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1" ] ) )
+		self.assertEqual( len( library.children( Gaffer.Box ) ), 0 )
+
+	def testImportFile( self ) :
+
+		with IECore.CapturingMessageHandler() as mh :
+			library = GafferUSDUI.MaterialXLibrary.importFile( str( self.__mtlxFile() ) )
+		self.assertEqual( len( mh.messages ), 1 )
+		self.assertIn( "looks", mh.messages[0].message )
+		self.assertEqual( library.getName(), "library" )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "red", "green" ] ) )
+		self.assertNotIn( "material1Surface", library )
+
 if __name__ == "__main__":
 	unittest.main()
