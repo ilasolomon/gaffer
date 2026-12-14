@@ -179,6 +179,10 @@ conflict resolutions), and the later commits build on it.
   shaders, with + to show the rest : a curated set for the large surface shaders (eg. 9 of
   `standard_surface`'s 42), and the inputs MaterialX doesn't mark `uniform` or `uiadvanced` for other
   nodes. Connected inputs stay visible.
+- SceneReader opens `.mtlx` files directly (needs the Cortex fix on `mtlx-usd-prs`), through USD's MaterialX
+  file format plugin : their materials are material locations under `/MaterialX/Materials`, the same
+  networks as when the file is referenced from a USD layer, ready for MaterialXAssign or EditMaterial.
+  Read only.
 - New `GafferUSD.MaterialXAssign` node (MaterialX > Assign Material) : assigns a material to the filtered
   locations from a material location in the scene, such as a USD Material prim read by SceneReader,
   for all purposes, `full` or `preview`, and updates `usd:material:binding` to match. All purposes

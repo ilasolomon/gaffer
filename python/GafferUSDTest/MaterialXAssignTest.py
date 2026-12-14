@@ -175,5 +175,64 @@ def Scope "mtl"
 					material, relationship = UsdShade.MaterialBindingAPI( stage.GetPrimAtPath( path ) ).ComputeBoundMaterial( purpose )
 					self.assertEqual( material.GetPath(), "/mtl/blue" )
 
+	def testMaterialFromMaterialXFile( self ) :
+
+		# A `.mtlx` file is read directly by SceneReader, through USD's MaterialX file
+		# format plugin, with its materials under `/MaterialX/Materials`. They are the
+		# same networks as when the file is referenced from a USD layer, and can be
+		# assigned from another scene.
+
+		mtlxFileName = self.temporaryDirectory() / "library.mtlx"
+		with open( mtlxFileName, "w" ) as f :
+			f.write( """<?xml version="1.0"?>
+<materialx version="1.39">
+  <image name="tex" type="color3" nodedef="ND_image_color3">
+    <input name="file" type="filename" value="texture.png" />
+  </image>
+  <standard_surface name="green_surface" type="surfaceshader" nodedef="ND_standard_surface_surfaceshader">
+    <input name="base_color" type="color3" nodename="tex" />
+    <input name="specular_roughness" type="float" value="0.25" />
+  </standard_surface>
+  <surfacematerial name="green" type="material" nodedef="ND_surfacematerial">
+    <input name="surfaceshader" type="surfaceshader" nodename="green_surface" />
+  </surfacematerial>
+</materialx>
+""" )
+
+		usdFileName = self.temporaryDirectory() / "wrapper.usda"
+		with open( usdFileName, "w" ) as f :
+			f.write( """#usda 1.0
+def Scope "lib" ( references = @./library.mtlx@</MaterialX> )
+{
+}
+""" )
+
+		script = self.__scene()
+		script["mtlxReader"] = GafferScene.SceneReader()
+		script["mtlxReader"]["fileName"].setValue( mtlxFileName )
+		script["usdReader"] = GafferScene.SceneReader()
+		script["usdReader"]["fileName"].setValue( usdFileName )
+
+		self.assertEqual(
+			script["mtlxReader"]["out"].set( "__materials" ).value,
+			IECore.PathMatcher( [ "/MaterialX/Materials/green" ] )
+		)
+		network = script["mtlxReader"]["out"].attributes( "/MaterialX/Materials/green" )["mtlx:surface"]
+		self.assertEqual( network.outputShader().name, "ND_standard_surface_surfaceshader" )
+		self.assertEqual( network.outputShader().parameters["specular_roughness"], IECore.FloatData( 0.25 ) )
+		self.assertEqual( network, script["usdReader"]["out"].attributes( "/lib/Materials/green" )["mtlx:surface"] )
+
+		script["parent"] = GafferScene.Parent()
+		script["parent"]["in"].setInput( script["reader"]["out"] )
+		script["parent"]["parent"].setValue( "/" )
+		script["parent"]["children"][0].setInput( script["mtlxReader"]["out"] )
+		script["assign"]["in"].setInput( script["parent"]["out"] )
+		script["assign"]["materialSource"].setValue( "/MaterialX/Materials/green" )
+		script["assign"]["materialPurpose"].setValue( "allPurpose" )
+
+		attributes = script["assign"]["out"].attributes( "/geo/a" )
+		self.assertEqual( attributes["mtlx:surface"], network )
+		self.assertEqual( attributes["usd:material:binding"], IECore.StringData( "/MaterialX/Materials/green" ) )
+
 if __name__ == "__main__":
 	unittest.main()
