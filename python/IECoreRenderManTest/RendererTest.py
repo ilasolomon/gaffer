@@ -715,6 +715,89 @@ class RendererTest( GafferTest.TestCase ) :
 				for i in range( 4 ) :
 					self.assertAlmostEqual( color[i], expected[i], delta = 0.02 )
 
+	def testMaterialXBSDFs( self ) :
+
+		# MaterialX BSDFs and EDFs are rendered with Lama shaders.
+
+		for name, network, expected in [
+			(
+				# MaterialX `mix` takes `fg` over `bg`.
+				"mixEDF",
+				IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface" : IECoreScene.Shader( "ND_surface", "mtlx:surface" ),
+						"mix" : IECoreScene.Shader( "ND_mix_edf", "mtlx:shader", { "mix" : 0.25 } ),
+						"fg" : IECoreScene.Shader( "ND_uniform_edf", "mtlx:shader", { "color" : imath.Color3f( 1, 2, 3 ) } ),
+						"bg" : IECoreScene.Shader( "ND_uniform_edf", "mtlx:shader", { "color" : imath.Color3f( 0 ) } ),
+					},
+					connections = [
+						( ( "fg", "out" ), ( "mix", "fg" ) ),
+						( ( "bg", "out" ), ( "mix", "bg" ) ),
+						( ( "mix", "out" ), ( "surface", "edf" ) ),
+					],
+					output = ( "surface", "out" ),
+				),
+				( 0.25, 0.5, 0.75 ),
+			),
+			(
+				# A layer's base receives what the top doesn't reflect : nearly
+				# everything, for a sheen at half weight. A connected weight scaled
+				# with `LamaAdd` would halve the base instead.
+				"layerTopWeight",
+				IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface" : IECoreScene.Shader( "ND_surface", "mtlx:surface" ),
+						"layer" : IECoreScene.Shader( "ND_layer_bsdf", "mtlx:shader" ),
+						"top" : IECoreScene.Shader( "ND_sheen_bsdf", "mtlx:shader", { "color" : imath.Color3f( 1 ) } ),
+						"weight" : IECoreScene.Shader( "ND_constant_float", "mtlx:shader", { "value" : 0.5 } ),
+						"base" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "mtlx:shader", { "color" : imath.Color3f( 1 ) } ),
+					},
+					connections = [
+						( ( "weight", "out" ), ( "top", "weight" ) ),
+						( ( "top", "out" ), ( "layer", "top" ) ),
+						( ( "base", "out" ), ( "layer", "base" ) ),
+						( ( "layer", "out" ), ( "surface", "bsdf" ) ),
+					],
+					output = ( "surface", "out" ),
+				),
+				( 1.0, 1.0, 1.0 ),
+			),
+		] :
+			with self.subTest( name = name ) :
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = str( self.temporaryDirectory() / f"{name}.exr" )
+				renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+				renderer.light(
+					"dome",
+					None,
+					renderer.attributes( IECore.CompoundObject( {
+						"ri:light" : IECoreScene.ShaderNetwork(
+							shaders = { "output" : IECoreScene.Shader( "PxrDomeLight", "ri:light" ) },
+							output = "output",
+						),
+						"ri:visibility:camera" : IECore.BoolData( False ),
+					} ) )
+				)
+
+				renderer.object(
+					"sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : network } ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				color = OpenImageIO.ImageBuf( fileName ).getpixel( 320, 240 )
+				for i in range( 3 ) :
+					self.assertAlmostEqual( color[i], expected[i], delta = 0.03 )
+
 	def testMaterialXVector2Connections( self ) :
 
 		# MaterialX `vector2` inputs and outputs are OSL structs, connected through

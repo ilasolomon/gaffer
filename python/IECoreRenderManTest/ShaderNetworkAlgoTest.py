@@ -341,6 +341,199 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 		self.assertEqual( network.input( ( "layer", "materialBase" ) ), ( "add", "out" ) )
 		self.assertEqual( network.input( ( "emissionAdd", "material1" ) ), ( "emission", "out" ) )
 
+	def testConvertMaterialXLamaParameterNames( self ) :
+
+		# RenderMan's Lama shaders list MaterialX's `color` and `normal` names as
+		# hidden parameters, but ignore them. They must be renamed.
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"diffuse" : IECoreScene.Shader( "ND_lama_diffuse", "shader", { "color" : imath.Color3f( 1, 0, 0 ), "roughness" : 0.5 } ),
+				"normal" : IECoreScene.Shader( "ND_normal_vector3", "shader" ),
+				"dielectric" : IECoreScene.Shader( "ND_lama_dielectric", "shader", { "rotation" : 0.25 } ),
+				"mix" : IECoreScene.Shader( "ND_lama_mix_bsdf", "shader" ),
+			},
+			connections = [
+				( ( "normal", "out" ), ( "diffuse", "normal" ) ),
+				( ( "normal", "out" ), ( "dielectric", "normal" ) ),
+				( ( "diffuse", "out" ), ( "mix", "material1" ) ),
+				( ( "dielectric", "out" ), ( "mix", "material2" ) ),
+			],
+			output = ( "mix", "out" ),
+		)
+
+		IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+		diffuse = network.getShader( "diffuse" )
+		self.assertEqual( diffuse.parameters["diffuseColor"].value, imath.Color3f( 1, 0, 0 ) )
+		self.assertEqual( diffuse.parameters["roughness"].value, 0.5 )
+		self.assertNotIn( "color", diffuse.parameters )
+		self.assertEqual( network.input( ( "diffuse", "diffuseNormal" ) ), ( "normal", "out" ) )
+		self.assertFalse( network.input( ( "diffuse", "normal" ) ) )
+
+		dielectric = network.getShader( "dielectric" )
+		self.assertEqual( dielectric.parameters["anisotropyRotation"].value, 0.25 )
+		self.assertEqual( network.input( ( "dielectric", "dielectricNormal" ) ), ( "normal", "out" ) )
+
+	def testConvertMaterialXBSDFsToLama( self ) :
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_surface", "surface", { "opacity" : 0.5, "thin_walled" : True } ),
+				"layer" : IECoreScene.Shader( "ND_layer_bsdf", "shader" ),
+				"sheen" : IECoreScene.Shader( "ND_sheen_bsdf", "shader", { "color" : imath.Color3f( 0.5 ), "roughness" : 0.3025, "weight" : 0.0 } ),
+				"mix" : IECoreScene.Shader( "ND_mix_bsdf", "shader", { "mix" : 0.25 } ),
+				"diffuse" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader", { "color" : imath.Color3f( 1, 0, 0 ), "roughness" : 0.08, "weight" : 0.5 } ),
+				"conductor" : IECoreScene.Shader( "ND_conductor_bsdf", "shader", { "roughness" : imath.V2f( 0.04 ) } ),
+				"dielectric" : IECoreScene.Shader( "ND_dielectric_bsdf", "shader", { "ior" : 1.33, "tint" : imath.Color3f( 0.5 ) } ),
+				"roughness" : IECoreScene.Shader( "ND_constant_vector2", "shader" ),
+				"normal" : IECoreScene.Shader( "ND_normal_vector3", "shader" ),
+			},
+			connections = [
+				( ( "layer", "out" ), ( "surface", "bsdf" ) ),
+				( ( "sheen", "out" ), ( "layer", "top" ) ),
+				( ( "mix", "out" ), ( "layer", "base" ) ),
+				( ( "diffuse", "out" ), ( "mix", "fg" ) ),
+				( ( "conductor", "out" ), ( "mix", "bg" ) ),
+				( ( "dielectric", "out" ), ( "conductor", "tangent" ) ),
+				( ( "roughness", "out" ), ( "conductor", "roughness" ) ),
+				( ( "normal", "out" ), ( "diffuse", "normal" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+		# Not connected to the output, so not converted.
+		network.addShader( "unused", IECoreScene.Shader( "ND_dielectric_bsdf", "shader" ) )
+
+		IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+		surface = network.getShader( "surface" )
+		self.assertEqual( surface.name, "LamaSurface" )
+		self.assertEqual( surface.type, "ri:surface" )
+		self.assertEqual( surface.parameters["presence"].value, 0.5 )
+		self.assertEqual( surface.parameters["computePresence"].value, 1 )
+		self.assertEqual( surface.parameters["materialSides"].value, 2 )
+		self.assertEqual( network.input( ( "surface", "materialFront" ) ), ( "layer", "out" ) )
+
+		layer = network.getShader( "layer" )
+		self.assertEqual( layer.name, "LamaLayer" )
+		self.assertEqual( layer.parameters["layerMode"].value, 3 )
+		self.assertEqual( network.input( ( "layer", "materialBase" ) ), ( "mix", "out" ) )
+
+		# A weighted node in the top of a layer is mixed with a clear dielectric,
+		# so that what it doesn't reflect reaches the base.
+
+		sheenWeight = network.input( ( "layer", "materialTop" ) ).shader
+		self.assertEqual( network.getShader( sheenWeight ).name, "LamaMix" )
+		self.assertEqual( network.getShader( sheenWeight ).parameters["mix"].value, 0.0 )
+		self.assertEqual( network.input( ( sheenWeight, "material2" ) ), ( "sheen", "out" ) )
+		clear = network.getShader( network.input( ( sheenWeight, "material1" ) ).shader )
+		self.assertEqual( clear.name, "LamaDielectric" )
+		self.assertEqual( clear.parameters["IOR"].value, 1.0 )
+
+		sheen = network.getShader( "sheen" )
+		self.assertEqual( sheen.name, "LamaSheen" )
+		self.assertEqual( sheen.parameters["sheenColor"].value, imath.Color3f( 0.5 ) )
+		self.assertAlmostEqual( sheen.parameters["roughness"].value, 0.5, places = 5 )
+
+		# MaterialX `mix` takes `fg` over `bg`, Lama `material2` over `material1`.
+
+		mix = network.getShader( "mix" )
+		self.assertEqual( mix.name, "LamaMix" )
+		self.assertEqual( mix.parameters["mix"].value, 0.25 )
+		self.assertEqual( network.input( ( "mix", "material1" ) ), ( "conductor", "out" ) )
+
+		# Weighted elsewhere, with `LamaAdd`.
+
+		diffuseWeight = network.input( ( "mix", "material2" ) ).shader
+		self.assertEqual( network.getShader( diffuseWeight ).name, "LamaAdd" )
+		self.assertEqual( network.getShader( diffuseWeight ).parameters["weight1"].value, 0.5 )
+		self.assertEqual( network.getShader( diffuseWeight ).parameters["weight2"].value, 0.0 )
+		self.assertEqual( network.input( ( diffuseWeight, "material1" ) ), ( "diffuse", "out" ) )
+
+		diffuse = network.getShader( "diffuse" )
+		self.assertEqual( diffuse.name, "LamaDiffuse" )
+		self.assertEqual( diffuse.parameters["diffuseColor"].value, imath.Color3f( 1, 0, 0 ) )
+		self.assertAlmostEqual( diffuse.parameters["roughness"].value, 0.4, places = 5 )
+		self.assertEqual( diffuse.parameters["energyCompensation"].value, 0.0 )
+		self.assertEqual( network.input( ( "diffuse", "diffuseNormal" ) ), ( "normal", "out" ) )
+
+		# A connected roughness is converted by MaterialX nodes.
+
+		conductor = network.getShader( "conductor" )
+		self.assertEqual( conductor.name, "LamaConductor" )
+		self.assertEqual( conductor.parameters["fresnelMode"].value, 1 )
+		self.assertAlmostEqual( conductor.parameters["roughness"].value, 0.2, places = 5 )
+		sqrt = network.input( ( "conductor", "roughness" ) )
+		self.assertEqual( network.getShader( sqrt.shader ).name, "ND_sqrt_float" )
+		separate = network.input( ( sqrt.shader, "in" ) )
+		self.assertEqual( network.getShader( separate.shader ).name, "ND_separate2_vector2" )
+		self.assertEqual( separate.name, "outx" )
+		self.assertEqual( network.input( ( separate.shader, "in" ) ), ( "roughness", "out" ) )
+		# MaterialX inputs with no Lama equivalent are not connected.
+		self.assertEqual( network.inputConnections( "conductor" ), [ IECoreScene.ShaderNetwork.Connection( ( sqrt.shader, "out" ), ( "conductor", "roughness" ) ) ] )
+
+		self.assertFalse( "unused" in network.shaders() )
+
+	def testConvertMaterialXDielectricTints( self ) :
+
+		for scatterMode, inLayerTop, reflectionTint, transmissionTint in [
+			( "R", False, imath.Color3f( 0.5 ), imath.Color3f( 0 ) ),
+			( "R", True, imath.Color3f( 0.5 ), imath.Color3f( 1 ) ),
+			( "T", False, imath.Color3f( 0 ), imath.Color3f( 0.5 ) ),
+			( "RT", False, imath.Color3f( 0.5 ), imath.Color3f( 0.5 ) ),
+		] :
+			with self.subTest( scatterMode = scatterMode, inLayerTop = inLayerTop ) :
+
+				network = IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+						"dielectric" : IECoreScene.Shader(
+							"ND_dielectric_bsdf", "shader",
+							{ "tint" : imath.Color3f( 0.5 ), "scatter_mode" : scatterMode, "roughness" : imath.V2f( 0.09 ) }
+						),
+					},
+					connections = [
+						( ( "dielectric", "out" ), ( "surface", "bsdf" ) ),
+					],
+					output = ( "surface", "out" ),
+				)
+				if inLayerTop :
+					network.addShader( "layer", IECoreScene.Shader( "ND_layer_bsdf", "shader" ) )
+					network.addShader( "base", IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader" ) )
+					network.removeConnection( ( ( "dielectric", "out" ), ( "surface", "bsdf" ) ) )
+					network.addConnection( ( ( "dielectric", "out" ), ( "layer", "top" ) ) )
+					network.addConnection( ( ( "base", "out" ), ( "layer", "base" ) ) )
+					network.addConnection( ( ( "layer", "out" ), ( "surface", "bsdf" ) ) )
+
+				IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+				dielectric = network.getShader( "dielectric" )
+				self.assertEqual( dielectric.name, "LamaDielectric" )
+				self.assertEqual( dielectric.parameters["reflectionTint"].value, reflectionTint )
+				self.assertEqual( dielectric.parameters["transmissionTint"].value, transmissionTint )
+				self.assertAlmostEqual( dielectric.parameters["roughness"].value, 0.3, places = 5 )
+
+	def testConvertMaterialXUnsupportedBSDF( self ) :
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+				"hair" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "shader" ),
+			},
+			connections = [
+				( ( "hair", "out" ), ( "surface", "bsdf" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		with IECore.CapturingMessageHandler() as mh :
+			IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+		self.assertEqual( len( mh.messages ), 1 )
+		self.assertIn( "has no Lama equivalent", mh.messages[0].message )
+		self.assertEqual( network.getShader( "surface" ).name, "LamaSurface" )
+		self.assertFalse( network.input( ( "surface", "materialFront" ) ) )
+
 	def testConvertUSDLights( self ) :
 
 		def expectedLightParameters( parameters ) :

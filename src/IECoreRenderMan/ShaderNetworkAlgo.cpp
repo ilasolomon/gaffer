@@ -58,7 +58,9 @@
 
 #include "fmt/format.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <regex>
 #include <unordered_set>
 
@@ -1528,8 +1530,8 @@ const std::vector<InternedString> g_standardSurfaceParameters = {
 
 // Lama
 
-// MaterialX's Lama node definitions use the same parameter names as the native
-// Lama shaders, so parameters are transferred as they are. The add and mix nodes
+// MaterialX's Lama node definitions use mostly the same parameter names as the
+// native Lama shaders, so most parameters are transferred as they are. The add and mix nodes
 // have BSDF and EDF variants, which both map to the same native shader, because
 // `LamaEmission` is a BxDF like the other Lama shaders.
 const std::unordered_map<std::string, std::string> g_lamaNameMap = {
@@ -1549,6 +1551,35 @@ const std::unordered_map<std::string, std::string> g_lamaNameMap = {
 	{ "ND_lama_sss", "LamaSSS" },
 	{ "ND_lama_translucent", "LamaTranslucent" },
 };
+
+// Except for these. RenderMan's Lama shaders list the MaterialX names as hidden
+// parameters, but ignore them : the native names must be used.
+const std::unordered_map<std::string, std::vector<std::pair<InternedString, InternedString>>> g_lamaParameterRenames = {
+	{ "LamaDiffuse", { { "color", "diffuseColor" }, { "normal", "diffuseNormal" } } },
+	{ "LamaConductor", { { "normal", "conductorNormal" } } },
+	{ "LamaDielectric", { { "normal", "dielectricNormal" }, { "direction", "anisotropyDirection" }, { "rotation", "anisotropyRotation" } } },
+	{ "LamaGeneralizedSchlick", { { "normal", "genSchlickNormal" } } },
+	{ "LamaEmission", { { "color", "emissionColor" } } },
+	{ "LamaSheen", { { "color", "sheenColor" }, { "normal", "sheenNormal" } } },
+	{ "LamaSSS", { { "color", "sssColor" }, { "normal", "sssNormal" } } },
+	{ "LamaTranslucent", { { "color", "translucentColor" }, { "normal", "translucentNormal" } } },
+};
+
+InternedString lamaParameterName( const std::string &lamaShader, InternedString mtlxName )
+{
+	auto it = g_lamaParameterRenames.find( lamaShader );
+	if( it != g_lamaParameterRenames.end() )
+	{
+		for( const auto &[from, to] : it->second )
+		{
+			if( from == mtlxName )
+			{
+				return to;
+			}
+		}
+	}
+	return mtlxName;
+}
 
 // image
 
@@ -2174,12 +2205,718 @@ void convertMtlxVolume( ShaderNetwork *network )
 	network->setOutput( { pxrVolumeHandle, "" } );
 }
 
+//////////////////////////////////////////////////////////////////////////
+// MaterialX BSDFs to Lama
+//////////////////////////////////////////////////////////////////////////
+
+// RenderMan has no OSL closures, so MaterialX's BSDF, EDF and `surface` nodes are
+// converted to the native Lama shaders. MaterialX defines the Lama nodes as graphs
+// of these same nodes (`libraries/bxdf/lama`), and the conversions below invert
+// those graphs. Constant values are converted here. Connected values are converted
+// by standard MaterialX nodes added to the network, which `convertToOSLNodes()`
+// then compiles like the others. This only happens in the network RenderMan
+// renders : the authored network stays pure MaterialX.
+
+namespace MtlxLama
+{
+
+// MaterialX parameters
+
+const InternedString g_anisotropy( "anisotropy" );
+const InternedString g_base( "base" );
+const InternedString g_bg( "bg" );
+const InternedString g_bsdf( "bsdf" );
+const InternedString g_color( "color" );
+const InternedString g_color0( "color0" );
+const InternedString g_color82( "color82" );
+const InternedString g_color90( "color90" );
+const InternedString g_edf( "edf" );
+const InternedString g_energyCompensation( "energy_compensation" );
+const InternedString g_exponent( "exponent" );
+const InternedString g_extinction( "extinction" );
+const InternedString g_fg( "fg" );
+const InternedString g_high( "high" );
+const InternedString g_in( "in" );
+const InternedString g_in1( "in1" );
+const InternedString g_in2( "in2" );
+const InternedString g_inHigh( "inhigh" );
+const InternedString g_inLow( "inlow" );
+const InternedString g_ior( "ior" );
+const InternedString g_low( "low" );
+const InternedString g_mix( "mix" );
+const InternedString g_normal( "normal" );
+const InternedString g_opacity( "opacity" );
+const InternedString g_out( "out" );
+const InternedString g_outHigh( "outhigh" );
+const InternedString g_outLow( "outlow" );
+const InternedString g_outx( "outx" );
+const InternedString g_radius( "radius" );
+const InternedString g_roughness( "roughness" );
+const InternedString g_scatterMode( "scatter_mode" );
+const InternedString g_thinfilmThickness( "thinfilm_thickness" );
+const InternedString g_thinWalled( "thin_walled" );
+const InternedString g_tint( "tint" );
+const InternedString g_top( "top" );
+const InternedString g_weight( "weight" );
+
+// Lama parameters
+
+const InternedString g_computePresence( "computePresence" );
+const InternedString g_conductorNormal( "conductorNormal" );
+const InternedString g_dielectricNormal( "dielectricNormal" );
+const InternedString g_diffuseColor( "diffuseColor" );
+const InternedString g_diffuseNormal( "diffuseNormal" );
+const InternedString g_emissionColor( "emissionColor" );
+const InternedString g_energyCompensationLama( "energyCompensation" );
+const InternedString g_fresnelMode( "fresnelMode" );
+const InternedString g_genSchlickNormal( "genSchlickNormal" );
+const InternedString g_iorLama( "IOR" );
+const InternedString g_layerMode( "layerMode" );
+const InternedString g_material1( "material1" );
+const InternedString g_material2( "material2" );
+const InternedString g_materialBase( "materialBase" );
+const InternedString g_materialFront( "materialFront" );
+const InternedString g_materialSides( "materialSides" );
+const InternedString g_materialTop( "materialTop" );
+const InternedString g_presence( "presence" );
+const InternedString g_reflectionTint( "reflectionTint" );
+const InternedString g_reflectivity( "reflectivity" );
+const InternedString g_reflectivity90( "reflectivity90" );
+const InternedString g_reflectivityProfile( "reflectivityProfile" );
+const InternedString g_sheenColor( "sheenColor" );
+const InternedString g_sheenNormal( "sheenNormal" );
+const InternedString g_sssAnisotropy( "sssAnisotropy" );
+const InternedString g_sssColor( "sssColor" );
+const InternedString g_sssNormal( "sssNormal" );
+const InternedString g_sssRadius( "sssRadius" );
+const InternedString g_sssUnitLength( "sssUnitLength" );
+const InternedString g_translucentColor( "translucentColor" );
+const InternedString g_translucentNormal( "translucentNormal" );
+const InternedString g_transmissionTint( "transmissionTint" );
+const InternedString g_weight1( "weight1" );
+const InternedString g_weight2( "weight2" );
+
+// The MaterialX nodes converted to Lama.
+const std::unordered_set<std::string> g_closureNodes = {
+	"ND_oren_nayar_diffuse_bsdf",
+	"ND_dielectric_bsdf",
+	"ND_conductor_bsdf",
+	"ND_sheen_bsdf",
+	"ND_generalized_schlick_bsdf",
+	"ND_subsurface_bsdf",
+	"ND_translucent_bsdf",
+	"ND_uniform_edf",
+	"ND_layer_bsdf",
+	"ND_mix_bsdf",
+	"ND_mix_edf",
+	"ND_add_bsdf",
+	"ND_add_edf",
+	"ND_multiply_bsdfF",
+	"ND_multiply_bsdfC",
+	"ND_multiply_edfF",
+	"ND_multiply_edfC",
+	"ND_surface",
+};
+
+// The parameters of `g_closureNodes` that take a BSDF or EDF.
+const std::unordered_set<InternedString> g_closureParameters = {
+	g_bsdf, g_edf, g_top, g_base, g_fg, g_bg, g_in1, g_in2
+};
+
+bool isClosureNode( const Shader *shader )
+{
+	return g_closureNodes.count( shader->getName() );
+}
+
+// MaterialX `boolean` values arrive as BoolData, or IntData from USD.
+bool boolValue( const Shader *shader, InternedString name, bool defaultValue )
+{
+	const Data *data = shader->parametersData()->member<Data>( name );
+	if( !data )
+	{
+		return defaultValue;
+	}
+	switch( data->typeId() )
+	{
+		case BoolDataTypeId :
+			return static_cast<const BoolData *>( data )->readable();
+		case IntDataTypeId :
+			return static_cast<const IntData *>( data )->readable();
+		default :
+			return defaultValue;
+	}
+}
+
+std::string stringValue( const Shader *shader, InternedString name, const std::string &defaultValue )
+{
+	if( auto d = shader->parametersData()->member<StringData>( name ) )
+	{
+		return d->readable();
+	}
+	if( auto d = shader->parametersData()->member<InternedStringData>( name ) )
+	{
+		return d->readable().string();
+	}
+	return defaultValue;
+}
+
+// How a MaterialX value becomes a Lama one.
+enum class Conversion
+{
+	// Microfacet `vector2` roughness (alpha) to Lama roughness : alpha = roughness².
+	Microfacet,
+	// Oren-Nayar sigma to Lama roughness : sigma = roughness² / 2, clamped
+	// to Lama's maximum of 1.
+	OrenNayar,
+	// Sheen roughness to Lama roughness : sheen = ( 0.1 + 0.9 * roughness )².
+	Sheen,
+	// `generalized_schlick` exponent to Lama `reflectivityProfile`.
+	Reciprocal,
+};
+
+float convertValue( Conversion conversion, float value )
+{
+	switch( conversion )
+	{
+		case Conversion::Microfacet :
+			return std::sqrt( std::max( value, 0.0f ) );
+		case Conversion::OrenNayar :
+			return std::min( std::sqrt( std::max( 2.0f * value, 0.0f ) ), 1.0f );
+		case Conversion::Sheen :
+			return std::clamp( ( std::sqrt( std::max( value, 0.0f ) ) - 0.1f ) / 0.9f, 0.0f, 1.0f );
+		case Conversion::Reciprocal :
+			return value != 0.0f ? 1.0f / value : 0.0f;
+	}
+	return value;
+}
+
+// Adds a dielectric that passes all light through : the Lama equivalent of
+// nothing, in the top of a layer.
+ShaderNetwork::Parameter addClearDielectric( ShaderNetwork *network, InternedString handle )
+{
+	ShaderPtr clear = new Shader( "LamaDielectric", "ri:surface" );
+	clear->parameters()[g_fresnelMode] = new IntData( 1 );
+	clear->parameters()[g_iorLama] = new FloatData( 1.0f );
+	clear->parameters()[g_roughness] = new FloatData( 0.0f );
+	return { network->addShader( handle.string() + "Clear", std::move( clear ) ), g_out };
+}
+
+// Converts one MaterialX node to one Lama shader, at the same handle. Every input
+// connection is taken off the node first, and the converted ones are added back
+// under their Lama names, so no MaterialX-only connection is left behind.
+class Converter
+{
+
+	public :
+
+		Converter( ShaderNetwork *network, InternedString handle, const std::string &lamaName )
+			:	m_network( network ), m_handle( handle ), m_mtlx( network->getShader( handle ) ),
+				m_lama( new Shader( lamaName, "ri:surface" ) )
+		{
+			const ShaderNetwork::ConnectionRange range = network->inputConnections( handle );
+			const std::vector<ShaderNetwork::Connection> connections( range.begin(), range.end() );
+			for( const auto &c : connections )
+			{
+				m_inputs[c.destination.name] = c.source;
+				network->removeConnection( c );
+			}
+		}
+
+		const Shader *mtlx() const
+		{
+			return m_mtlx.get();
+		}
+
+		ShaderNetwork::Parameter input( InternedString mtlxName ) const
+		{
+			auto it = m_inputs.find( mtlxName );
+			return it != m_inputs.end() ? it->second : ShaderNetwork::Parameter();
+		}
+
+		template<typename T>
+		void value( InternedString lamaName, const T &v )
+		{
+			m_lama->parameters()[lamaName] = new typename DataTraits<T>::DataType( v );
+		}
+
+		// Connects the input of `mtlxName`, if there is one, to `lamaName`.
+		bool connect( InternedString mtlxName, InternedString lamaName )
+		{
+			if( const ShaderNetwork::Parameter source = input( mtlxName ) )
+			{
+				m_network->addConnection( { source, { m_handle, lamaName } } );
+				return true;
+			}
+			return false;
+		}
+
+		// As `connect()`, for BSDF and EDF inputs. A node with no Lama equivalent
+		// is left out with a warning, rather than failing the whole network.
+		bool connectClosure( InternedString mtlxName, InternedString lamaName )
+		{
+			const ShaderNetwork::Parameter source = input( mtlxName );
+			if( !source )
+			{
+				return false;
+			}
+			const Shader *sourceShader = m_network->getShader( source.shader );
+			if( !isClosureNode( sourceShader ) && !boost::starts_with( sourceShader->getName(), "Lama" ) )
+			{
+				IECore::msg(
+					IECore::Msg::Warning, "IECoreRenderMan",
+					fmt::format(
+						"MaterialX node `{}` ({}) has no Lama equivalent in RenderMan, and is left out of `{}`",
+						source.shader.string(), sourceShader->getName(), m_handle.string()
+					)
+				);
+				return false;
+			}
+			m_network->addConnection( { source, { m_handle, lamaName } } );
+			return true;
+		}
+
+		// Transfers a value or connection unchanged.
+		template<typename T>
+		void transfer( InternedString mtlxName, InternedString lamaName, const T &defaultValue )
+		{
+			value( lamaName, parameterValue( m_mtlx.get(), mtlxName, defaultValue ) );
+			connect( mtlxName, lamaName );
+		}
+
+		// Transfers a `float` value or connection, converting it.
+		void transfer( InternedString mtlxName, InternedString lamaName, float defaultValue, Conversion conversion )
+		{
+			value( lamaName, convertValue( conversion, parameterValue( m_mtlx.get(), mtlxName, defaultValue ) ) );
+			if( const ShaderNetwork::Parameter source = input( mtlxName ) )
+			{
+				m_network->addConnection( { convertedInput( source, conversion ), { m_handle, lamaName } } );
+			}
+		}
+
+		// Transfers a microfacet `vector2` roughness. Lama roughness is isotropic, and
+		// takes the roughness along the tangent.
+		void transferMicrofacetRoughness( InternedString lamaName )
+		{
+			const V2f alpha = parameterValue( m_mtlx.get(), g_roughness, V2f( 0.05f ) );
+			value( lamaName, convertValue( Conversion::Microfacet, alpha.x ) );
+			if( const ShaderNetwork::Parameter source = input( g_roughness ) )
+			{
+				const InternedString separate = addNode( "Separate", "ND_separate2_vector2" );
+				m_network->addConnection( { source, { separate, g_in } } );
+				m_network->addConnection( { convertedInput( { separate, g_outx }, Conversion::Microfacet ), { m_handle, lamaName } } );
+			}
+			else if( alpha.x != alpha.y )
+			{
+				IECore::msg(
+					IECore::Msg::Warning, "IECoreRenderMan",
+					fmt::format( "Anisotropic roughness of MaterialX node `{}` is not supported in RenderMan", m_handle.string() )
+				);
+			}
+		}
+
+		void transferNormal( InternedString lamaName )
+		{
+			// Unconnected, the MaterialX normal is the shading normal, which is
+			// also Lama's default.
+			connect( g_normal, lamaName );
+		}
+
+		// Sets the Lama reflection and transmission tints from MaterialX's
+		// `tint` and `scatter_mode`. A reflection-only node in the top of a
+		// layer passes the light it doesn't reflect on to the base, as
+		// MaterialX does. Elsewhere that light is lost.
+		void transferTints( bool inLayerTop )
+		{
+			const std::string scatterMode = stringValue( m_mtlx.get(), g_scatterMode, "R" );
+			const bool reflection = scatterMode.find( 'R' ) != std::string::npos;
+			const bool transmission = scatterMode.find( 'T' ) != std::string::npos;
+			const Color3f tint = parameterValue( m_mtlx.get(), g_tint, Color3f( 1.0f ) );
+
+			value( g_reflectionTint, reflection ? tint : Color3f( 0.0f ) );
+			if( reflection )
+			{
+				connect( g_tint, g_reflectionTint );
+			}
+
+			if( transmission )
+			{
+				value( g_transmissionTint, tint );
+				connect( g_tint, g_transmissionTint );
+			}
+			else
+			{
+				value( g_transmissionTint, Color3f( inLayerTop ? 1.0f : 0.0f ) );
+			}
+		}
+
+		void warnUnsupported( InternedString mtlxName, float defaultValue )
+		{
+			if( input( mtlxName ) || parameterValue( m_mtlx.get(), mtlxName, defaultValue ) != defaultValue )
+			{
+				IECore::msg(
+					IECore::Msg::Warning, "IECoreRenderMan",
+					fmt::format( "`{}` of MaterialX node `{}` is not supported in RenderMan", mtlxName.string(), m_handle.string() )
+				);
+			}
+		}
+
+		// Replaces the MaterialX node with the Lama shader, and scales it by
+		// `weight` (MaterialX's BSDF and EDF weight) where that isn't 1.
+		//
+		// MaterialX passes what a layer's top doesn't reflect on to the base. Lama
+		// does too for a top scaled by a constant `LamaAdd` weight, but not for a
+		// connected one : RenderMan 27.3 then attenuates the base by the weight
+		// itself, as if the top were opaque, which turned NVIDIA's Lion almost
+		// black. In a layer top, the node is mixed with a clear dielectric (IOR 1)
+		// instead. That passes all light on, so the base receives
+		// 1 - weight * albedo, as in MaterialX, connected or not.
+		void finish( bool inLayerTop, bool hasWeight = true )
+		{
+			const ShaderNetwork::Parameter weightInput = hasWeight ? input( g_weight ) : ShaderNetwork::Parameter();
+			const float weight = hasWeight ? parameterValue( m_mtlx.get(), g_weight, 1.0f ) : 1.0f;
+
+			m_network->setShader( m_handle, std::move( m_lama ) );
+
+			if( !weightInput && weight == 1.0f )
+			{
+				return;
+			}
+
+			ShaderPtr weighted;
+			InternedString materialParameter;
+			InternedString weightParameter;
+			if( inLayerTop )
+			{
+				weighted = new Shader( "LamaMix", "ri:surface" );
+				weighted->parameters()[g_mix] = new FloatData( weight );
+				materialParameter = g_material2;
+				weightParameter = g_mix;
+			}
+			else
+			{
+				weighted = new Shader( "LamaAdd", "ri:surface" );
+				weighted->parameters()[g_weight1] = new FloatData( weight );
+				weighted->parameters()[g_weight2] = new FloatData( 0.0f );
+				materialParameter = g_material1;
+				weightParameter = g_weight1;
+			}
+			const InternedString weightedHandle = m_network->addShader( m_handle.string() + "Weight", std::move( weighted ) );
+
+			const ShaderNetwork::ConnectionRange range = m_network->outputConnections( m_handle );
+			const std::vector<ShaderNetwork::Connection> outputs( range.begin(), range.end() );
+			for( const auto &c : outputs )
+			{
+				m_network->removeConnection( c );
+				m_network->addConnection( { { weightedHandle, c.source.name }, c.destination } );
+			}
+			if( m_network->getOutput().shader == m_handle )
+			{
+				m_network->setOutput( { weightedHandle, InternedString() } );
+			}
+
+			m_network->addConnection( { { m_handle, g_out }, { weightedHandle, materialParameter } } );
+			if( weightInput )
+			{
+				m_network->addConnection( { weightInput, { weightedHandle, weightParameter } } );
+			}
+
+			if( inLayerTop )
+			{
+				m_network->addConnection( { addClearDielectric( m_network, m_handle ), { weightedHandle, g_material1 } } );
+			}
+		}
+
+	private :
+
+		InternedString addNode( const std::string &suffix, const std::string &name, const CompoundDataMap &parameters = {} )
+		{
+			return m_network->addShader( m_handle.string() + suffix, new Shader( name, "osl:shader", parameters ) );
+		}
+
+		// Returns an output giving `source` converted by `conversion`, made from
+		// standard MaterialX nodes.
+		ShaderNetwork::Parameter convertedInput( const ShaderNetwork::Parameter &source, Conversion conversion )
+		{
+			switch( conversion )
+			{
+				case Conversion::Microfacet :
+				{
+					const InternedString sqrt = addNode( "Sqrt", "ND_sqrt_float" );
+					m_network->addConnection( { source, { sqrt, g_in } } );
+					return { sqrt, g_out };
+				}
+				case Conversion::OrenNayar :
+				{
+					const InternedString multiply = addNode( "Multiply", "ND_multiply_float", { { g_in2, new FloatData( 2.0f ) } } );
+					m_network->addConnection( { source, { multiply, g_in1 } } );
+					const InternedString sqrt = addNode( "Sqrt", "ND_sqrt_float" );
+					m_network->addConnection( { { multiply, g_out }, { sqrt, g_in } } );
+					const InternedString clamp = addNode( "Clamp", "ND_clamp_float", { { g_low, new FloatData( 0.0f ) }, { g_high, new FloatData( 1.0f ) } } );
+					m_network->addConnection( { { sqrt, g_out }, { clamp, g_in } } );
+					return { clamp, g_out };
+				}
+				case Conversion::Sheen :
+				{
+					const InternedString sqrt = addNode( "Sqrt", "ND_sqrt_float" );
+					m_network->addConnection( { source, { sqrt, g_in } } );
+					const InternedString remap = addNode(
+						"Remap", "ND_remap_float",
+						{
+							{ g_inLow, new FloatData( 0.1f ) }, { g_inHigh, new FloatData( 1.0f ) },
+							{ g_outLow, new FloatData( 0.0f ) }, { g_outHigh, new FloatData( 1.0f ) }
+						}
+					);
+					m_network->addConnection( { { sqrt, g_out }, { remap, g_in } } );
+					const InternedString clamp = addNode( "Clamp", "ND_clamp_float", { { g_low, new FloatData( 0.0f ) }, { g_high, new FloatData( 1.0f ) } } );
+					m_network->addConnection( { { remap, g_out }, { clamp, g_in } } );
+					return { clamp, g_out };
+				}
+				case Conversion::Reciprocal :
+				{
+					const InternedString divide = addNode( "Divide", "ND_divide_float", { { g_in1, new FloatData( 1.0f ) } } );
+					m_network->addConnection( { source, { divide, g_in2 } } );
+					return { divide, g_out };
+				}
+			}
+			return source;
+		}
+
+		ShaderNetwork *m_network;
+		const InternedString m_handle;
+		const ConstShaderPtr m_mtlx;
+		ShaderPtr m_lama;
+		std::unordered_map<InternedString, ShaderNetwork::Parameter> m_inputs;
+
+};
+
+void convertClosure( ShaderNetwork *network, InternedString handle, bool inLayerTop )
+{
+	const std::string &name = network->getShader( handle )->getName();
+
+	if( name == "ND_oren_nayar_diffuse_bsdf" )
+	{
+		Converter c( network, handle, "LamaDiffuse" );
+		c.transfer( g_color, g_diffuseColor, Color3f( 0.18f ) );
+		c.transfer( g_roughness, g_roughness, 0.0f, Conversion::OrenNayar );
+		c.transferNormal( g_diffuseNormal );
+		c.value( g_energyCompensationLama, boolValue( c.mtlx(), g_energyCompensation, false ) ? 1.0f : 0.0f );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_dielectric_bsdf" )
+	{
+		Converter c( network, handle, "LamaDielectric" );
+		c.value( g_fresnelMode, 1 );
+		c.transfer( g_ior, g_iorLama, 1.5f );
+		c.transferMicrofacetRoughness( g_roughness );
+		c.transferNormal( g_dielectricNormal );
+		c.transferTints( inLayerTop );
+		c.warnUnsupported( g_thinfilmThickness, 0.0f );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_conductor_bsdf" )
+	{
+		Converter c( network, handle, "LamaConductor" );
+		c.value( g_fresnelMode, 1 );
+		c.transfer( g_ior, g_iorLama, Color3f( 0.183f, 0.421f, 1.373f ) );
+		c.transfer( g_extinction, g_extinction, Color3f( 3.424f, 2.346f, 1.770f ) );
+		c.transferMicrofacetRoughness( g_roughness );
+		c.transferNormal( g_conductorNormal );
+		c.warnUnsupported( g_thinfilmThickness, 0.0f );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_sheen_bsdf" )
+	{
+		Converter c( network, handle, "LamaSheen" );
+		c.transfer( g_color, g_sheenColor, Color3f( 1.0f ) );
+		c.transfer( g_roughness, g_roughness, 0.3f, Conversion::Sheen );
+		c.transferNormal( g_sheenNormal );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_generalized_schlick_bsdf" )
+	{
+		Converter c( network, handle, "LamaGeneralizedSchlick" );
+		c.value( g_fresnelMode, 0 );
+		c.transfer( g_color0, g_reflectivity, Color3f( 1.0f ) );
+		c.transfer( g_color90, g_reflectivity90, Color3f( 1.0f ) );
+		c.transfer( g_exponent, g_reflectivityProfile, 5.0f, Conversion::Reciprocal );
+		c.transferMicrofacetRoughness( g_roughness );
+		c.transferNormal( g_genSchlickNormal );
+		c.transferTints( inLayerTop );
+		if( c.input( g_color82 ) || parameterValue( c.mtlx(), g_color82, Color3f( 1.0f ) ) != Color3f( 1.0f ) )
+		{
+			IECore::msg(
+				IECore::Msg::Warning, "IECoreRenderMan",
+				fmt::format( "`color82` of MaterialX node `{}` is not supported in RenderMan", handle.string() )
+			);
+		}
+		c.warnUnsupported( g_thinfilmThickness, 0.0f );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_subsurface_bsdf" )
+	{
+		Converter c( network, handle, "LamaSSS" );
+		c.transfer( g_color, g_sssColor, Color3f( 0.18f ) );
+		// MaterialX gives the radius in scene units. Lama gives it in millimetres,
+		// converted to scene units by `sssUnitLength`.
+		c.transfer( g_radius, g_sssRadius, Color3f( 1.0f ) );
+		c.value( g_sssUnitLength, 1.0f );
+		c.transfer( g_anisotropy, g_sssAnisotropy, 0.0f );
+		c.transferNormal( g_sssNormal );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_translucent_bsdf" )
+	{
+		Converter c( network, handle, "LamaTranslucent" );
+		c.transfer( g_color, g_translucentColor, Color3f( 1.0f ) );
+		c.transferNormal( g_translucentNormal );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_uniform_edf" )
+	{
+		Converter c( network, handle, "LamaEmission" );
+		c.transfer( g_color, g_emissionColor, Color3f( 1.0f ) );
+		c.finish( inLayerTop, /* hasWeight = */ false );
+	}
+	else if( name == "ND_layer_bsdf" )
+	{
+		Converter c( network, handle, "LamaLayer" );
+		c.connectClosure( g_top, g_materialTop );
+		c.connectClosure( g_base, g_materialBase );
+		// "Fresnel Blend" : the base is attenuated by what the top transmits,
+		// as in MaterialX.
+		c.value( g_layerMode, 3 );
+		c.finish( inLayerTop, false );
+	}
+	else if( name == "ND_mix_bsdf" || name == "ND_mix_edf" )
+	{
+		Converter c( network, handle, "LamaMix" );
+		c.connectClosure( g_bg, g_material1 );
+		c.connectClosure( g_fg, g_material2 );
+		c.transfer( g_mix, g_mix, 0.0f );
+		c.finish( inLayerTop, false );
+	}
+	else if( name == "ND_add_bsdf" || name == "ND_add_edf" )
+	{
+		Converter c( network, handle, "LamaAdd" );
+		c.connectClosure( g_in1, g_material1 );
+		c.connectClosure( g_in2, g_material2 );
+		c.value( g_weight1, 1.0f );
+		c.value( g_weight2, 1.0f );
+		c.finish( inLayerTop, false );
+	}
+	else if( name == "ND_multiply_bsdfF" || name == "ND_multiply_edfF" )
+	{
+		// A weight, converted as in `Converter::finish()`.
+		if( inLayerTop )
+		{
+			Converter c( network, handle, "LamaMix" );
+			c.connectClosure( g_in1, g_material2 );
+			c.transfer( g_in2, g_mix, 1.0f );
+			network->addConnection( { addClearDielectric( network, handle ), { handle, g_material1 } } );
+			c.finish( inLayerTop, false );
+		}
+		else
+		{
+			Converter c( network, handle, "LamaAdd" );
+			c.connectClosure( g_in1, g_material1 );
+			c.transfer( g_in2, g_weight1, 1.0f );
+			c.value( g_weight2, 0.0f );
+			c.finish( inLayerTop, false );
+		}
+	}
+	else if( name == "ND_multiply_bsdfC" || name == "ND_multiply_edfC" )
+	{
+		// Lama weights are floats, so a colour weight is reduced to its average.
+		Converter c( network, handle, "LamaAdd" );
+		c.connectClosure( g_in1, g_material1 );
+		const Color3f weight = parameterValue( c.mtlx(), g_in2, Color3f( 1.0f ) );
+		c.value( g_weight1, ( weight[0] + weight[1] + weight[2] ) / 3.0f );
+		c.value( g_weight2, 0.0f );
+		IECore::msg(
+			IECore::Msg::Warning, "IECoreRenderMan",
+			fmt::format(
+				"Colour weight of MaterialX node `{}` is not supported in RenderMan, and is {}",
+				handle.string(), c.input( g_in2 ) ? "ignored" : "averaged"
+			)
+		);
+		c.finish( inLayerTop, false );
+	}
+	else if( name == "ND_surface" )
+	{
+		Converter c( network, handle, "LamaSurface" );
+		if( c.input( g_bsdf ) && c.input( g_edf ) )
+		{
+			// Lama emission is a BxDF like the others, added to the surface.
+			ShaderPtr add = new Shader( "LamaAdd", "ri:surface" );
+			add->parameters()[g_weight1] = new FloatData( 1.0f );
+			add->parameters()[g_weight2] = new FloatData( 1.0f );
+			const InternedString addHandle = network->addShader( handle.string() + "Emission", std::move( add ) );
+			network->addConnection( { c.input( g_bsdf ), { addHandle, g_material1 } } );
+			network->addConnection( { c.input( g_edf ), { addHandle, g_material2 } } );
+			network->addConnection( { { addHandle, g_out }, { handle, g_materialFront } } );
+		}
+		else if( !c.connectClosure( g_bsdf, g_materialFront ) )
+		{
+			c.connectClosure( g_edf, g_materialFront );
+		}
+
+		c.transfer( g_opacity, g_presence, 1.0f );
+		c.value( g_computePresence, c.input( g_opacity ) || parameterValue( c.mtlx(), g_opacity, 1.0f ) != 1.0f ? 1 : 0 );
+		if( boolValue( c.mtlx(), g_thinWalled, false ) )
+		{
+			c.value( g_materialSides, 2 );
+		}
+		c.finish( inLayerTop, false );
+	}
+}
+
+void collectClosures( const ShaderNetwork *network, InternedString handle, bool inLayerTop, std::unordered_map<InternedString, bool> &closures )
+{
+	auto [it, inserted] = closures.insert( { handle, inLayerTop } );
+	if( !inserted )
+	{
+		if( it->second || !inLayerTop )
+		{
+			return;
+		}
+		it->second = true;
+	}
+
+	const bool isLayer = network->getShader( handle )->getName() == "ND_layer_bsdf";
+	for( const auto &c : network->inputConnections( handle ) )
+	{
+		if( g_closureParameters.count( c.destination.name ) && isClosureNode( network->getShader( c.source.shader ) ) )
+		{
+			collectClosures( network, c.source.shader, inLayerTop || ( isLayer && c.destination.name == g_top ), closures );
+		}
+	}
+}
+
+} // namespace MtlxLama
+
+void convertMtlxClosures( ShaderNetwork *network )
+{
+	const ShaderNetwork::Parameter output = network->getOutput();
+	if( !output || !MtlxLama::isClosureNode( network->getShader( output.shader ) ) )
+	{
+		return;
+	}
+
+	std::unordered_map<InternedString, bool> closures;
+	MtlxLama::collectClosures( network, output.shader, false, closures );
+	for( const auto &[handle, inLayerTop] : closures )
+	{
+		MtlxLama::convertClosure( network, handle, inLayerTop );
+	}
+}
+
 } // namespace
 
 void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNetwork )
 {
 	convertUSDUVTextures( shaderNetwork );
 	convertMtlxVolume( shaderNetwork );
+	convertMtlxClosures( shaderNetwork );
 
 	for( const auto &[handle, shader] : shaderNetwork->shaders() )
 	{
@@ -2346,7 +3083,19 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 			newShader = new Shader( lamaIt->second, "ri:surface" );
 			for( const auto &[name, value] : shader->parameters() )
 			{
-				newShader->parameters()[name] = value;
+				newShader->parameters()[lamaParameterName( lamaIt->second, name )] = value;
+			}
+
+			const ShaderNetwork::ConnectionRange range = shaderNetwork->inputConnections( handle );
+			const std::vector<ShaderNetwork::Connection> inputs( range.begin(), range.end() );
+			for( const auto &c : inputs )
+			{
+				const InternedString name = lamaParameterName( lamaIt->second, c.destination.name );
+				if( name != c.destination.name )
+				{
+					shaderNetwork->removeConnection( c );
+					shaderNetwork->addConnection( { c.source, { handle, name } } );
+				}
 			}
 		}
 

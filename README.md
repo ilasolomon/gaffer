@@ -80,7 +80,25 @@ conflict resolutions), and the later commits build on it.
   turns on its `linearize` for sRGB colour spaces (eg. `srgb_texture`, USD's `sRGB`, OCIO's
   `sRGB - Texture`); it warns about other non-linear colour spaces and doesn't convert them.
 - RenderMan converts MaterialX's `lama_add`, `lama_mix` (BSDF and EDF) and `lama_layer` nodes to the
-  native `LamaAdd`, `LamaMix` and `LamaLayer`, like the other Lama nodes.
+  native `LamaAdd`, `LamaMix` and `LamaLayer`, like the other Lama nodes. MaterialX's `color` and `normal`
+  inputs of the Lama nodes are passed as the native names (`diffuseColor`, `diffuseNormal`, ...), and
+  the dielectric's `direction` and `rotation` as `anisotropyDirection` and `anisotropyRotation` :
+  RenderMan 27.3 lists the MaterialX names as hidden parameters, but ignores them.
+- RenderMan renders MaterialX's standard BSDF and EDF nodes, by converting them to native Lama shaders
+  at render time (RenderMan has no OSL closures, so they couldn't render, and materials made from them
+  rendered grey). `oren_nayar_diffuse_bsdf`, `dielectric_bsdf`, `conductor_bsdf`, `sheen_bsdf`,
+  `generalized_schlick_bsdf`, `subsurface_bsdf`, `translucent_bsdf`, `uniform_edf`, `layer`, `mix`,
+  `add`, `multiply` and `surface` are converted. The conversions invert MaterialX's own definitions of
+  the Lama nodes (`libraries/bxdf/lama`), eg. roughness, which MaterialX gives as alpha, Oren-Nayar sigma
+  or sheen roughness. Connected values are converted by standard MaterialX nodes added to the rendered
+  network; the authored network is unchanged. Layers use Lama's "Fresnel Blend" mode, MaterialX's model.
+  A weighted node in the top of a layer is mixed with a clear dielectric rather than scaled with
+  `LamaAdd`, which with a connected weight attenuates the base by the weight itself, as if the top were
+  opaque. NVIDIA's Lion renders close to Cycles (7-13% darker). Differences : Lama hides the base under
+  a diffuse in a layer top, where MaterialX lets it show through by the diffuse's albedo; Lama's sheen
+  model differs from both of MaterialX's; anisotropic roughness and `thinfilm_thickness` are ignored with
+  a warning; constant colour weights (`multiply` by a `color3`) are averaged, connected ones ignored. Other BSDFs
+  (`burley_diffuse_bsdf`, `chiang_hair_bsdf`, ...) are left out with a warning.
 - `mtlx:displacement` is used as displacement in Cycles and Arnold. It was a surface shader fallback in
   Cycles and ignored in Arnold. `displacement` nodes are converted to each renderer's own : Cycles'
   `displacement` (float, along the normal) and `vector_displacement` (vector3, in tangent space, with
