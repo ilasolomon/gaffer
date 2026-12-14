@@ -72,6 +72,8 @@ __children["MaterialXLibrary"]["Library"]["RootExpression"]["__out"].addChild( G
 __children["MaterialXLibrary"]["Library"]["RootExpression"].addChild( Gaffer.V2fPlug( "__uiPosition", defaultValue = imath.V2f( 0, 0 ), flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
 __children["MaterialXLibrary"]["Library"].addChild( Gaffer.ArrayPlug( "in", elementPrototype = GafferScene.ScenePlug( "in0", ), flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
 __children["MaterialXLibrary"]["Library"]["in"].resize( 2 )
+Gaffer.Metadata.registerValue( __children["MaterialXLibrary"]["Library"]["in"], 'nodule:type', 'GafferUI::CompoundNodule' )
+Gaffer.Metadata.registerValue( __children["MaterialXLibrary"]["Library"]["in"], 'noduleLayout:spacing', 2.0 )
 __children["MaterialXLibrary"]["Library"].addChild( Gaffer.StringPlug( "name", defaultValue = 'mtl', flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
 __children["MaterialXLibrary"]["Library"].addChild( Gaffer.StringPlug( "parent", defaultValue = '/', flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
 __children["MaterialXLibrary"]["Library"].addChild( GafferScene.ScenePlug( "out", direction = Gaffer.Plug.Direction.Out, flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
