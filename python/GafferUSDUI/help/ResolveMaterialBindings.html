@@ -16,7 +16,7 @@ still binds them.</p>
 <b>binding</b>, the path of the Material location (<code>usd:material:binding</code>, plus its
 <code>:full</code> and <code>:preview</code> variants). Only the binding is written to USD.</p>
 <p>When the materials move after being assigned, the bindings keep the old paths. Setting a
-library&apos;s <i>Asset Root</i> after assigning, or Rename, SubTree or CollectScenes, all do this.
+library&apos;s <i>Location</i> after assigning, or Rename, SubTree or CollectScenes, all do this.
 Renders in Gaffer stay right, but the exported USD binds to paths that no longer exist, so
 other applications show the geometry with no material. Moving the <i>geometry</i> is fine : its
 bindings travel with it.</p>

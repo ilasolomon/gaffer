@@ -140,14 +140,14 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		script["assign"]["materialSource"].setValue( "/sphere/materials/blue" )
 		self.assertEqual( self.__color( script["assign"]["out"], "/sphere" ), imath.Color3f( 0, 0, 1 ) )
 
-	def testAssetRoot( self ) :
+	def testLocation( self ) :
 
 		script = Gaffer.ScriptNode()
 		script["sphere"] = GafferScene.Sphere()
 		script["library"] = GafferUSDUI.MaterialXLibrary.create()
 		library = script["library"]
 		library["in"].setInput( script["sphere"]["out"] )
-		self.assertEqual( Gaffer.Metadata.value( library["parent"], "label" ), "Asset Root" )
+		self.assertEqual( Gaffer.Metadata.value( library["parent"], "label" ), "Location" )
 
 		# A root that isn't in the input is created.
 		library["parent"].setValue( "/model_high_root" )

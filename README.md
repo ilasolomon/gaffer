@@ -173,8 +173,8 @@ conflict resolutions), and the later commits build on it.
   material is a MaterialXContainer connected to the `Library` node (one is included to start from).
   Written to USD they are `Scope` and `Material` prims. The Box is loaded from
   `startup/gui/materialXLibrary.gfr`, which can be edited in Gaffer. The Scope and Material typing and
-  the Asset Root are done inside the `Library` Box.
-  Its `parent` plug (label Asset Root) is created when the input doesn't have it, so the library can sit
+  the Location are done inside the `Library` Box.
+  Its `parent` plug (label Location, "Asset Root" before 2026-12-14) is created when the input doesn't have it, so the library can sit
   inside an asset's root prim (eg. `/model_high_root`) and travel with the asset when it is referenced.
   "Add Files..." loads `.mtlx` files (or USD material libraries), from any folder, each listed as a row
   with an on/off switch, its path, Reload and Remove buttons, and a warning when the file changed on
@@ -196,7 +196,7 @@ conflict resolutions), and the later commits build on it.
   are written with their shaders.
 - MaterialX > Resolve Material Bindings (`GafferUSD::ResolveMaterialBindings`, C++) updates the
   `usd:material:binding*` attributes after materials were moved or renamed (Rename, SubTree, a changed
-  Asset Root ...), from rows of From -> To path prefixes matched by whole names, first match wins.
+  Location ...), from rows of From -> To path prefixes matched by whole names, first match wins.
   Its Node Editor lists the bound materials missing from its output and can add remaps for them,
   found by name elsewhere in the scene. USDLayerWriter warns about bindings to materials that aren't in
   its `layer` scene. It was named RemapMaterialBindings at first : `GafferUSD.RemapMaterialBindings`

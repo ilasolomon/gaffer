@@ -50,7 +50,7 @@ Gaffer.Metadata.registerNode(
 	Updates material bindings after materials have been moved or renamed. The
 	`usd:material:binding` attributes (and their `:full` and `:preview`
 	variants) store the path of a Material location, which is what is written to
-	USD. When the materials move, such as when a MaterialX Library's Asset Root
+	USD. When the materials move, such as when a MaterialX Library's Location
 	is set, or with Rename, SubTree or CollectScenes, the bindings keep the old
 	paths and the exported USD binds no material. Renders in Gaffer are not
 	affected, since the shaders themselves stay assigned.

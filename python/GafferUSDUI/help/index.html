@@ -28,7 +28,7 @@ export is usable in any MaterialX-aware application.</p>
 <h2>A typical look-dev session</h2>
 <ol>
 <li><b>Read the asset.</b> A SceneReader loads the USD asset. It can also open <code>.mtlx</code> files directly : their materials appear under <code>/MaterialX/Materials</code>.</li>
-<li><b>Build or load materials.</b> Add a MaterialX Library. Use <i>Add Files...</i> to load existing <code>.mtlx</code> files, and MaterialX Containers for new materials. Set <i>Asset Root</i> to the asset&apos;s root prim (eg. <code>/model_high_root</code>) so the materials travel with the asset.</li>
+<li><b>Build or load materials.</b> Add a MaterialX Library. Use <i>Add Files...</i> to load existing <code>.mtlx</code> files, and MaterialX Containers for new materials. Set <i>Location</i> to the asset&apos;s root prim (eg. <code>/model_high_root</code>) so the materials travel with the asset.</li>
 <li><b>Assign.</b> An Assign Material node with a PathFilter for the geometry, and <i>Material Source</i> set to a library material, eg. <code>/mtl/rock</code>.</li>
 <li><b>Change existing materials.</b> Select materials in the Hierarchy View and choose <i>Edit Materials</i> from its right-click menu.</li>
 <li><b>Render.</b> Cycles (with the OSL shading system : MaterialX does not run on SVM), RenderMan and Arnold render the MaterialX networks.</li>
