@@ -208,6 +208,16 @@ std::string NodeGadget::getToolTip( const IECore::LineSegment3f &line ) const
 		title = &*(r.end());
 	}
 
+	// As in the NodeEditor, `typeLabel` metadata names what a node is when
+	// its type doesn't, such as a Box made for a purpose.
+	if( ConstStringDataPtr typeLabel = Gaffer::Metadata::value<StringData>( m_node, "typeLabel" ) )
+	{
+		if( typeLabel->readable().size() )
+		{
+			title = typeLabel->readable();
+		}
+	}
+
 	result = "# " + title;
 
 	if( ConstStringDataPtr description = Gaffer::Metadata::value<StringData>( m_node, "description" ) )

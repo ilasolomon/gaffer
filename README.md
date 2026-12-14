@@ -197,8 +197,8 @@ conflict resolutions), and the later commits build on it.
   Their info button opens instruction pages installed in `python/GafferUSDUI/help`, also in
   Help > MaterialX Look-Dev. MaterialX shader nodes are the same blue, describe their MaterialX node
   and group, and link to their section of the MaterialX 1.39.4 specification.
-- GafferUI NodeEditor : a node's `typeLabel` metadata, when set, replaces its type name in the header
-  and the info tooltip.
+- GafferUI NodeEditor and NodeGadget : a node's `typeLabel` metadata, when set, replaces its type name in the
+  Node Editor header and info tooltip, and in the Graph Editor tooltip.
 - MaterialX shader nodes show only their main inputs in the GraphEditor, like Gaffer's other
   shaders, with + to show the rest : a curated set for the large surface shaders (eg. 9 of
   `standard_surface`'s 42), and the inputs MaterialX doesn't mark `uniform` or `uiadvanced` for other

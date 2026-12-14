@@ -156,3 +156,14 @@ class NodeGadgetTest( GafferUITest.TestCase ) :
 		gadget = MyNodeGadget( node )
 
 		self.assertEqual( numSlotCalls, 1 )
+
+	def testTypeLabelToolTip( self ) :
+
+		box = Gaffer.Box()
+		Gaffer.Metadata.registerValue( box, "description", "A library." )
+		gadget = GafferUI.NodeGadget.create( box )
+		self.assertEqual( gadget.getToolTip( IECore.LineSegment3f() ), "# Box\n\nA library." )
+
+		# `typeLabel` metadata names the node in place of its type.
+		Gaffer.Metadata.registerValue( box, "typeLabel", "MaterialX Library" )
+		self.assertEqual( gadget.getToolTip( IECore.LineSegment3f() ), "# MaterialX Library\n\nA library." )
