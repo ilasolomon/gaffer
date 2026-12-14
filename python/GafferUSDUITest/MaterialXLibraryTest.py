@@ -381,6 +381,21 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		self.assertEqual( container["out"].attributes( "/material1" )["mtlx:surface"].outputShader().name, "ND_standard_surface_surfaceshader" )
 		container["name"].setValue( "rock" )
 		self.assertEqual( container["out"].childNames( "/" ), IECore.InternedStringVectorData( [ "rock" ] ) )
+		# Turned off, it outputs nothing.
+		self.assertTrue( container.enabledPlug().isSame( container["enabled"] ) )
+		container["enabled"].setValue( False )
+		self.assertEqual( container["out"].childNames( "/" ), IECore.InternedStringVectorData() )
+		container["enabled"].setValue( True )
+		self.assertEqual( container["out"].childNames( "/" ), IECore.InternedStringVectorData( [ "rock" ] ) )
+
+		# In a library, a container turned off leaves the others.
+		library = GafferUSDUI.MaterialXLibrary.create()
+		library["blue"] = GafferUSDUI.MaterialXLibrary.createContainer()
+		library["blue"]["name"].setValue( "blue" )
+		library["Library"]["in"][1].setInput( library["blue"]["out"] )
+		library["MaterialXContainer"]["enabled"].setValue( False )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "blue" ] ) )
+
 		# The plug creators are hidden.
 		for side in ( "Top", "Bottom", "Left", "Right" ) :
 			self.assertEqual( Gaffer.Metadata.value( container, "noduleLayout:customGadget:addButton{}:visible".format( side ) ), False )

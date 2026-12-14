@@ -176,8 +176,9 @@ conflict resolutions), and the later commits build on it.
   the Asset Root are done inside the `Library` Box.
 - MaterialX > Material Container creates a Box for one material : a location named by its Material Name
   plug, a `standard_surface` assigned as `mtlx:surface`, and an `ND_displacement_float` assigned as
-  `mtlx:displacement` by an assignment that is off until enabled. It is loaded from
-  `startup/gui/materialXContainer.gfr`.
+  `mtlx:displacement` by an assignment that is off until enabled. Turned off (its `enabled` plug, or D
+  in the Graph Editor), it outputs nothing, so the material leaves the library and keeps its settings.
+  It is loaded from `startup/gui/materialXContainer.gfr`.
   Its `parent` plug (label Asset Root) is created when the input doesn't have it, so the library can sit
   inside an asset's root prim (eg. `/model_high_root`) and travel with the asset when it is referenced.
   "Add Files..." loads `.mtlx` files (or USD material libraries), from any folder, each listed as a row
