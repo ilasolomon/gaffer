@@ -36,6 +36,8 @@
 
 #include "GafferUSD/USDLayerWriter.h"
 
+#include "GafferUSD/RemapMaterialBindings.h"
+
 #include "GafferScene/DeleteAttributes.h"
 #include "GafferScene/DeleteObject.h"
 #include "GafferScene/PathFilter.h"
@@ -55,7 +57,12 @@ IECORE_PUSH_DEFAULT_VISIBILITY
 #include "pxr/usd/sdf/relationshipSpec.h"
 IECORE_POP_DEFAULT_VISIBILITY
 
+#include "IECore/MessageHandler.h"
+
+#include "boost/algorithm/string/join.hpp"
 #include "boost/filesystem.hpp"
+
+#include "fmt/format.h"
 
 #include "tbb/parallel_reduce.h"
 
@@ -111,6 +118,42 @@ bool isMaterial( const GafferScene::ScenePlug *scene )
 	IECore::ConstCompoundObjectPtr attributes = scene->attributesPlug()->getValue();
 	const auto *schemaType = attributes->member<IECore::StringData>( g_schemaTypeAttributeName );
 	return schemaType && schemaType->readable() == "Material";
+}
+
+// Warns about material bindings in `scene` that point at locations that
+// don't exist : USD would bind no material to them. This happens when
+// materials are moved or renamed after being assigned.
+void warnAboutMissingMaterials( const GafferScene::ScenePlug *scene, const std::string &nodeName )
+{
+	IECore::ConstCompoundDataPtr missingMaterials = RemapMaterialBindings::missingMaterials( scene );
+	if( missingMaterials->readable().empty() )
+	{
+		return;
+	}
+
+	std::vector<std::string> missing;
+	for( const auto &[material, data] : missingMaterials->readable() )
+	{
+		const auto &locations = static_cast<const IECore::StringVectorData *>( data.get() )->readable();
+		missing.push_back(
+			fmt::format(
+				"\"{}\" (bound at \"{}\"{})", material.string(), locations.front(),
+				locations.size() > 1 ? fmt::format( " and {} more", locations.size() - 1 ) : ""
+			)
+		);
+	}
+
+	const size_t n = missing.size();
+	IECore::msg(
+		IECore::Msg::Warning, nodeName,
+		fmt::format(
+			"{} material{} bound in the `layer` scene {} not there, so {} will bind nothing unless another "
+			"layer provides {} : {}. If the materials were moved or renamed, use RemapMaterialBindings to update "
+			"the bindings.",
+			n, n > 1 ? "s" : "", n > 1 ? "are" : "is", n > 1 ? "they" : "it", n > 1 ? "them" : "it",
+			boost::algorithm::join( missing, ", " )
+		)
+	);
 }
 
 // Recursively builds the PathMatchers held in a Filters struct, such that :
@@ -551,6 +594,12 @@ void USDLayerWriter::executeSequence( const std::vector<float> &frames ) const
 	if( outputFileName.empty() )
 	{
 		return;
+	}
+
+	{
+		Context::EditableScope frameScope( Context::current() );
+		frameScope.setFrame( frames.empty() ? Context::current()->getFrame() : frames.front() );
+		warnAboutMissingMaterials( layerPlug(), fullName() );
 	}
 
 	// Figure out the filters for our Prune, DeleteObject and DeleteAttribute

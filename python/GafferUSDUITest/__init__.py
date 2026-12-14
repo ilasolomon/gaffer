@@ -40,3 +40,4 @@ from .USDShaderUITest import USDShaderUITest
 from .EditMaterialUITest import EditMaterialUITest
 from .EditMaterialsUITest import EditMaterialsUITest
 from .MaterialXLibraryTest import MaterialXLibraryTest
+from .RemapMaterialBindingsUITest import RemapMaterialBindingsUITest

@@ -587,6 +587,7 @@ scriptWindowMenu.append(
 )
 nodeMenu.append( "/MaterialX/Edit Material", GafferUSD.EditMaterial, searchText = "EditMaterial" )
 nodeMenu.append( "/MaterialX/Edit Materials", GafferUSD.EditMaterials, searchText = "EditMaterials" )
+nodeMenu.append( "/MaterialX/Remap Material Bindings", GafferUSD.RemapMaterialBindings, searchText = "RemapMaterialBindings" )
 
 def __mtlxShaderTweaks() :
 
