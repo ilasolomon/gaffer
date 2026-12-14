@@ -572,8 +572,8 @@ nodeMenu.append( "/USD/Promote Instances", GafferUSD.PromotePointInstances, sear
 
 nodeMenu.append( "/MaterialX/Material Library", GafferUSDUI.MaterialXLibrary.create, searchText = "MaterialXLibrary" )
 nodeMenu.append(
-	"/MaterialX/Import MaterialX File...",
-	lambda menu : GafferUSDUI.MaterialXLibrary.importFile( parentWindow = menu.ancestor( GafferUI.Window ) ),
+	"/MaterialX/Import MaterialX Files...",
+	lambda menu : GafferUSDUI.MaterialXLibrary.importFiles( parentWindow = menu.ancestor( GafferUI.Window ) ),
 	searchText = "ImportMaterialX"
 )
 nodeMenu.append( "/MaterialX/Assign Material", GafferUSD.MaterialXAssign, searchText = "MaterialXAssign" )

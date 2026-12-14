@@ -34,6 +34,7 @@
 #
 ##########################################################################
 
+import functools
 import os
 import pathlib
 import re
@@ -46,6 +47,7 @@ import IECoreScene
 
 import Gaffer
 import GafferScene
+import GafferUI
 import GafferUSD
 
 ## Creates an editable Box for defining a USD-style material library : a Scope
@@ -70,117 +72,252 @@ def templateFileName() :
 
 	return os.path.join( os.environ["GAFFER_ROOT"], "startup", "gui", "materialXLibrary.gfr" )
 
-## Loads the materials of the file named by the `fileName` plug of `box`, a
-# Box made by `create()` : a `.mtlx` file, or any file SceneReader reads, such
-# as a USD material library. Each material becomes a Box of its own, with its
-# shader nodes, connected to the `Library` Group. Materials loaded from the
-# same file before are replaced; those from other files, and those made by
-# hand, are kept. Returns the new Boxes.
-def loadFromFile( box ) :
+## Adds a row to the `files` plug of `box`, a Box made by `create()`, for
+# each of `fileNames`, and loads its materials : a `.mtlx` file, or any file
+# SceneReader reads, such as a USD material library. Files already listed are
+# skipped, with a warning. Returns the new rows.
+def addFiles( box, fileNames ) :
 
-	fileName = box["fileName"].getValue()
+	listed = { row["fileName"].getValue() for row in box["files"] }
+
+	result = []
+	errors = []
+	for fileName in fileNames :
+
+		fileName = str( fileName )
+		if fileName in listed :
+			IECore.msg( IECore.Msg.Level.Warning, "MaterialXLibrary", '"{}" is already loaded'.format( fileName ) )
+			continue
+
+		row = Gaffer.Plug( "file1", flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
+		row["enabled"] = Gaffer.BoolPlug( defaultValue = True, flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
+		row["fileName"] = Gaffer.StringPlug( flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
+		box["files"].addChild( row )
+		for key, value in (
+			( "plugValueWidget:type", "GafferUI.FileSystemPathPlugValueWidget" ),
+			( "path:leaf", True ),
+			( "path:valid", True ),
+			( "path:bookmarks", "materialX" ),
+			( "fileSystemPath:extensions", "mtlx usd usda usdc usdz" ),
+			( "fileSystemPath:extensionsLabel", "Show only MaterialX and USD files" ),
+		) :
+			Gaffer.Metadata.registerValue( row["fileName"], key, value )
+		row["fileName"].setValue( fileName )
+
+		try :
+			reloadFile( box, row )
+		except Exception as e :
+			box["files"].removeChild( row )
+			errors.append( str( e ) )
+			continue
+
+		listed.add( fileName )
+		result.append( row )
+
+	if errors :
+		raise RuntimeError( "\n".join( errors ) )
+
+	return result
+
+## Loads the materials of the file of `row`, a child of the `files` plug of
+# `box`, replacing those it loaded before. Each material becomes a Box with
+# its shader nodes, inside a Box for the file, connected to the `Library`
+# Group. A material named like one already in the library gets the file's name
+# as a suffix, with a warning. Returns the Box for the file.
+def reloadFile( box, row ) :
+
+	fileName = row["fileName"].getValue()
 	if not fileName :
 		raise RuntimeError( "No file name" )
 	if not os.path.isfile( fileName ) :
 		raise RuntimeError( 'File "{}" does not exist'.format( fileName ) )
 
-	materials = __readMaterials( fileName )
+	checksum, materials = __readMaterials( fileName )
 	if not materials :
 		raise RuntimeError( 'File "{}" has no MaterialX materials'.format( fileName ) )
 	__warnAboutLooks( fileName )
 
 	library = box["Library"]
-	origin = library["__uiPosition"].getValue() if "__uiPosition" in library else imath.V2f( 0 )
-
-	# A row of Boxes per file, above the Library Group. A file loaded again
-	# keeps its row, and a new one goes above the others.
-	def y( node ) :
-		return node["__uiPosition"].getValue().y if "__uiPosition" in node else origin.y
-	replaced = loadedMaterials( box, fileName )
-	others = [ b for b in loadedMaterials( box ) if b not in replaced ]
-	if replaced :
-		rowY = y( replaced[0] )
-	elif others :
-		rowY = max( y( b ) for b in others ) + 10
-	else :
-		rowY = origin.y + 14
-
 	inputs = [ p.getInput() for p in library["in"] if p.getInput() is not None ]
-	for node in replaced :
-		inputs = [ i for i in inputs if not i.node().isSame( node ) ]
-		box.removeChild( node )
 
-	result = []
-	for path, networks in materials :
-		result.append( __materialBox( box, path, networks, fileName ) )
+	# Replace the Box loaded before, keeping its place.
 
-	for p in library["in"] :
-		p.setInput( None )
-	for i, plug in enumerate( inputs + [ b["out"] for b in result ] ) :
-		library["in"][i].setInput( plug )
+	position = None
+	index = len( inputs )
+	old = fileBox( box, row )
+	if old is not None :
+		if "__uiPosition" in old :
+			position = old["__uiPosition"].getValue()
+		index = next( ( i for i, p in enumerate( inputs ) if p.node().isSame( old ) ), index )
+		inputs = [ p for p in inputs if not p.node().isSame( old ) ]
+		box.removeChild( old )
 
-	for i, b in enumerate( result ) :
-		GafferUSD.USDShaderAlgo.setPosition( b, imath.V2f( origin.x + 16 * ( i - 0.5 * ( len( result ) - 1 ) ), rowY ) )
+	# Names in use by the rest of the library.
+
+	others = fileBoxes( box )
+	taken = set()
+	for b in others :
+		taken.update( m["Group"]["name"].getValue() for m in b.children( Gaffer.Box ) )
+	for p in inputs :
+		if not any( p.node().isSame( b ) for b in others ) :
+			taken.update( str( n ) for n in p.childNames( "/" ) )
+
+	stem = __nodeName( pathlib.Path( fileName ).stem )
+	result = Gaffer.Box( stem )
+	box.addChild( result )
+	Gaffer.Metadata.registerValue( result, "materialXLibrary:fileRow", row.getName() )
+	Gaffer.Metadata.registerValue( result, "materialXLibrary:fileName", fileName )
+	Gaffer.Metadata.registerValue( result, "materialXLibrary:checksum", checksum )
+	Gaffer.Metadata.registerValue( result, "description", "The materials of `{}`.".format( fileName ) )
+	for side in ( "Top", "Bottom", "Left", "Right" ) :
+		Gaffer.Metadata.registerValue( result, "noduleLayout:customGadget:addButton{}:visible".format( side ), False )
+
+	result["enabled"] = Gaffer.BoolPlug( defaultValue = True, flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
+	result["enabled"].setInput( row["enabled"] )
+
+	result["Merge"] = GafferScene.MergeScenes()
+	materialBoxes = []
+	for i, ( path, networks ) in enumerate( materials ) :
+		name = path.rpartition( "/" )[2]
+		if name in taken :
+			newName = "{}_{}".format( name, stem )
+			IECore.msg(
+				IECore.Msg.Level.Warning, "MaterialXLibrary",
+				'Material "{}" of "{}" is named like another in the library : renamed "{}"'.format( name, fileName, newName )
+			)
+			name = newName
+		taken.add( name )
+		materialBox = __materialBox( result, path, networks, fileName, name )
+		if len( result["Merge"]["in"] ) <= i :
+			result["Merge"]["in"].resize( i + 1 )
+		result["Merge"]["in"][i].setInput( materialBox["out"] )
+		materialBoxes.append( materialBox )
+
+	# Disabled, the Switch outputs its unconnected first input : nothing.
+	result["Switch"] = Gaffer.Switch()
+	result["Switch"].setup( GafferScene.ScenePlug() )
+	result["Switch"]["in"].resize( 2 )
+	result["Switch"]["in"][1].setInput( result["Merge"]["out"] )
+	result["Switch"]["index"].setValue( 1 )
+	result["Switch"]["enabled"].setInput( result["enabled"] )
+
+	result["out"] = GafferScene.ScenePlug( direction = Gaffer.Plug.Direction.Out, flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
+	result["out"].setInput( result["Switch"]["out"] )
+
+	for i, b in enumerate( materialBoxes ) :
+		GafferUSD.USDShaderAlgo.setPosition( b, imath.V2f( 16 * ( i - 0.5 * ( len( materialBoxes ) - 1 ) ), 12 ) )
+	GafferUSD.USDShaderAlgo.setPosition( result["Merge"], imath.V2f( 0, 0 ) )
+	GafferUSD.USDShaderAlgo.setPosition( result["Switch"], imath.V2f( 0, -8 ) )
+
+	# Connect to the Library Group, in the place of the Box replaced.
+
+	inputs.insert( index, result["out"] )
+	__setInputs( library, inputs )
+
+	# Above the Library Group, in a row.
+
+	if position is None :
+		origin = library["__uiPosition"].getValue() if "__uiPosition" in library else imath.V2f( 0 )
+		xs = [ b["__uiPosition"].getValue().x for b in others if "__uiPosition" in b ]
+		position = imath.V2f( max( xs ) + 20 if xs else origin.x, origin.y + 14 )
+	GafferUSD.USDShaderAlgo.setPosition( result, position )
 
 	return result
 
-## The Boxes made by `loadFromFile()`, from `fileName` or from any file.
-def loadedMaterials( box, fileName = None ) :
+## Removes `row` from the `files` plug of `box`, and the materials loaded from
+# its file.
+def removeFile( box, row ) :
 
-	return [
-		b for b in box.children( Gaffer.Box )
-		if Gaffer.Metadata.value( b, "materialXLibrary:fileName" ) and (
-			fileName is None or Gaffer.Metadata.value( b, "materialXLibrary:fileName" ) == fileName
-		)
-	]
+	old = fileBox( box, row )
+	if old is not None :
+		library = box["Library"]
+		inputs = [ p.getInput() for p in library["in"] if p.getInput() is not None and not p.getInput().node().isSame( old ) ]
+		box.removeChild( old )
+		__setInputs( library, inputs )
 
-## Returns a new library Box with the materials of `fileName`, without the
-# starter material. Without `fileName`, asks for a file, and returns None if
+	box["files"].removeChild( row )
+
+## Loads every file again.
+def reloadAll( box ) :
+
+	for row in box["files"] :
+		reloadFile( box, row )
+
+## The Box with the materials loaded for `row`, or None.
+def fileBox( box, row ) :
+
+	for b in fileBoxes( box ) :
+		if Gaffer.Metadata.value( b, "materialXLibrary:fileRow" ) == row.getName() :
+			return b
+
+	return None
+
+## The Boxes made by `reloadFile()`, one per file.
+def fileBoxes( box ) :
+
+	return [ b for b in box.children( Gaffer.Box ) if Gaffer.Metadata.value( b, "materialXLibrary:fileRow" ) ]
+
+## The Boxes for the materials loaded from files, in order.
+def loadedMaterials( box ) :
+
+	return [ m for b in fileBoxes( box ) for m in b.children( Gaffer.Box ) ]
+
+## A message for the state of `row` when it needs attention, or "" : not
+# loaded yet, its path changed, or its file changed on disk since loaded.
+def fileStatus( box, row ) :
+
+	fileName = row["fileName"].getValue()
+	loaded = fileBox( box, row )
+	if loaded is None :
+		return "Not loaded. Reload to load it."
+	if Gaffer.Metadata.value( loaded, "materialXLibrary:fileName" ) != fileName :
+		return "The path changed since loaded. Reload to load the new file (edits are lost)."
+	if not os.path.isfile( fileName ) :
+		return "The file no longer exists."
+	if __checksum( fileName ) != Gaffer.Metadata.value( loaded, "materialXLibrary:checksum" ) :
+		return "The file changed on disk since loaded. Reload to update (edits are lost)."
+
+	return ""
+
+## Returns a new library Box with the materials of `fileNames`, without the
+# starter material. Without `fileNames`, asks for files, and returns None if
 # cancelled.
-def importFile( fileName = None, parentWindow = None ) :
+def importFiles( fileNames = None, parentWindow = None ) :
 
-	if fileName is None :
-
-		import GafferUI
-
-		path = Gaffer.FileSystemPath(
-			os.getcwd(),
-			filter = Gaffer.FileSystemPath.createStandardFilter( [ "mtlx" ], "Show only MaterialX files" )
-		)
-		dialogue = GafferUI.PathChooserDialogue(
-			path, title = "Import MaterialX File", confirmLabel = "Import", valid = True, leaf = True,
-			bookmarks = GafferUI.Bookmarks.acquire( parentWindow, category = "materialX" ) if parentWindow is not None else None
-		)
-		chosen = dialogue.waitForPath( parentWindow = parentWindow )
-		if chosen is None :
+	if fileNames is None :
+		fileNames = _chooseFiles( parentWindow )
+		if not fileNames :
 			return None
-		fileName = str( chosen )
 
-	box = create( __nodeName( pathlib.Path( fileName ).stem ) )
+	box = create()
 	for name in ( "material1", "material1Assignment", "material1Surface" ) :
 		box.removeChild( box[name] )
-	box["fileName"].setValue( fileName )
-	loadFromFile( box )
+	addFiles( box, fileNames )
 	return box
 
+# The "Load from File" button of libraries made before the `files` rows.
 def _loadFromFileClicked( box, button ) :
 
-	import GafferUI
+	raise RuntimeError(
+		"This library was made by an earlier version, with a single MaterialX File. "
+		"Its loaded materials still work. To load files, make a new Material Library and use \"Add Files...\"."
+	)
 
-	loaded = loadedMaterials( box, box["fileName"].getValue() )
-	if loaded :
-		confirm = GafferUI.ConfirmationDialogue(
-			"Load from File",
-			"Replace the {} materials loaded from this file before ? Edits to them are lost (Undo restores them).".format( len( loaded ) ),
-			confirmLabel = "Replace",
-		)
-		if not confirm.waitForConfirmation( parentWindow = button.ancestor( GafferUI.Window ) ) :
-			return
+def _chooseFiles( parentWindow = None ) :
 
-	loadFromFile( box )
+	path = Gaffer.FileSystemPath(
+		os.getcwd(),
+		filter = Gaffer.FileSystemPath.createStandardFilter( [ "mtlx", "usd", "usda", "usdc", "usdz" ], "Show only MaterialX and USD files" )
+	)
+	dialogue = GafferUI.PathChooserDialogue(
+		path, title = "Add MaterialX Files", confirmLabel = "Add", allowMultipleSelection = True, valid = True, leaf = True,
+		bookmarks = GafferUI.Bookmarks.acquire( parentWindow, category = "materialX" ) if parentWindow is not None else None
+	)
+	paths = dialogue.waitForPaths( parentWindow = parentWindow )
+	return [ str( p ) for p in paths ] if paths else None
 
-## `[ ( path, { attributeName : ShaderNetwork } ) ]` for the material
-# locations in the file, in hierarchy order.
+## `( checksum, [ ( path, { attributeName : ShaderNetwork } ) ] )` for the
+# material locations in the file, in hierarchy order.
 def __readMaterials( fileName ) :
 
 	# Read the file as it is now. USD keeps the layers of open files in a
@@ -192,9 +329,8 @@ def __readMaterials( fileName ) :
 	from pxr import Sdf, Usd
 	import IECoreUSD
 
-	with open( fileName, "rb" ) as f :
-		checksum = zlib.crc32( f.read() )
-	layer = Sdf.Layer.FindOrOpen( fileName, { "gafferMaterialXLibrary" : str( checksum ) } )
+	checksum = __checksum( fileName )
+	layer = Sdf.Layer.FindOrOpen( fileName, { "gafferMaterialXLibrary" : checksum } )
 	if layer is None :
 		raise RuntimeError( 'Unable to read "{}"'.format( fileName ) )
 	scene = IECoreUSD.StageAlgo.sceneInterface( Usd.Stage.Open( layer ) )
@@ -227,7 +363,22 @@ def __readMaterials( fileName ) :
 				walk( location.child( name ), path + [ str( name ) ] )
 
 	walk( scene, [] )
-	return result
+	return checksum, result
+
+## Connects `inputs` to the `in` plugs of `node`, in order, and nothing else.
+def __setInputs( node, inputs ) :
+
+	for p in node["in"] :
+		p.setInput( None )
+	for i, plug in enumerate( inputs ) :
+		if len( node["in"] ) <= i :
+			node["in"].resize( i + 1 )
+		node["in"][i].setInput( plug )
+
+def __checksum( fileName ) :
+
+	with open( fileName, "rb" ) as f :
+		return str( zlib.crc32( f.read() ) )
 
 def __warnAboutLooks( fileName ) :
 
@@ -250,13 +401,10 @@ def __warnAboutLooks( fileName ) :
 			)
 		)
 
-def __materialBox( box, path, networks, fileName ) :
-
-	materialName = path.rpartition( "/" )[2]
+def __materialBox( parent, path, networks, fileName, materialName ) :
 
 	result = Gaffer.Box( __nodeName( materialName ) )
-	box.addChild( result )
-	Gaffer.Metadata.registerValue( result, "materialXLibrary:fileName", fileName )
+	parent.addChild( result )
 	Gaffer.Metadata.registerValue( result, "description", "Material `{}` loaded from `{}`.".format( path, fileName ) )
 	for side in ( "Top", "Bottom", "Left", "Right" ) :
 		Gaffer.Metadata.registerValue( result, "noduleLayout:customGadget:addButton{}:visible".format( side ), False )
@@ -301,3 +449,134 @@ def __nodeName( name ) :
 
 	name = re.sub( r"\W", "_", name ) or "material"
 	return "_" + name if name[0].isdigit() else name
+
+##########################################################################
+# Node Editor widget for the `files` plug
+##########################################################################
+
+## A row per file : on/off, path, a warning when it needs reloading, Reload
+# and Remove buttons, then "Add Files..." and "Reload All".
+class _FilesWidget( GafferUI.Widget ) :
+
+	def __init__( self, node, **kw ) :
+
+		self.__column = GafferUI.ListContainer( spacing = 4 )
+		GafferUI.Widget.__init__( self, self.__column, **kw )
+
+		self.__node = node
+		self.__rows = GafferUI.ListContainer( spacing = 4 )
+		self.__column.append( self.__rows )
+
+		with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4 ) as buttons :
+			GafferUI.Spacer( imath.V2i( 1 ), parenting = { "expand" : True } )
+			addButton = GafferUI.Button( "Add Files...", toolTip = "Load MaterialX or USD files, each as a new row." )
+			addButton.clickedSignal().connect( Gaffer.WeakMethod( self.__addClicked ) )
+			reloadAllButton = GafferUI.Button( "Reload All", toolTip = "Load every file again. Edits to their materials are lost." )
+			reloadAllButton.clickedSignal().connect( Gaffer.WeakMethod( self.__reloadAllClicked ) )
+		self.__column.append( buttons )
+
+		node["files"].childAddedSignal().connect( Gaffer.WeakMethod( self.__childrenChanged ) )
+		node["files"].childRemovedSignal().connect( Gaffer.WeakMethod( self.__childrenChanged ) )
+		node.childAddedSignal().connect( Gaffer.WeakMethod( self.__childrenChanged ) )
+		node.childRemovedSignal().connect( Gaffer.WeakMethod( self.__childrenChanged ) )
+		node.plugSetSignal().connect( Gaffer.WeakMethod( self.__plugSet ) )
+		self.visibilityChangedSignal().connect( Gaffer.WeakMethod( self.__visibilityChanged ) )
+
+		self.__statusImages = {}
+		self.__rebuild()
+
+	## The rows' warnings, `{ rowName : message }`, for testing.
+	def _statuses( self ) :
+
+		return { name : image.getToolTip() if image.getVisible() else "" for name, image in self.__statusImages.items() }
+
+	def __childrenChanged( self, parent, child ) :
+
+		self.__rebuild()
+
+	def __plugSet( self, plug ) :
+
+		if self.__node["files"].isAncestorOf( plug ) :
+			self.__updateStatuses()
+
+	def __visibilityChanged( self, widget ) :
+
+		if self.visible() :
+			# Check the files again, as they may have changed on disk.
+			self.__updateStatuses()
+
+	@GafferUI.LazyMethod()
+	def __rebuild( self ) :
+
+		self.__statusImages = {}
+		rows = []
+		for row in self.__node["files"] :
+			with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4 ) as rowWidget :
+				GafferUI.BoolPlugValueWidget( row["enabled"] )
+				GafferUI.PlugValueWidget.create( row["fileName"] )._qtWidget().setMinimumWidth( 250 )
+				self.__statusImages[row.getName()] = GafferUI.Image( "warningSmall.png" )
+				reloadButton = GafferUI.Button( image = "refresh.png", hasFrame = False, toolTip = "Load the file again. Edits to its materials are lost." )
+				reloadButton.clickedSignal().connect( functools.partial( Gaffer.WeakMethod( self.__reloadClicked ), row = row ) )
+				removeButton = GafferUI.Button( image = "deleteSmall.png", hasFrame = False, toolTip = "Remove the file and its materials." )
+				removeButton.clickedSignal().connect( functools.partial( Gaffer.WeakMethod( self.__removeClicked ), row = row ) )
+			rows.append( rowWidget )
+
+		self.__rows[:] = rows
+		self.__updateStatuses()
+
+	def __updateStatuses( self ) :
+
+		for row in self.__node["files"] :
+			image = self.__statusImages.get( row.getName() )
+			if image is None :
+				continue
+			status = fileStatus( self.__node, row )
+			image.setToolTip( status )
+			image.setVisible( bool( status ) )
+
+	def __scriptNode( self ) :
+
+		return self.__node.scriptNode()
+
+	def __do( self, title, f ) :
+
+		with GafferUI.ErrorDialogue.ErrorHandler( title = title, parentWindow = self.ancestor( GafferUI.Window ) ) :
+			with Gaffer.UndoScope( self.__scriptNode() ) :
+				f()
+		self.__updateStatuses()
+
+	def __addClicked( self, button ) :
+
+		fileNames = _chooseFiles( self.ancestor( GafferUI.Window ) )
+		if fileNames :
+			self.__do( "Add Files", lambda : addFiles( self.__node, fileNames ) )
+
+	def __reloadClicked( self, button, row ) :
+
+		if fileBox( self.__node, row ) is not None :
+			confirm = GafferUI.ConfirmationDialogue(
+				"Reload File",
+				"Load {} again ? Edits to its materials are lost (Undo restores them).".format( os.path.basename( row["fileName"].getValue() ) ),
+				confirmLabel = "Reload",
+			)
+			if not confirm.waitForConfirmation( parentWindow = self.ancestor( GafferUI.Window ) ) :
+				return
+
+		self.__do( "Reload File", lambda : reloadFile( self.__node, row ) )
+
+	def __removeClicked( self, button, row ) :
+
+		self.__do( "Remove File", lambda : removeFile( self.__node, row ) )
+
+	def __reloadAllClicked( self, button ) :
+
+		if not len( self.__node["files"] ) :
+			return
+
+		confirm = GafferUI.ConfirmationDialogue(
+			"Reload All",
+			"Load all {} files again ? Edits to their materials are lost (Undo restores them).".format( len( self.__node["files"] ) ),
+			confirmLabel = "Reload All",
+		)
+		if confirm.waitForConfirmation( parentWindow = self.ancestor( GafferUI.Window ) ) :
+			self.__do( "Reload All", lambda : reloadAll( self.__node ) )

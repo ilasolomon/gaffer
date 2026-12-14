@@ -43,6 +43,7 @@ import IECore
 import Gaffer
 import GafferScene
 import GafferUSD
+import GafferUI
 import GafferUSDUI
 import GafferUITest
 
@@ -181,13 +182,14 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		library["parent"].setValue( "/" )
 		self.assertEqual( library["out"].childNames( "/" ), IECore.InternedStringVectorData( [ "asset", "mtl" ] ) )
 
-	def __mtlxFile( self, red = "1, 0, 0" ) :
+	def __mtlxFile( self, fileName, red = "1, 0, 0", names = ( "red", "green" ), look = True ) :
 
-		fileName = self.temporaryDirectory() / "library.mtlx"
+		fileName = self.temporaryDirectory() / fileName
+		fileName.parent.mkdir( parents = True, exist_ok = True )
 		with open( fileName, "w" ) as f :
 			f.write( """<?xml version="1.0"?>
 <materialx version="1.39">
-  <nodegraph name="redGraph">
+  <nodegraph name="{a}Graph">
     <image name="tex" type="color3">
       <input name="file" type="filename" value="texture.png" />
     </image>
@@ -197,127 +199,194 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
     </multiply>
     <output name="out" type="color3" nodename="tint" />
   </nodegraph>
-  <standard_surface name="red_surface" type="surfaceshader" nodedef="ND_standard_surface_surfaceshader">
-    <input name="base_color" type="color3" nodegraph="redGraph" output="out" />
+  <standard_surface name="{a}_surface" type="surfaceshader" nodedef="ND_standard_surface_surfaceshader">
+    <input name="base_color" type="color3" nodegraph="{a}Graph" output="out" />
     <input name="specular_roughness" type="float" value="0.25" />
   </standard_surface>
-  <surfacematerial name="red" type="material" nodedef="ND_surfacematerial">
-    <input name="surfaceshader" type="surfaceshader" nodename="red_surface" />
+  <surfacematerial name="{a}" type="material" nodedef="ND_surfacematerial">
+    <input name="surfaceshader" type="surfaceshader" nodename="{a}_surface" />
   </surfacematerial>
-  <standard_surface name="green_surface" type="surfaceshader" nodedef="ND_standard_surface_surfaceshader">
+  <standard_surface name="{b}_surface" type="surfaceshader" nodedef="ND_standard_surface_surfaceshader">
     <input name="base_color" type="color3" value="0, 1, 0" />
   </standard_surface>
-  <surfacematerial name="green" type="material" nodedef="ND_surfacematerial">
-    <input name="surfaceshader" type="surfaceshader" nodename="green_surface" />
+  <surfacematerial name="{b}" type="material" nodedef="ND_surfacematerial">
+    <input name="surfaceshader" type="surfaceshader" nodename="{b}_surface" />
   </surfacematerial>
-  <look name="default">
-    <materialassign name="ma1" material="red" geom="/a" />
-  </look>
+  {look}
 </materialx>
-""".format( red = red ) )
+""".format(
+				red = red, a = names[0], b = names[1],
+				look = '<look name="default"><materialassign name="ma1" material="{}" geom="/a" /></look>'.format( names[0] ) if look else ""
+			) )
 
-		return fileName
+		return str( fileName )
 
 	def __network( self, scene, path ) :
 
 		return scene.attributes( path )["mtlx:surface"]
 
-	def testLoadFromFile( self ) :
+	def testFiles( self ) :
 
-		fileName = self.__mtlxFile()
-		reader = GafferScene.SceneReader()
-		reader["fileName"].setValue( fileName )
+		ceramic = self.__mtlxFile( "teapot/ceramic.mtlx" )
+		metal = self.__mtlxFile( "other/folder/metal.mtlx", names = ( "steel", "brass" ), look = False )
 
 		script = Gaffer.ScriptNode()
 		script["library"] = GafferUSDUI.MaterialXLibrary.create()
 		library = script["library"]
-		self.assertEqual( library["fileName"].getValue(), "" )
-		with self.assertRaisesRegex( RuntimeError, "No file name" ) :
-			GafferUSDUI.MaterialXLibrary.loadFromFile( library )
-		library["fileName"].setValue( self.temporaryDirectory() / "missing.mtlx" )
-		with self.assertRaisesRegex( RuntimeError, "does not exist" ) :
-			GafferUSDUI.MaterialXLibrary.loadFromFile( library )
+		self.assertEqual( len( library["files"] ), 0 )
 
-		library["fileName"].setValue( fileName )
+		# Files from different folders, each a row, in one go.
+
 		with IECore.CapturingMessageHandler() as mh :
 			with Gaffer.UndoScope( script ) :
-				boxes = GafferUSDUI.MaterialXLibrary.loadFromFile( library )
+				rows = GafferUSDUI.MaterialXLibrary.addFiles( library, [ ceramic, metal ] )
 
 		# The looks' assignments aren't loaded, with a warning.
-		self.assertEqual( [ m.message for m in mh.messages if "looks" in m.message ], [ 'The material assignments of the looks in "{}" (default) are not loaded. Use MaterialXAssign to assign the materials.'.format( fileName ) ] )
+		self.assertEqual( [ m.message for m in mh.messages ], [ 'The material assignments of the looks in "{}" (default) are not loaded. Use MaterialXAssign to assign the materials.'.format( ceramic ) ] )
 
-		# A Box per material, in file order, after the material made by hand.
-		self.assertEqual( [ b.getName() for b in boxes ], [ "red", "green" ] )
-		self.assertEqual( GafferUSDUI.MaterialXLibrary.loadedMaterials( library ), boxes )
-		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green" ] ) )
+		self.assertEqual( list( library["files"].children() ), rows )
+		self.assertEqual( [ r["fileName"].getValue() for r in rows ], [ ceramic, metal ] )
+		self.assertEqual( [ GafferUSDUI.MaterialXLibrary.fileStatus( library, r ) for r in rows ], [ "", "" ] )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green", "steel", "brass" ] ) )
 
+		# A Box per file, with a Box per material.
+		fileBoxes = GafferUSDUI.MaterialXLibrary.fileBoxes( library )
+		self.assertEqual( [ b.getName() for b in fileBoxes ], [ "ceramic", "metal" ] )
+		self.assertEqual( [ b.getName() for b in GafferUSDUI.MaterialXLibrary.loadedMaterials( library ) ], [ "red", "green", "steel", "brass" ] )
+		self.assertTrue( GafferUSDUI.MaterialXLibrary.fileBox( library, rows[1] ).isSame( library["metal"] ) )
+		self.assertEqual( [ b["title"].getValue() for b in library["ceramic"]["red"].children( Gaffer.Backdrop ) ], [ "redGraph" ] )
+
+		reader = GafferScene.SceneReader()
+		reader["fileName"].setValue( ceramic )
 		for name in ( "red", "green" ) :
 			self.assertEqual( library["out"].attributes( "/mtl/" + name )["usd:schemaType"], IECore.StringData( "Material" ) )
 			network = self.__network( library["out"], "/mtl/" + name )
 			upstream = self.__network( reader["out"], "/MaterialX/Materials/" + name )
 			self.assertEqual( network.outputShader().name, "ND_standard_surface_surfaceshader" )
 			self.assertEqual( set( network.shaders().keys() ), { h.rpartition( "/" )[2] for h in upstream.shaders().keys() } )
-			self.assertEqual( len( network.inputConnections( network.getOutput().shader ) ), len( upstream.inputConnections( upstream.getOutput().shader ) ) )
 
 		red = self.__network( library["out"], "/mtl/red" )
 		self.assertEqual( red.outputShader().parameters["specular_roughness"].value, 0.25 )
 		self.assertEqual( red.getShader( "tint" ).parameters["in2"].value, imath.Color3f( 1, 0, 0 ) )
 
-		# The node graph is framed by a Backdrop.
-		self.assertEqual( [ b["title"].getValue() for b in library["red"].children( Gaffer.Backdrop ) ], [ "redGraph" ] )
-		self.assertEqual( Gaffer.Metadata.value( library["red"], "noduleLayout:customGadget:addButtonTop:visible" ), False )
-
-		# Loading again replaces the loaded materials, but not those made by hand.
-		library["red"]["tint"]["parameters"]["in2"].setValue( imath.Color3f( 0.5, 0, 0 ) )
-		self.__mtlxFile( red = "0.25, 0, 0" )
+		# A file already listed is skipped.
 		with IECore.CapturingMessageHandler() as mh :
+			self.assertEqual( GafferUSDUI.MaterialXLibrary.addFiles( library, [ metal ] ), [] )
+		self.assertEqual( [ m.message for m in mh.messages ], [ '"{}" is already loaded'.format( metal ) ] )
+
+		# A missing file raises, and adds no row.
+		with self.assertRaisesRegex( RuntimeError, "does not exist" ) :
+			GafferUSDUI.MaterialXLibrary.addFiles( library, [ self.temporaryDirectory() / "missing.mtlx" ] )
+		self.assertEqual( len( library["files"] ), 2 )
+
+		# A row turned off removes its materials, keeping them.
+		rows[0]["enabled"].setValue( False )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "steel", "brass" ] ) )
+		rows[0]["enabled"].setValue( True )
+
+		# Changed on disk, the row says so, and reloading replaces only its
+		# materials, in place.
+		library["ceramic"]["red"]["tint"]["parameters"]["in2"].setValue( imath.Color3f( 0.5, 0, 0 ) )
+		self.__mtlxFile( "teapot/ceramic.mtlx", red = "0.25, 0, 0" )
+		self.assertIn( "changed on disk", GafferUSDUI.MaterialXLibrary.fileStatus( library, rows[0] ) )
+		self.assertEqual( GafferUSDUI.MaterialXLibrary.fileStatus( library, rows[1] ), "" )
+		with IECore.CapturingMessageHandler() :
 			with Gaffer.UndoScope( script ) :
-				boxes = GafferUSDUI.MaterialXLibrary.loadFromFile( library )
-		self.assertEqual( len( mh.messages ), 1 )
-		self.assertEqual( [ b.getName() for b in boxes ], [ "red", "green" ] )
-		self.assertEqual( len( library.children( Gaffer.Box ) ), 2 )
-		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green" ] ) )
+				GafferUSDUI.MaterialXLibrary.reloadFile( library, rows[0] )
+		self.assertEqual( GafferUSDUI.MaterialXLibrary.fileStatus( library, rows[0] ), "" )
+		self.assertEqual( [ b.getName() for b in GafferUSDUI.MaterialXLibrary.fileBoxes( library ) ], [ "metal", "ceramic" ] )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green", "steel", "brass" ] ) )
 		self.assertEqual( self.__network( library["out"], "/mtl/red" ).getShader( "tint" ).parameters["in2"].value, imath.Color3f( 0.25, 0, 0 ) )
 
-		# Another file adds its materials, keeping those of the first.
-		otherFileName = self.temporaryDirectory() / "other.mtlx"
-		with open( otherFileName, "w" ) as f :
-			f.write( open( fileName ).read().replace( '"red"', '"orange"' ).replace( '"green"', '"blue"' ).replace( "<look", "<!--" ).replace( "</look>", "-->" ) )
-		library["fileName"].setValue( otherFileName )
-		with Gaffer.UndoScope( script ) :
-			otherBoxes = GafferUSDUI.MaterialXLibrary.loadFromFile( library )
-		self.assertEqual( [ b.getName() for b in otherBoxes ], [ "orange", "blue" ] )
-		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green", "orange", "blue" ] ) )
-		self.assertEqual( GafferUSDUI.MaterialXLibrary.loadedMaterials( library, str( fileName ) ), boxes )
-		self.assertEqual( GafferUSDUI.MaterialXLibrary.loadedMaterials( library, str( otherFileName ) ), otherBoxes )
-		script.undo()
-		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green" ] ) )
-		library["fileName"].setValue( fileName )
+		# A changed path says so until reloaded.
+		rows[1]["fileName"].setValue( self.__mtlxFile( "other/metal2.mtlx", names = ( "steel", "copper" ), look = False ) )
+		self.assertIn( "path changed", GafferUSDUI.MaterialXLibrary.fileStatus( library, rows[1] ) )
 
 		# Saved and loaded with the script.
 		script2 = Gaffer.ScriptNode()
 		script2.execute( script.serialise() )
-		self.assertEqual( script2["library"]["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green" ] ) )
-		self.assertEqual( self.__network( script2["library"]["out"], "/mtl/red" ), self.__network( library["out"], "/mtl/red" ) )
-		self.assertEqual( GafferUSDUI.MaterialXLibrary.loadedMaterials( script2["library"] ), [ script2["library"]["red"], script2["library"]["green"] ] )
+		library2 = script2["library"]
+		self.assertEqual( [ r["fileName"].getValue() for r in library2["files"] ], [ r["fileName"].getValue() for r in rows ] )
+		self.assertEqual( library2["out"].childNames( "/mtl" ), library["out"].childNames( "/mtl" ) )
+		self.assertEqual( self.__network( library2["out"], "/mtl/red" ), self.__network( library["out"], "/mtl/red" ) )
+		self.assertEqual( GafferUSDUI.MaterialXLibrary.fileStatus( library2, library2["files"][0] ), "" )
 
-		# Loads are undoable.
+		# Removing a row removes its materials.
+		with Gaffer.UndoScope( script ) :
+			GafferUSDUI.MaterialXLibrary.removeFile( library, rows[0] )
+		self.assertEqual( len( library["files"] ), 1 )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "steel", "brass" ] ) )
+		self.assertNotIn( "ceramic", library )
+
+		# All undoable.
 		script.undo()
-		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green" ] ) )
+		self.assertEqual( len( library["files"] ), 2 )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1", "red", "green", "steel", "brass" ] ) )
+		script.undo()
 		self.assertEqual( self.__network( library["out"], "/mtl/red" ).getShader( "tint" ).parameters["in2"].value, imath.Color3f( 0.5, 0, 0 ) )
 		script.undo()
+		self.assertEqual( len( library["files"] ), 0 )
 		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "material1" ] ) )
-		self.assertEqual( len( library.children( Gaffer.Box ) ), 0 )
 
-	def testImportFile( self ) :
+	def testNameClash( self ) :
+
+		# A material named like one already in the library, from another file or
+		# made by hand, gets the file's name as a suffix, with a warning.
+
+		library = GafferUSDUI.MaterialXLibrary.create()
+		library["material1"]["name"].setValue( "green" )
+		a = self.__mtlxFile( "a/lib.mtlx", look = False )
+		b = self.__mtlxFile( "b/other.mtlx", names = ( "red", "blue" ), look = False )
 
 		with IECore.CapturingMessageHandler() as mh :
-			library = GafferUSDUI.MaterialXLibrary.importFile( str( self.__mtlxFile() ) )
+			GafferUSDUI.MaterialXLibrary.addFiles( library, [ a, b ] )
+
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "green", "red", "green_lib", "red_other", "blue" ] ) )
+		self.assertEqual(
+			[ m.message for m in mh.messages ],
+			[
+				'Material "green" of "{}" is named like another in the library : renamed "green_lib"'.format( a ),
+				'Material "red" of "{}" is named like another in the library : renamed "red_other"'.format( b ),
+			]
+		)
+
+		# Reloading a file doesn't clash with its own materials.
+		with IECore.CapturingMessageHandler() as mh :
+			GafferUSDUI.MaterialXLibrary.reloadFile( library, library["files"][1] )
+		self.assertEqual( [ m.message for m in mh.messages ], [ 'Material "red" of "{}" is named like another in the library : renamed "red_other"'.format( b ) ] )
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "green", "red", "green_lib", "red_other", "blue" ] ) )
+
+	def testImportFiles( self ) :
+
+		with IECore.CapturingMessageHandler() as mh :
+			library = GafferUSDUI.MaterialXLibrary.importFiles( [ self.__mtlxFile( "library.mtlx" ) ] )
 		self.assertEqual( len( mh.messages ), 1 )
 		self.assertIn( "looks", mh.messages[0].message )
-		self.assertEqual( library.getName(), "library" )
+		self.assertEqual( library.getName(), "MaterialXLibrary" )
 		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "red", "green" ] ) )
 		self.assertNotIn( "material1Surface", library )
+
+	def testFilesWidget( self ) :
+
+		script = Gaffer.ScriptNode()
+		script["library"] = GafferUSDUI.MaterialXLibrary.create()
+		library = script["library"]
+		fileName = self.__mtlxFile( "library.mtlx", look = False )
+
+		with GafferUI.Window() as window :
+			widget = GafferUSDUI.MaterialXLibrary._FilesWidget( library )
+		window.setVisible( True )
+		self.waitForIdle( 1000 )
+		self.assertEqual( widget._statuses(), {} )
+
+		rows = GafferUSDUI.MaterialXLibrary.addFiles( library, [ fileName ] )
+		self.waitForIdle( 1000 )
+		self.assertEqual( widget._statuses(), { rows[0].getName() : "" } )
+
+		self.__mtlxFile( "library.mtlx", red = "0, 0, 1", look = False )
+		rows[0]["enabled"].setValue( False )
+		self.waitForIdle( 1000 )
+		self.assertIn( "changed on disk", widget._statuses()[rows[0].getName()] )
 
 if __name__ == "__main__":
 	unittest.main()

@@ -175,12 +175,14 @@ conflict resolutions), and the later commits build on it.
   The Box is loaded from `startup/gui/materialXLibrary.gfr`, which can be edited in Gaffer.
   Its `parent` plug (label Asset Root) is created when the input doesn't have it, so the library can sit
   inside an asset's root prim (eg. `/model_high_root`) and travel with the asset when it is referenced.
-  Its MaterialX File and "Load from File" import a `.mtlx` file's materials (or a USD material
-  library's), each as a Box of its own with the rebuilt shader nodes (laid out as EditMaterial does),
-  connected to the `Library` Group. Loading a file again replaces only its own materials, so several
-  files can share a library. The file is read as it is on disk, even if a SceneReader holds it open.
-  The material assignments of the file's looks aren't loaded (a warning says so). MaterialX > Import
-  MaterialX File... asks for a file and makes a library of just its materials.
+  "Add Files..." loads `.mtlx` files (or USD material libraries), from any folder, each listed as a row
+  with an on/off switch, its path, Reload and Remove buttons, and a warning when the file changed on
+  disk since it was loaded. Each file's materials are a Box inside the library, with a Box per material
+  holding the rebuilt shader nodes (laid out as EditMaterial does). Materials stay flat under the
+  library's Scope : one named like another in the library gets its file's name as a suffix, with a
+  warning. Files are read as they are on disk, even if a SceneReader holds them open. The material
+  assignments of a file's looks aren't loaded (a warning says so). MaterialX > Import MaterialX
+  Files... asks for files and makes a library of just their materials.
 - MaterialX shader nodes show only their main inputs in the GraphEditor, like Gaffer's other
   shaders, with + to show the rest : a curated set for the large surface shaders (eg. 9 of
   `standard_surface`'s 42), and the inputs MaterialX doesn't mark `uniform` or `uiadvanced` for other
