@@ -36,6 +36,11 @@
 
 #include "GafferUI/NameGadget.h"
 
+#include "Gaffer/Metadata.h"
+#include "Gaffer/Node.h"
+
+#include "IECore/SimpleTypedData.h"
+
 #include "boost/bind/bind.hpp"
 #include "boost/bind/placeholders.hpp"
 
@@ -44,17 +49,53 @@ using namespace GafferUI;
 
 GAFFER_GRAPHCOMPONENT_DEFINE_TYPE( NameGadget );
 
+namespace
+{
+
+const IECore::InternedString g_labelKey( "nodeGadget:label" );
+
+} // namespace
+
 NameGadget::NameGadget( Gaffer::GraphComponentPtr object )
-	:	TextGadget( object->getName() )
+	:	TextGadget( object->getName() ), m_object( object )
 {
 	object->nameChangedSignal().connect( boost::bind( &NameGadget::graphComponentNameChanged, this, ::_1 ) );
+	if( auto node = IECore::runTimeCast<Gaffer::Node>( object.get() ) )
+	{
+		Gaffer::Metadata::nodeValueChangedSignal( node ).connect( boost::bind( &NameGadget::nodeMetadataChanged, this, ::_2 ) );
+	}
+	update();
 }
 
 NameGadget::~NameGadget()
 {
 }
 
+void NameGadget::update()
+{
+	if( auto node = IECore::runTimeCast<Gaffer::Node>( m_object.get() ) )
+	{
+		if( auto label = Gaffer::Metadata::value<IECore::StringData>( node, g_labelKey ) )
+		{
+			if( !label->readable().empty() )
+			{
+				setText( label->readable() );
+				return;
+			}
+		}
+	}
+	setText( m_object->getName() );
+}
+
 void NameGadget::graphComponentNameChanged( Gaffer::GraphComponentPtr object )
 {
-	setText( object->getName() );
+	update();
+}
+
+void NameGadget::nodeMetadataChanged( IECore::InternedString key )
+{
+	if( key == g_labelKey )
+	{
+		update();
+	}
 }

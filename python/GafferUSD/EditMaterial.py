@@ -305,6 +305,11 @@ class EditMaterial( Gaffer.Box ) :
 
 	def __layout( self, networks, nodes, assignments, copies ) :
 
+		labels = self.__labels( nodes )
+		for handle, node in nodes.items() :
+			if labels[handle] != node.getName() :
+				Gaffer.Metadata.registerValue( node, "nodeGadget:label", labels[handle] )
+
 		# Columns right to left by longest distance to a network output, so
 		# that every node sits left of the nodes it feeds.
 
@@ -322,11 +327,58 @@ class EditMaterial( Gaffer.Box ) :
 							depth[connection.source.shader] = d
 							changed = True
 
-		rows = collections.defaultdict( int )
-		for handle, node in nodes.items() :
+		# Each column as wide as its widest label, as an estimate of the width
+		# of the node.
+
+		def width( handle ) :
+			return max( 8.0, 0.5 * len( labels[handle] ) + 3.0 )
+
+		columnWidths = collections.defaultdict( float )
+		for handle in nodes.keys() :
 			d = depth.get( handle, 0 )
-			self.__setPosition( node, imath.V2f( -30 * d, -12 * rows[d] ) )
-			rows[d] += 1
+			columnWidths[d] = max( columnWidths[d], width( handle ) )
+
+		columnX = { 0 : 0.0 }
+		for d in range( 1, max( columnWidths.keys(), default = 0 ) + 1 ) :
+			columnX[d] = columnX[d-1] - 0.5 * ( columnWidths[d-1] + columnWidths[d] ) - 4
+
+		# The nodes of each node graph in a band of rows of their own, below
+		# the nodes outside node graphs, framed by a Backdrop.
+
+		groups = collections.OrderedDict( [ ( "", [] ) ] )
+		for handle in nodes.keys() :
+			groups.setdefault( self.__nodeGraph( handle ), [] ).append( handle )
+
+		rowHeight = 12
+		bandTop = 0.0
+		for group, handles in groups.items() :
+
+			if not handles :
+				continue
+
+			rows = collections.defaultdict( int )
+			for handle in sorted( handles, key = lambda h : depth.get( h, 0 ) ) :
+				d = depth.get( handle, 0 )
+				self.__setPosition( nodes[handle], imath.V2f( columnX[d], bandTop - rowHeight * rows[d] ) )
+				rows[d] += 1
+
+			bandHeight = rowHeight * max( rows.values() )
+			if group :
+				xs = [ ( columnX[depth.get( h, 0 )], width( h ) ) for h in handles ]
+				left = min( x - 0.5 * w for x, w in xs ) - 2
+				right = max( x + 0.5 * w for x, w in xs ) + 2
+				top = bandTop + 0.5 * rowHeight + 4
+				bottom = bandTop - bandHeight + 0.5 * rowHeight - 2
+				backdrop = Gaffer.Backdrop( re.sub( r"\W", "_", group.replace( "/", "_" ) ) + "_backdrop" )
+				self.addChild( backdrop )
+				backdrop["title"].setValue( group.rpartition( "/" )[2] )
+				backdrop["description"].setValue( "Node graph `{}` of the material.".format( group ) )
+				centre = imath.V2f( 0.5 * ( left + right ), 0.5 * ( top + bottom ) )
+				self.__setPosition( backdrop, centre )
+				backdrop["__uiBound"] = Gaffer.Box2fPlug( defaultValue = imath.Box2f( imath.V2f( -10 ), imath.V2f( 10 ) ), flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
+				backdrop["__uiBound"].setValue( imath.Box2f( imath.V2f( left, bottom ) - centre, imath.V2f( right, top ) - centre ) )
+
+			bandTop -= bandHeight + ( 10 if group else 4 )
 
 		for i, assignment in enumerate( assignments ) :
 			self.__setPosition( assignment, imath.V2f( 30, -12 * i ) )
@@ -337,6 +389,44 @@ class EditMaterial( Gaffer.Box ) :
 			if shuffle is not None :
 				self.__setPosition( shuffle, imath.V2f( 45, -12 * i + 6 ) )
 		self.__setPosition( self["Bypass"], imath.V2f( 90, 0 ) )
+
+	## The node graph a shader handle belongs to, or "" for none. Handles of
+	# shaders in USD NodeGraph prims are prefixed by the prim's path within the
+	# material. USD's MaterialX file format plugin puts a `.mtlx` file's nodes
+	# that aren't in a node graph in a `NodeGraphs` scope, which isn't one.
+	@staticmethod
+	def __nodeGraph( handle ) :
+
+		parts = handle.split( "/" )[:-1]
+		if parts and parts[0] == "NodeGraphs" :
+			parts = parts[1:]
+		return "/".join( parts )
+
+	## Labels for the nodes : their names without a suffix that most of them
+	# share, such as the material name that DCCs append (`_teapot_ceramic`).
+	@staticmethod
+	def __labels( nodes ) :
+
+		names = { handle : node.getName() for handle, node in nodes.items() }
+		counts = collections.Counter()
+		for name in set( names.values() ) :
+			for i, c in enumerate( name ) :
+				if c == "_" and i > 0 :
+					counts[name[i:]] += 1
+
+		suffix = ""
+		threshold = max( 3, len( names ) // 2 )
+		for candidate, count in counts.items() :
+			if count >= threshold and len( candidate ) > len( suffix ) :
+				suffix = candidate
+
+		if len( suffix ) < 3 :
+			return names
+
+		return {
+			handle : name[:-len( suffix )] if name.endswith( suffix ) else name
+			for handle, name in names.items()
+		}
 
 	@staticmethod
 	def __setPosition( node, position ) :

@@ -337,6 +337,101 @@ def Scope "mtl"
 		)
 		self.assertScenesEqual( script2["edit"]["out"], script["edit"]["out"] )
 
+	def testLayout( self ) :
+
+		reader = self.__scene()
+		edit = GafferUSD.EditMaterial()
+		edit["in"].setInput( reader["out"] )
+		edit["location"].setValue( "/mtl/red" )
+		edit.loadFromUpstream()
+
+		def position( node ) :
+			return node["__uiPosition"].getValue()
+
+		# Every shader node is left of the nodes it feeds.
+
+		for node in edit.children( GafferUSD.USDShader ) :
+			for plug in Gaffer.Plug.RecursiveInputRange( node["parameters"] ) :
+				source = plug.getInput()
+				if source is not None and isinstance( source.node(), GafferUSD.USDShader ) :
+					self.assertLess( position( source.node() ).x, position( node ).x, plug.fullName() )
+
+		# The node graph is framed by a Backdrop, and the other shaders aren't.
+
+		backdrops = edit.children( Gaffer.Backdrop )
+		self.assertEqual( len( backdrops ), 1 )
+		self.assertEqual( backdrops[0]["title"].getValue(), "graph" )
+		bound = backdrops[0]["__uiBound"].getValue()
+		bound = imath.Box2f( bound.min() + position( backdrops[0] ), bound.max() + position( backdrops[0] ) )
+		for name, inside in ( ( "texture", True ), ( "multiply", True ), ( "surface", False ), ( "ior", False ) ) :
+			self.assertEqual( bound.intersects( position( edit[name] ) ), inside, name )
+
+		# No shared suffix, so no labels.
+
+		for node in edit.children( GafferUSD.USDShader ) :
+			self.assertIsNone( Gaffer.Metadata.value( node, "nodeGadget:label" ) )
+
+		# Loading again replaces the Backdrop.
+
+		edit.loadFromUpstream()
+		self.assertEqual( len( edit.children( Gaffer.Backdrop ) ), 1 )
+
+	def testLabels( self ) :
+
+		# Most node names end with the material's name, as DCCs often write them.
+		# They are shown without it, keeping their names (and so the exported
+		# shader names).
+
+		fileName = self.temporaryDirectory() / "labels.usda"
+		with open( fileName, "w" ) as f :
+			f.write( """#usda 1.0
+def Scope "mtl"
+{
+	def Material "rock"
+	{
+		token outputs:mtlx:surface.connect = </mtl/rock/surface_rock_mat.outputs:out>
+		def Shader "surface_rock_mat"
+		{
+			uniform token info:id = "ND_surface_unlit"
+			color3f inputs:emission_color.connect = </mtl/rock/mix_rock_mat.outputs:out>
+			token outputs:out
+		}
+		def Shader "mix_rock_mat"
+		{
+			uniform token info:id = "ND_mix_color3"
+			color3f inputs:fg.connect = </mtl/rock/noise_rock_mat.outputs:out>
+			color3f inputs:bg.connect = </mtl/rock/constant.outputs:out>
+			color3f outputs:out
+		}
+		def Shader "noise_rock_mat"
+		{
+			uniform token info:id = "ND_noise2d_color3"
+			color3f outputs:out
+		}
+		def Shader "constant"
+		{
+			uniform token info:id = "ND_constant_color3"
+			color3f outputs:out
+		}
+	}
+}
+""" )
+
+		reader = GafferScene.SceneReader()
+		reader["fileName"].setValue( fileName )
+		edit = GafferUSD.EditMaterial()
+		edit["in"].setInput( reader["out"] )
+		edit["location"].setValue( "/mtl/rock" )
+		edit.loadFromUpstream()
+
+		for name, label in ( ( "surface_rock_mat", "surface" ), ( "mix_rock_mat", "mix" ), ( "noise_rock_mat", "noise" ), ( "constant", None ) ) :
+			self.assertEqual( Gaffer.Metadata.value( edit[name], "nodeGadget:label" ), label )
+
+		self.assertEqual(
+			sorted( edit["out"].attributes( "/mtl/rock" )["mtlx:surface"].shaders().keys() ),
+			[ "constant", "mix_rock_mat", "noise_rock_mat", "surface_rock_mat" ]
+		)
+
 	def testErrors( self ) :
 
 		reader = self.__scene()

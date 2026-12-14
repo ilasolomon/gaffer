@@ -194,6 +194,11 @@ conflict resolutions), and the later commits build on it.
   copied to the locations bound to it, with the purpose of their binding. It is a snapshot : upstream
   changes are ignored until the next load, which discards the edits. Node graphs are flattened, and
   texture colour spaces are kept as `<input>_colorspace` plugs.
+  The rebuilt nodes are laid out in columns spaced by their labels, with each node graph in rows of
+  its own framed by a Backdrop titled with its name. Names that mostly share a suffix (the material
+  name that DCCs append, eg. `_teapot_ceramic`) are shown without it, through a new `nodeGadget:label`
+  node metadata that the GraphEditor shows instead of the name ; the names, and so the exported shader
+  names, are kept.
   It can be disabled (Ctrl+D, or the node's Disable menu item) : an internal Switch driven by its `enabled`
   plug then passes the input scene through, like a BoxOut pass-through. Nodes loaded before this change
   get the bypass at their next load.
