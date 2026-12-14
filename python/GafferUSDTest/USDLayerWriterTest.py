@@ -521,6 +521,95 @@ class USDLayerWriterTest( GafferSceneTest.SceneTestCase ) :
 		self.assertEqual( bound( "/geo/full/mesh", pxr.UsdShade.Tokens.full ), "/mtl/a" )
 		self.assertAlmostEqual( stage.GetAttributeAtPath( "/mtl/b/surface.inputs:base" ).Get(), 0.2, places = 6 )
 
+	def testRemoveBinding( self ) :
+
+		# Removing a location's material binding must block the binding in the
+		# base, as removing an attribute does, rather than leave it to compose
+		# through. /geo/a is bound to /mtl/a, and /geo/group to /mtl/a with
+		# /geo/group/child bound to /mtl/b.
+
+		def material( name ) :
+			return """
+			def Material "{name}"
+			{{
+				token outputs:mtlx:surface.connect = </mtl/{name}/surface.outputs:out>
+				def Shader "surface"
+				{{
+					uniform token info:id = "ND_surface_unlit"
+					token outputs:out
+				}}
+			}}
+			""".format( name = name )
+
+		mesh = """def Mesh "mesh"
+				{
+					int[] faceVertexCounts = [3]
+					int[] faceVertexIndices = [0, 1, 2]
+					point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+				}"""
+
+		basePath = self.temporaryDirectory() / "bindingBase.usda"
+		basePath.write_text( """#usda 1.0
+		def Scope "mtl"
+		{{
+			{a}
+			{b}
+		}}
+		def Xform "geo"
+		{{
+			def Xform "a" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+			{{
+				rel material:binding = </mtl/a>
+				{mesh}
+			}}
+			def Xform "group" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+			{{
+				rel material:binding = </mtl/a>
+				def Xform "child" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+				{{
+					rel material:binding = </mtl/b>
+					{mesh}
+				}}
+			}}
+		}}
+		""".format( a = material( "a" ), b = material( "b" ), mesh = mesh ) )
+
+		reader = GafferScene.SceneReader()
+		reader["fileName"].setValue( basePath )
+
+		# Unbind /geo/a, and /geo/group/child, which then inherits the binding
+		# of /geo/group. The reader puts copies of the networks on every
+		# location a binding reaches, so those go too.
+
+		pathFilter = GafferScene.PathFilter()
+		pathFilter["paths"].setValue( IECore.StringVectorData( [ "/geo/a", "/geo/a/mesh", "/geo/group/child", "/geo/group/child/mesh" ] ) )
+		deleteAttributes = GafferScene.DeleteAttributes()
+		deleteAttributes["in"].setInput( reader["out"] )
+		deleteAttributes["filter"].setInput( pathFilter["out"] )
+		deleteAttributes["names"].setValue( "usd:material:binding mtlx:surface" )
+
+		layerWriter = GafferUSD.USDLayerWriter()
+		layerWriter["base"].setInput( reader["out"] )
+		layerWriter["layer"].setInput( deleteAttributes["out"] )
+		layerWriter["fileName"].setValue( self.temporaryDirectory() / "bindingLayer.usda" )
+		layerWriter["task"].execute()
+
+		layer = pxr.Sdf.Layer.FindOrOpen( str( layerWriter["fileName"].getValue() ) )
+		for path in ( "/geo/a.material:binding", "/geo/group/child.material:binding" ) :
+			relationship = layer.GetRelationshipAtPath( path )
+			self.assertTrue( relationship, path )
+			self.assertTrue( relationship.targetPathList.isExplicit )
+			self.assertEqual( list( relationship.targetPathList.explicitItems ), [] )
+
+		stage = pxr.Usd.Stage.Open( pxr.Sdf.Layer.CreateAnonymous() )
+		stage.GetRootLayer().subLayerPaths = [ str( layerWriter["fileName"].getValue() ), str( basePath ) ]
+
+		def bound( path ) :
+			return pxr.UsdShade.MaterialBindingAPI( stage.GetPrimAtPath( path ) ).ComputeBoundMaterial()[0].GetPath()
+
+		self.assertEqual( bound( "/geo/a/mesh" ), pxr.Sdf.Path() )
+		self.assertEqual( bound( "/geo/group/child/mesh" ), "/mtl/a" )
+
 	def testIdenticalNamesInDifferentGroups( self ) :
 
 		# /plane  <- modified in layer

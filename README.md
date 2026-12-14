@@ -220,6 +220,8 @@ conflict resolutions), and the later commits build on it.
 - USDLayerWriter keeps material bindings : material locations are never pruned and keep their attributes,
   and `usd:schemaType` is always kept, so Cortex still writes bindings to the original materials instead of
   generating new ones. Needs the Cortex binding fixes on `mtlx-usd-prs`.
+  A binding removed in the layer scene is written as an empty target list (`rel material:binding = None`),
+  so the base's binding no longer composes through, as removed attributes are blocked.
 - MaterialX `distribution` inputs (dielectric, conductor, generalized_schlick BSDFs) showed `Invalid` instead of
   `ggx` : USD gives a lone enum option an empty value, which the UI only replaced with the name for two or more.
 - color4 and vector4 inputs keep their connections from any source. Cycles and RenderMan split them

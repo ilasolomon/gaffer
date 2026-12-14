@@ -52,6 +52,7 @@ IECORE_PUSH_DEFAULT_VISIBILITY
 #include "pxr/usd/sdf/attributeSpec.h"
 #include "pxr/usd/sdf/layer.h"
 #include "pxr/usd/sdf/primSpec.h"
+#include "pxr/usd/sdf/relationshipSpec.h"
 IECORE_POP_DEFAULT_VISIBILITY
 
 #include "boost/filesystem.hpp"
@@ -292,6 +293,23 @@ bool createDiff( const SdfPrimSpecHandle &prim, SdfLayer &layer, const SdfPrimSp
 				baseAttribute->GetVariability(), baseAttribute->IsCustom()
 			);
 			attribute->SetDefaultValue( VtValue( SdfValueBlock() ) );
+			keepThisPrim = true;
+		}
+	}
+
+	// Author an empty target list for any relationships which exist in the
+	// base prim but not on this prim, such as a material binding that was
+	// removed. Like the blocking value of an attribute, this stops the base's
+	// targets composing through.
+
+	for( const auto &baseRelationship : basePrim->GetRelationships() )
+	{
+		if( !prim->GetRelationshipAtPath( SdfPath::ReflexiveRelativePath().AppendProperty( baseRelationship->GetNameToken() ) ) )
+		{
+			SdfRelationshipSpecHandle relationship = SdfRelationshipSpec::New(
+				prim, baseRelationship->GetName(), baseRelationship->IsCustom(), baseRelationship->GetVariability()
+			);
+			relationship->GetTargetPathList().ClearEditsAndMakeExplicit();
 			keepThisPrim = true;
 		}
 	}
