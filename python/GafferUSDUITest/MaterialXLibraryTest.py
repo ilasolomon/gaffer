@@ -71,28 +71,38 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		self.assertEqual( library["out"].attributes( "/mtl/material1" )["usd:schemaType"], IECore.StringData( "Material" ) )
 		self.assertIn( "mtlx:surface", library["out"].attributes( "/mtl/material1" ) )
 
-		# The displacement assignment is there, off until turned on.
+		# The starter is a MaterialXContainer. Its displacement assignment is
+		# there, off until turned on.
+		starter = library["MaterialXContainer"]
+		self.assertTrue( library["Library"]["in"][0].getInput().isSame( starter["out"] ) )
 		self.assertNotIn( "mtlx:displacement", library["out"].attributes( "/mtl/material1" ) )
-		library["material1DisplacementAssignment"]["enabled"].setValue( True )
+		starter["DisplacementAssignment"]["enabled"].setValue( True )
 		self.assertEqual( library["out"].attributes( "/mtl/material1" )["mtlx:displacement"].outputShader().name, "ND_displacement_float" )
-		library["material1DisplacementAssignment"]["enabled"].setValue( False )
+		starter["DisplacementAssignment"]["enabled"].setValue( False )
 
-		# Materials are added inside the Box, as a user would.
-		library["material1Surface"]["parameters"]["base_color"].setValue( imath.Color3f( 1, 0, 0 ) )
-		library["material1"]["name"].setValue( "red" )
-		library["blue"] = GafferScene.Group()
+		# Materials are added inside the Box, as a user would : from the menu,
+		# or built by hand.
+		starter["Surface"]["parameters"]["base_color"].setValue( imath.Color3f( 1, 0, 0 ) )
+		starter["name"].setValue( "red" )
+		library["blue"] = GafferUSDUI.MaterialXLibrary.createContainer()
 		library["blue"]["name"].setValue( "blue" )
-		library["blueSurface"] = GafferUSD.USDShader()
-		library["blueSurface"].loadShader( "ND_standard_surface_surfaceshader" )
-		library["blueSurface"]["parameters"]["base_color"].setValue( imath.Color3f( 0, 0, 1 ) )
-		library["blueAssignment"] = GafferScene.ShaderAssignment()
-		library["blueAssignment"]["in"].setInput( library["blue"]["out"] )
-		library["blueAssignment"]["filter"].setInput( library["MaterialLocationFilter"]["out"] )
-		library["blueAssignment"]["shader"].setInput( library["blueSurface"]["out"] )
-		library["Library"]["in"][1].setInput( library["blueAssignment"]["out"] )
+		library["blue"]["Surface"]["parameters"]["base_color"].setValue( imath.Color3f( 0, 0, 1 ) )
+		library["Library"]["in"][1].setInput( library["blue"]["out"] )
+		library["green"] = GafferScene.Group()
+		library["green"]["name"].setValue( "green" )
+		library["greenSurface"] = GafferUSD.USDShader()
+		library["greenSurface"].loadShader( "ND_standard_surface_surfaceshader" )
+		library["greenSurface"]["parameters"]["base_color"].setValue( imath.Color3f( 0, 1, 0 ) )
+		library["greenFilter"] = GafferScene.PathFilter()
+		library["greenFilter"]["paths"].setValue( IECore.StringVectorData( [ "/*" ] ) )
+		library["greenAssignment"] = GafferScene.ShaderAssignment()
+		library["greenAssignment"]["in"].setInput( library["green"]["out"] )
+		library["greenAssignment"]["filter"].setInput( library["greenFilter"]["out"] )
+		library["greenAssignment"]["shader"].setInput( library["greenSurface"]["out"] )
+		library["Library"]["in"][2].setInput( library["greenAssignment"]["out"] )
 
-		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "red", "blue" ] ) )
-		for name, color in ( ( "red", imath.Color3f( 1, 0, 0 ) ), ( "blue", imath.Color3f( 0, 0, 1 ) ) ) :
+		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "red", "blue", "green" ] ) )
+		for name, color in ( ( "red", imath.Color3f( 1, 0, 0 ) ), ( "blue", imath.Color3f( 0, 0, 1 ) ), ( "green", imath.Color3f( 0, 1, 0 ) ) ) :
 			self.assertEqual( library["out"].attributes( "/mtl/" + name )["usd:schemaType"], IECore.StringData( "Material" ) )
 			self.assertEqual( self.__color( library["out"], "/mtl/" + name ), color )
 
@@ -100,7 +110,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		library["parent"].setValue( "/sphere" )
 		library["name"].setValue( "materials" )
 		self.assertEqual( library["out"].childNames( "/sphere" ), IECore.InternedStringVectorData( [ "materials" ] ) )
-		self.assertEqual( library["out"].childNames( "/sphere/materials" ), IECore.InternedStringVectorData( [ "red", "blue" ] ) )
+		self.assertEqual( library["out"].childNames( "/sphere/materials" ), IECore.InternedStringVectorData( [ "red", "blue", "green" ] ) )
 		self.assertEqual( library["out"].attributes( "/sphere/materials" )["usd:schemaType"], IECore.StringData( "Scope" ) )
 
 		# Disabled, the input scene passes through.
@@ -111,7 +121,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		# Saved and loaded with the script.
 		script2 = Gaffer.ScriptNode()
 		script2.execute( script.serialise() )
-		self.assertEqual( script2["library"]["out"].childNames( "/sphere/materials" ), IECore.InternedStringVectorData( [ "red", "blue" ] ) )
+		self.assertEqual( script2["library"]["out"].childNames( "/sphere/materials" ), IECore.InternedStringVectorData( [ "red", "blue", "green" ] ) )
 		self.assertEqual( script2["library"]["name"].getValue(), "materials" )
 
 		# Assigned with MaterialXAssign.
@@ -340,7 +350,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		# made by hand, gets the file's name as a suffix, with a warning.
 
 		library = GafferUSDUI.MaterialXLibrary.create()
-		library["material1"]["name"].setValue( "green" )
+		library["MaterialXContainer"]["name"].setValue( "green" )
 		a = self.__mtlxFile( "a/lib.mtlx", look = False )
 		b = self.__mtlxFile( "b/other.mtlx", names = ( "red", "blue" ), look = False )
 
@@ -362,6 +372,19 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		self.assertEqual( [ m.message for m in mh.messages ], [ 'Material "red" of "{}" is named like another in the library : renamed "red_other"'.format( b ) ] )
 		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "green", "red", "green_lib", "red_other", "blue" ] ) )
 
+	def testContainer( self ) :
+
+		container = GafferUSDUI.MaterialXLibrary.createContainer()
+		self.assertEqual( container.getName(), "MaterialXContainer" )
+		self.assertEqual( container["out"].childNames( "/" ), IECore.InternedStringVectorData( [ "material1" ] ) )
+		self.assertEqual( container["out"].attributes( "/material1" ).keys(), [ "mtlx:surface" ] )
+		self.assertEqual( container["out"].attributes( "/material1" )["mtlx:surface"].outputShader().name, "ND_standard_surface_surfaceshader" )
+		container["name"].setValue( "rock" )
+		self.assertEqual( container["out"].childNames( "/" ), IECore.InternedStringVectorData( [ "rock" ] ) )
+		# The plug creators are hidden.
+		for side in ( "Top", "Bottom", "Left", "Right" ) :
+			self.assertEqual( Gaffer.Metadata.value( container, "noduleLayout:customGadget:addButton{}:visible".format( side ) ), False )
+
 	def testImportFiles( self ) :
 
 		with IECore.CapturingMessageHandler() as mh :
@@ -370,7 +393,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		self.assertIn( "looks", mh.messages[0].message )
 		self.assertEqual( library.getName(), "MaterialXLibrary" )
 		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "red", "green" ] ) )
-		self.assertNotIn( "material1Surface", library )
+		self.assertNotIn( "MaterialXContainer", library )
 
 	def testFilesWidget( self ) :
 

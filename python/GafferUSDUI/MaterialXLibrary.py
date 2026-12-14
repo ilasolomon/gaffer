@@ -52,25 +52,57 @@ import GafferUSD
 
 ## Creates an editable Box for defining a USD-style material library : a Scope
 # location (`name`, under `parent`) holding a Material location per material
-# built inside the Box. Each material is a Group named after the material, with
-# a ShaderAssignment of its shader network, connected to the `Library` Group.
-# Written to USD, the locations become `Scope` and `Material` prims, and
-# GafferUSD.MaterialXAssign assigns from them.
+# connected to the `Library` node inside the Box. Each material is a
+# MaterialXContainer (see `createContainer()`); with `starter`, one is
+# included. Written to USD, the locations become `Scope` and `Material` prims,
+# and GafferUSD.MaterialXAssign assigns from them.
 #
 # The Box is loaded from `startup/gui/materialXLibrary.gfr`, which can be edited
 # in Gaffer : open it, change the Box and save it with the same name.
-def create( name = "MaterialXLibrary" ) :
+def create( name = "MaterialXLibrary", starter = True ) :
 
-	script = Gaffer.ScriptNode()
-	script.executeFile( templateFileName(), parent = script, continueOnError = False )
-	box = script["MaterialXLibrary"]
-	script.removeChild( box )
+	box = __loadTemplate( templateFileName(), "MaterialXLibrary" )
 	box.setName( name )
+
+	if starter :
+		container = createContainer()
+		box.addChild( container )
+		box["Library"]["in"][0].setInput( container["out"] )
+		# In the row above `Library`, left of where loaded files go.
+		origin = box["Library"]["__uiPosition"].getValue()
+		GafferUSD.USDShaderAlgo.setPosition( container, imath.V2f( origin.x - 20, origin.y + 14 ) )
+
 	return box
 
 def templateFileName() :
 
 	return os.path.join( os.environ["GAFFER_ROOT"], "startup", "gui", "materialXLibrary.gfr" )
+
+## Creates a Box for one MaterialX material, to connect to the `Library` node
+# of a library made by `create()` : a location named by its `name` plug, with
+# a `standard_surface` assigned as `mtlx:surface` and a displacement shader
+# assigned as `mtlx:displacement`, off until `DisplacementAssignment` is
+# enabled.
+#
+# The Box is loaded from `startup/gui/materialXContainer.gfr`, which can be
+# edited in Gaffer like the library's.
+def createContainer( name = "MaterialXContainer" ) :
+
+	box = __loadTemplate( containerTemplateFileName(), "MaterialXContainer" )
+	box.setName( name )
+	return box
+
+def containerTemplateFileName() :
+
+	return os.path.join( os.environ["GAFFER_ROOT"], "startup", "gui", "materialXContainer.gfr" )
+
+def __loadTemplate( fileName, nodeName ) :
+
+	script = Gaffer.ScriptNode()
+	script.executeFile( fileName, parent = script, continueOnError = False )
+	box = script[nodeName]
+	script.removeChild( box )
+	return box
 
 ## Adds a row to the `files` plug of `box`, a Box made by `create()`, for
 # each of `fileNames`, and loads its materials : a `.mtlx` file, or any file
@@ -289,9 +321,7 @@ def importFiles( fileNames = None, parentWindow = None ) :
 		if not fileNames :
 			return None
 
-	box = create()
-	for name in ( "material1", "material1Assignment", "material1Surface", "material1DisplacementAssignment", "material1Displacement" ) :
-		box.removeChild( box[name] )
+	box = create( starter = False )
 	addFiles( box, fileNames )
 	return box
 

@@ -170,9 +170,14 @@ conflict resolutions), and the later commits build on it.
   `a_std` into `z_mix`, made Cycles and RenderMan fail with "Connection ... not in network".)
 - MaterialX > Material Library creates an editable Box for a USD-style material library : a Scope location
   (the Box's `name`, under its `parent`) with a Material location per material built inside it. Each
-  material is a Group named after it with a ShaderAssignment of its network, connected to the `Library`
-  Group (one starter material is included, with a displacement assignment that is off until enabled). Written to USD they are `Scope` and `Material` prims.
-  The Box is loaded from `startup/gui/materialXLibrary.gfr`, which can be edited in Gaffer.
+  material is a MaterialXContainer connected to the `Library` node (one is included to start from).
+  Written to USD they are `Scope` and `Material` prims. The Box is loaded from
+  `startup/gui/materialXLibrary.gfr`, which can be edited in Gaffer. The Scope and Material typing and
+  the Asset Root are done inside the `Library` Box.
+- MaterialX > Material Container creates a Box for one material : a location named by its Material Name
+  plug, a `standard_surface` assigned as `mtlx:surface`, and an `ND_displacement_float` assigned as
+  `mtlx:displacement` by an assignment that is off until enabled. It is loaded from
+  `startup/gui/materialXContainer.gfr`.
   Its `parent` plug (label Asset Root) is created when the input doesn't have it, so the library can sit
   inside an asset's root prim (eg. `/model_high_root`) and travel with the asset when it is referenced.
   "Add Files..." loads `.mtlx` files (or USD material libraries), from any folder, each listed as a row

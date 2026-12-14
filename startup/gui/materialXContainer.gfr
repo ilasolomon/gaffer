@@ -1,0 +1,59 @@
+import Gaffer
+import GafferScene
+import GafferUSD
+import IECore
+import imath
+
+Gaffer.Metadata.registerValue( parent, "serialiser:milestoneVersion", 1, persistent=False )
+Gaffer.Metadata.registerValue( parent, "serialiser:majorVersion", 7, persistent=False )
+Gaffer.Metadata.registerValue( parent, "serialiser:minorVersion", 8, persistent=False )
+Gaffer.Metadata.registerValue( parent, "serialiser:patchVersion", 0, persistent=False )
+
+__children = {}
+
+__children["MaterialXContainer"] = Gaffer.Box( "MaterialXContainer" )
+parent.addChild( __children["MaterialXContainer"] )
+__children["MaterialXContainer"].addChild( GafferScene.Group( "Material" ) )
+__children["MaterialXContainer"]["Material"].addChild( Gaffer.V2fPlug( "__uiPosition", defaultValue = imath.V2f( 0, 0 ), flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
+__children["MaterialXContainer"].addChild( Gaffer.StringPlug( "name", defaultValue = 'material1', flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
+__children["MaterialXContainer"].addChild( GafferScene.PathFilter( "MaterialLocationFilter" ) )
+__children["MaterialXContainer"]["MaterialLocationFilter"].addChild( Gaffer.V2fPlug( "__uiPosition", defaultValue = imath.V2f( 0, 0 ), flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
+__children["MaterialXContainer"].addChild( GafferUSD.USDShader( "Surface" ) )
+__children["MaterialXContainer"]["Surface"].loadShader( "ND_standard_surface_surfaceshader" )
+__children["MaterialXContainer"]["Surface"].addChild( Gaffer.V2fPlug( "__uiPosition", defaultValue = imath.V2f( 0, 0 ), flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
+__children["MaterialXContainer"].addChild( GafferScene.ShaderAssignment( "SurfaceAssignment" ) )
+__children["MaterialXContainer"]["SurfaceAssignment"].addChild( Gaffer.V2fPlug( "__uiPosition", defaultValue = imath.V2f( 0, 0 ), flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
+__children["MaterialXContainer"].addChild( GafferUSD.USDShader( "Displacement" ) )
+__children["MaterialXContainer"]["Displacement"].loadShader( "ND_displacement_float" )
+__children["MaterialXContainer"]["Displacement"].addChild( Gaffer.V2fPlug( "__uiPosition", defaultValue = imath.V2f( 0, 0 ), flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
+__children["MaterialXContainer"].addChild( GafferScene.ShaderAssignment( "DisplacementAssignment" ) )
+__children["MaterialXContainer"]["DisplacementAssignment"].addChild( Gaffer.V2fPlug( "__uiPosition", defaultValue = imath.V2f( 0, 0 ), flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
+__children["MaterialXContainer"].addChild( GafferScene.ScenePlug( "out", direction = Gaffer.Plug.Direction.Out, flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
+Gaffer.Metadata.registerValue( __children["MaterialXContainer"], 'description', "One MaterialX material : a location named `name`, typed as a USD `Material` by the\nlibrary, with a `standard_surface` assigned as `mtlx:surface` and a displacement\nshader assigned as `mtlx:displacement` (off until DisplacementAssignment is enabled).\nConnect `out` to an input of a Material Library's `Library` node. Edit the shaders\ninside, or replace them with your own network." )
+Gaffer.Metadata.registerValue( __children["MaterialXContainer"], 'noduleLayout:customGadget:addButtonTop:visible', False )
+Gaffer.Metadata.registerValue( __children["MaterialXContainer"], 'noduleLayout:customGadget:addButtonBottom:visible', False )
+Gaffer.Metadata.registerValue( __children["MaterialXContainer"], 'noduleLayout:customGadget:addButtonLeft:visible', False )
+Gaffer.Metadata.registerValue( __children["MaterialXContainer"], 'noduleLayout:customGadget:addButtonRight:visible', False )
+__children["MaterialXContainer"]["Material"]["name"].setInput( __children["MaterialXContainer"]["name"] )
+__children["MaterialXContainer"]["Material"]["__uiPosition"].setValue( imath.V2f( 0, 6 ) )
+Gaffer.Metadata.registerValue( __children["MaterialXContainer"]["name"], 'label', 'Material Name' )
+Gaffer.Metadata.registerValue( __children["MaterialXContainer"]["name"], 'description', "The name of the material's location in the library. Two materials with the same name\nin one library are renamed with a number by the `Library` node." )
+Gaffer.Metadata.registerValue( __children["MaterialXContainer"]["name"], 'nodule:type', '' )
+Gaffer.Metadata.registerValue( __children["MaterialXContainer"]["name"], 'layout:index', 0 )
+__children["MaterialXContainer"]["MaterialLocationFilter"]["paths"].setValue( IECore.StringVectorData( [ '/*' ] ) )
+__children["MaterialXContainer"]["MaterialLocationFilter"]["__uiPosition"].setValue( imath.V2f( 16.7999992, 4 ) )
+__children["MaterialXContainer"]["Surface"]["__uiPosition"].setValue( imath.V2f( -15.3000002, 0 ) )
+__children["MaterialXContainer"]["SurfaceAssignment"]["in"].setInput( __children["MaterialXContainer"]["Material"]["out"] )
+__children["MaterialXContainer"]["SurfaceAssignment"]["filter"].setInput( __children["MaterialXContainer"]["MaterialLocationFilter"]["out"] )
+__children["MaterialXContainer"]["SurfaceAssignment"]["shader"].setInput( __children["MaterialXContainer"]["Surface"]["out"]["out"] )
+__children["MaterialXContainer"]["Displacement"]["__uiPosition"].setValue( imath.V2f( -23.5, -11 ) )
+Gaffer.Metadata.registerValue( __children["MaterialXContainer"]["DisplacementAssignment"], 'description', "Assigns the displacement shader. Off by default : turn it on (the node's `enabled`) to use displacement." )
+__children["MaterialXContainer"]["DisplacementAssignment"]["enabled"].setValue( False )
+__children["MaterialXContainer"]["DisplacementAssignment"]["in"].setInput( __children["MaterialXContainer"]["SurfaceAssignment"]["out"] )
+__children["MaterialXContainer"]["DisplacementAssignment"]["filter"].setInput( __children["MaterialXContainer"]["MaterialLocationFilter"]["out"] )
+__children["MaterialXContainer"]["DisplacementAssignment"]["shader"].setInput( __children["MaterialXContainer"]["Displacement"]["out"]["out"] )
+__children["MaterialXContainer"]["DisplacementAssignment"]["__uiPosition"].setValue( imath.V2f( 0, -11 ) )
+__children["MaterialXContainer"]["out"].setInput( __children["MaterialXContainer"]["DisplacementAssignment"]["out"] )
+
+
+del __children
