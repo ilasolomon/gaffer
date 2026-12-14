@@ -2341,7 +2341,7 @@ class RendererTest( GafferTest.TestCase ) :
 		# `mtlx:displacement` is converted to Cycles' own `displacement` and
 		# `vector_displacement` nodes, which work with OSL and SVM.
 
-		def render( shadingSystem, objectName, primitive, displacement ) :
+		def render( shadingSystem, objectName, primitive, displacement, method = "true", displacementAttribute = "mtlx:displacement" ) :
 
 			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( shadingSystem ) } )
 			renderer.camera(
@@ -2359,14 +2359,16 @@ class RendererTest( GafferTest.TestCase ) :
 			fileName = self.temporaryDirectory() / "displacement.exr"
 			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
 
-			attributes = { "cycles:shader:displacement_method" : IECore.StringData( "true" ) }
+			attributes = {}
+			if method is not None :
+				attributes["cycles:shader:displacement_method"] = IECore.StringData( method )
 			if isinstance( displacement, IECoreScene.Shader ) :
 				displacement = IECoreScene.ShaderNetwork(
 					shaders = { "displacement" : displacement },
 					output = ( "displacement", "out" ),
 				)
 			if displacement is not None :
-				attributes["mtlx:displacement"] = displacement
+				attributes[displacementAttribute] = displacement
 
 			o = renderer.object( objectName, primitive, renderer.attributes( IECore.CompoundObject( attributes ) ) )
 			o.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
@@ -2392,6 +2394,26 @@ class RendererTest( GafferTest.TestCase ) :
 					image = render( shadingSystem, "/sphere", sphere, displacement )
 					self.assertEqual( self.__colorAtUV( image, outside ).a, alpha )
 					self.assertEqual( self.__colorAtUV( image, imath.V2f( 0.5 ) ).a, 1 )
+
+			with self.subTest( shadingSystem = shadingSystem, type = "default method" ) :
+
+				# Without `cycles:shader:displacement_method`, MaterialX displacement moves
+				# the geometry, as in Arnold and RenderMan. Bump must still be available,
+				# and Cycles' own displacement keeps Cycles' bump default.
+
+				grow = IECoreScene.Shader( "ND_displacement_float", "mtlx:displacement", { "displacement" : 0.05, "scale" : 2.0 } )
+				self.assertEqual( self.__colorAtUV( render( shadingSystem, "/sphere", sphere, grow, method = None ), outside ).a, 1 )
+				self.assertEqual( self.__colorAtUV( render( shadingSystem, "/sphere", sphere, grow, method = "bump" ), outside ).a, 0 )
+
+				cyclesGrow = IECoreScene.ShaderNetwork(
+					shaders = {
+						"displacement" : IECoreScene.Shader( "displacement", "cycles:displacement", { "height" : 0.1, "scale" : 1.0, "midlevel" : 0.0 } ),
+					},
+					output = ( "displacement", "displacement" ),
+				)
+				for method, alpha in ( ( None, 0 ), ( "true", 1 ) ) :
+					image = render( shadingSystem, "/sphere", sphere, cyclesGrow, method = method, displacementAttribute = "cycles:displacement" )
+					self.assertEqual( self.__colorAtUV( image, outside ).a, alpha )
 
 			with self.subTest( shadingSystem = shadingSystem, type = "vector3" ) :
 

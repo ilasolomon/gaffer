@@ -425,8 +425,13 @@ ShaderPtr ShaderCache::get(
 		// Only look up the displacement shader attribute when we have a displacement shader,
 		// so that differences in the attribute don't needlessly change our hash when they're
 		// not relevant to the final shader.
+		// Cycles defaults to bump mapping, but MaterialX displacement moves the
+		// geometry, as it does by default in Arnold and RenderMan. So MaterialX
+		// `displacement` nodes default to true displacement.
+		const IECoreScene::Shader *displacementOutput = displacementShader->outputShader();
+		const bool mtlxDisplacement = displacementOutput && boost::starts_with( displacementOutput->getName(), "ND_displacement_" );
 		displacementMethod = displacementMethodFromString(
-			attributeValue<string>( g_shaderDisplacementMethodAttributeName, attributes, "bump" )
+			attributeValue<string>( g_shaderDisplacementMethodAttributeName, attributes, mtlxDisplacement ? "true" : "bump" )
 		);
 		h.append( displacementMethod );
 	}

@@ -117,9 +117,10 @@ conflict resolutions), and the later commits build on it.
   `displacement` (float, along the normal) and `vector_displacement` (vector3, in tangent space, with
   Y and Z swapped to Cycles' order), which also work with SVM; Arnold's `disp_map`, through Gaffer's
   `MultiplyFloat` OSL shader (float) or `vector_map` (vector3, checked along the normal only). Per-face-set displacements
-  from USD GeomSubsets are used in Cycles. Cycles still only bumps unless
-  `cycles:shader:displacement_method` is `true` or `both`, and Arnold's `disp_height`, `disp_padding`
-  and subdivision attributes apply as usual. RenderMan already converted float `displacement` to
+  from USD GeomSubsets are used in Cycles. In Cycles, MaterialX displacement moves the geometry by
+  default, as in Arnold and RenderMan : when `cycles:shader:displacement_method` isn't set it is `true`
+  for MaterialX `displacement` nodes (Cycles' own displacement keeps Cycles' `bump` default). Arnold's
+  `disp_height`, `disp_padding` and subdivision attributes apply as usual. RenderMan already converted float `displacement` to
   `PxrDisplace`; vector3 isn't supported there.
 - MaterialX volumes render in Cycles. `mtlx:volume` is used as the volume shader (it was a surface
   shader fallback), and the MaterialX volume nodes are converted to Cycles' own : `anisotropic_vdf` and
