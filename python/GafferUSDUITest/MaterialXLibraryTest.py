@@ -449,6 +449,37 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		self.assertNotEqual( Gaffer.Metadata.value( preview, "nodeGadget:color" ), GafferUSDUI.MaterialXUI.color )
 		self.assertTrue( Gaffer.Metadata.value( preview, "description" ).startswith( "Loads shaders from USD" ) )
 
+	def testUIForEarlierBoxes( self ) :
+
+		# Boxes saved before they were registered by `MaterialXUI.registerBox()`
+		# are recognised by their contents.
+
+		library = GafferUSDUI.MaterialXLibrary.create()
+		GafferUSDUI.MaterialXLibrary.addFiles( library, [ self.__mtlxFile( "lib.mtlx", look = False ) ] )
+		fileBox = GafferUSDUI.MaterialXLibrary.fileBoxes( library )[0]
+		boxes = {
+			"MaterialX Library" : library,
+			"MaterialX Library Scope" : library["Library"],
+			"MaterialX Container" : library["MaterialXContainer"],
+			"MaterialX File" : fileBox,
+			"MaterialX Material" : fileBox["red"],
+		}
+		for box in boxes.values() :
+			for key in ( "materialX:helpPage", "typeLabel", "icon", "nodeGadget:color" ) :
+				Gaffer.Metadata.deregisterValue( box, key )
+
+		for label, box in boxes.items() :
+			self.assertEqual( Gaffer.Metadata.value( box, "typeLabel" ), label )
+			self.assertEqual( Gaffer.Metadata.value( box, "icon" ), GafferUSDUI.MaterialXUI.icon )
+			self.assertEqual( Gaffer.Metadata.value( box, "nodeGadget:color" ), GafferUSDUI.MaterialXUI.color )
+			self.assertIn( "/help/", Gaffer.Metadata.value( box, "documentation:url" ) )
+
+		# Other Boxes are left alone.
+		for box in ( Gaffer.Box(), Gaffer.Box( "Library" ) ) :
+			self.assertIsNone( Gaffer.Metadata.value( box, "typeLabel" ) )
+			self.assertEqual( Gaffer.Metadata.value( box, "icon" ), "boxNode.png" )
+			self.assertNotEqual( Gaffer.Metadata.value( box, "nodeGadget:color" ), GafferUSDUI.MaterialXUI.color )
+
 	def testImportFiles( self ) :
 
 		with IECore.CapturingMessageHandler() as mh :

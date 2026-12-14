@@ -85,12 +85,75 @@ def __defaultDocumentationURL( node ) :
 	fileName = os.path.expandvars( "$GAFFER_ROOT/doc/gaffer/html/Reference/NodeReference/" + node.typeName().replace( "::", "/" ) + ".html" )
 	return "file://" + fileName if os.path.isfile( fileName ) else ""
 
+# The Boxes made by the MaterialX Library and Container : `{ helpPage : typeLabel }`.
+__typeLabels = {
+	"MaterialXLibrary" : "MaterialX Library",
+	"LibraryNode" : "MaterialX Library Scope",
+	"MaterialXContainer" : "MaterialX Container",
+	"LoadedFile" : "MaterialX File",
+	"LoadedMaterial" : "MaterialX Material",
+}
+
+def __isLibrary( box ) :
+
+	return isinstance( box, Gaffer.Box ) and all( n in box for n in ( "Library", "name", "parent", "out" ) ) and (
+		"files" in box or "fileName" in box or Gaffer.Metadata.value( box, __helpPageKey ) == "MaterialXLibrary"
+	)
+
+## The help page of `box` if it is one of the MaterialX Boxes, or None.
+# Boxes made before they were registered by `registerBox()` are recognised
+# by their contents, so scripts saved earlier get their UI too.
+def _helpPage( box ) :
+
+	page = Gaffer.Metadata.value( box, __helpPageKey )
+	if page :
+		return page
+
+	if Gaffer.Metadata.value( box, "materialXLibrary:fileRow" ) :
+		return "LoadedFile"
+	if Gaffer.Metadata.value( box, "materialXLibrary:fileName" ) :
+		# A material loaded by an earlier version, without a Box per file.
+		return "LoadedMaterial"
+	parent = box.parent()
+	if isinstance( parent, Gaffer.Box ) and Gaffer.Metadata.value( parent, "materialXLibrary:fileRow" ) :
+		return "LoadedMaterial"
+	if box.getName() == "Library" and __isLibrary( parent ) :
+		return "LibraryNode"
+	if all( n in box for n in ( "Material", "Surface", "SurfaceAssignment", "MaterialLocationFilter", "out" ) ) :
+		return "MaterialXContainer"
+	if __isLibrary( box ) :
+		return "MaterialXLibrary"
+
+	return None
+
 def __boxDocumentationURL( node ) :
 
-	page = Gaffer.Metadata.value( node, __helpPageKey )
+	page = _helpPage( node )
 	return ( helpURL( page ) if page else "" ) or __defaultDocumentationURL( node )
 
+def __boxTypeLabel( node ) :
+
+	return __typeLabels.get( _helpPage( node ) )
+
+def __boxIcon( node ) :
+
+	# Otherwise as registered for `Gaffer.Box` by GafferUI.BoxUI.
+	return icon if _helpPage( node ) else "boxNode.png"
+
+@functools.cache
+def __subGraphColor() :
+
+	# As registered for `Gaffer.SubGraph` by `startup/gui/graphEditor.py`.
+	return Gaffer.Metadata.value( Gaffer.SubGraph(), "nodeGadget:color" )
+
+def __boxColor( node ) :
+
+	return color if _helpPage( node ) else __subGraphColor()
+
 Gaffer.Metadata.registerValue( Gaffer.Box, "documentation:url", __boxDocumentationURL )
+Gaffer.Metadata.registerValue( Gaffer.Box, "typeLabel", __boxTypeLabel )
+Gaffer.Metadata.registerValue( Gaffer.Box, "icon", __boxIcon )
+Gaffer.Metadata.registerValue( Gaffer.Box, "nodeGadget:color", __boxColor )
 
 for nodeType, page in (
 	( GafferUSD.MaterialXAssign, "MaterialXAssign" ),
