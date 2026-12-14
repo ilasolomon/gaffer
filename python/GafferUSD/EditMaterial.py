@@ -60,6 +60,7 @@ class EditMaterial( Gaffer.Box ) :
 		Gaffer.Box.__init__( self, name )
 
 		self["in"] = GafferScene.ScenePlug()
+		self["enabled"] = Gaffer.BoolPlug( defaultValue = True )
 		self["location"] = Gaffer.StringPlug()
 		self["loadFromUpstream"] = Gaffer.Plug()
 		self["out"] = GafferScene.ScenePlug( direction = Gaffer.Plug.Direction.Out )
@@ -175,7 +176,17 @@ class EditMaterial( Gaffer.Box ) :
 			scene = copy["out"]
 			copies.append( ( copy, pathFilter, shuffle if purpose else None ) )
 
-		self["out"].setInput( scene )
+		# Output through a Switch driven by `enabled`, which outputs the input
+		# scene when the node is disabled. This is the pass-through a BoxOut
+		# would make, and lets the UI disable the node and follow the bypass.
+
+		self["Bypass"] = Gaffer.Switch()
+		self["Bypass"].setup( GafferScene.ScenePlug() )
+		self["Bypass"]["in"][0].setInput( self["in"] )
+		self["Bypass"]["in"][1].setInput( scene )
+		self["Bypass"]["index"].setValue( 1 )
+		self["Bypass"]["enabled"].setInput( self["enabled"] )
+		self["out"].setInput( self["Bypass"]["out"] )
 
 		self.__layout( networks, nodes, assignments, copies )
 
@@ -325,6 +336,7 @@ class EditMaterial( Gaffer.Box ) :
 			self.__setPosition( pathFilter, imath.V2f( 75, -12 * i + 6 ) )
 			if shuffle is not None :
 				self.__setPosition( shuffle, imath.V2f( 45, -12 * i + 6 ) )
+		self.__setPosition( self["Bypass"], imath.V2f( 90, 0 ) )
 
 	@staticmethod
 	def __setPosition( node, position ) :

@@ -250,6 +250,40 @@ def Scope "mtl"
 		network = edit["out"].attributes( "/geo/a" )["mtlx:surface"]
 		self.assertEqual( sorted( network.shaders().keys() ), [ "constant", "ior", "surface" ] )
 
+	def testDisable( self ) :
+
+		script = Gaffer.ScriptNode()
+		script["reader"] = self.__scene()
+		script["edit"] = GafferUSD.EditMaterial()
+		script["edit"]["in"].setInput( script["reader"]["out"] )
+		script["edit"]["location"].setValue( "/mtl/red" )
+		script["edit"].loadFromUpstream()
+		script["edit"]["surface"]["parameters"]["base"].setValue( 0.5 )
+		edited = script["edit"]["out"].attributes( "/geo/a" )["mtlx:surface"]
+
+		self.assertTrue( script["edit"].enabledPlug().isSame( script["edit"]["enabled"] ) )
+		self.assertTrue( script["edit"].correspondingInput( script["edit"]["out"] ).isSame( script["edit"]["in"] ) )
+
+		# Disabled, the input scene passes through, edits included.
+
+		script["edit"]["enabled"].setValue( False )
+		self.assertScenesEqual( script["edit"]["out"], script["reader"]["out"] )
+
+		script2 = Gaffer.ScriptNode()
+		script2.execute( script.serialise() )
+		self.assertFalse( script2["edit"]["enabled"].getValue() )
+		self.assertScenesEqual( script2["edit"]["out"], script2["reader"]["out"] )
+
+		script2["edit"]["enabled"].setValue( True )
+		self.assertEqual( script2["edit"]["out"].attributes( "/geo/a" )["mtlx:surface"], edited )
+
+		# Loading again keeps the bypass working.
+
+		script["edit"].loadFromUpstream()
+		self.assertScenesEqual( script["edit"]["out"], script["reader"]["out"] )
+		script["edit"]["enabled"].setValue( True )
+		self.assertNotEqual( script["edit"]["out"].attributes( "/geo/a" )["mtlx:surface"].getShader( "surface" ).parameters["base"].value, 0.5 )
+
 	def testLoadDiscardsEdits( self ) :
 
 		reader = self.__scene()

@@ -27,7 +27,8 @@ conflict resolutions), and the later commits build on it.
   shaders using MaterialX's OSL code generator, which runs at build time for the node definitions
   Gaffer supports, and on demand for any others.
 - A *MaterialX* menu at the root of the node menu : the material tools (Material Library, Assign Material,
-  Edit Material), then the MaterialX shaders by category, created as `USDShader` nodes.
+  Edit Material, Shader Tweaks), then the MaterialX shaders by category, created as `USDShader` nodes.
+  Shader Tweaks is the standard ShaderTweaks node with its shader set to `mtlx:surface`.
 - MaterialX shaders are assigned as `mtlx:surface`, `mtlx:displacement` and `mtlx:volume`
   attributes, alongside each renderer's own attributes.
 - Cycles renders MaterialX surfaces. Volume assignments are supported too, but have not been
@@ -157,6 +158,9 @@ conflict resolutions), and the later commits build on it.
   copied to the locations bound to it, with the purpose of their binding. It is a snapshot : upstream
   changes are ignored until the next load, which discards the edits. Node graphs are flattened, and
   texture colour spaces are kept as `<input>_colorspace` plugs.
+  It can be disabled (Ctrl+D, or the node's Disable menu item) : an internal Switch driven by its `enabled`
+  plug then passes the input scene through, like a BoxOut pass-through. Nodes loaded before this change
+  get the bypass at their next load.
 - USDShader's UI no longer raises for parameter plugs that aren't Sdr properties.
 - USDLayerWriter keeps material bindings : material locations are never pruned and keep their attributes,
   and `usd:schemaType` is always kept, so Cortex still writes bindings to the original materials instead of

@@ -571,6 +571,15 @@ nodeMenu.append( "/USD/Promote Instances", GafferUSD.PromotePointInstances, sear
 nodeMenu.append( "/MaterialX/Material Library", GafferUSDUI.MaterialXLibrary.create, searchText = "MaterialXLibrary" )
 nodeMenu.append( "/MaterialX/Assign Material", GafferUSD.MaterialXAssign, searchText = "MaterialXAssign" )
 nodeMenu.append( "/MaterialX/Edit Material", GafferUSD.EditMaterial, searchText = "EditMaterial" )
+
+def __mtlxShaderTweaks() :
+
+	# The standard ShaderTweaks node, set up for MaterialX shaders.
+	node = GafferScene.ShaderTweaks()
+	node["shader"].setValue( "mtlx:surface" )
+	return node
+
+nodeMenu.append( "/MaterialX/Shader Tweaks", __mtlxShaderTweaks, searchText = "ShaderTweaks" )
 nodeMenu.definition().append( "/MaterialX/ShadersDivider", { "divider" : True } )
 
 GafferUSDUI.MaterialXShaderMenu.appendShaders( nodeMenu.definition(), prefix = "/MaterialX" )
