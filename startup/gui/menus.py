@@ -573,6 +573,7 @@ nodeMenu.append( "/USD/Promote Instances", GafferUSD.PromotePointInstances, sear
 nodeMenu.append( "/MaterialX/Material Library", GafferUSDUI.MaterialXLibrary.create, searchText = "MaterialXLibrary" )
 nodeMenu.append( "/MaterialX/Assign Material", GafferUSD.MaterialXAssign, searchText = "MaterialXAssign" )
 nodeMenu.append( "/MaterialX/Edit Material", GafferUSD.EditMaterial, searchText = "EditMaterial" )
+nodeMenu.append( "/MaterialX/Edit Materials", GafferUSD.EditMaterials, searchText = "EditMaterials" )
 
 def __mtlxShaderTweaks() :
 

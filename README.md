@@ -197,6 +197,11 @@ conflict resolutions), and the later commits build on it.
   It can be disabled (Ctrl+D, or the node's Disable menu item) : an internal Switch driven by its `enabled`
   plug then passes the input scene through, like a BoxOut pass-through. Nodes loaded before this change
   get the bypass at their next load.
+- New `GafferUSD.EditMaterials` node (MaterialX > Edit Materials) : edits several materials, with one
+  EditMaterial per material inside, chained in order, each loaded, disabled or deleted on its own. In the
+  Hierarchy View, the right-click menu's "Edit Materials" adds the selected material locations to a new
+  node inserted after the viewed one (or "Add to Edit Materials" when the viewed node is one). Its
+  "Add Selected Materials" button does the same, and "Reload All" reloads every material, after asking.
 - USDShader's UI no longer raises for parameter plugs that aren't Sdr properties.
 - USDLayerWriter keeps material bindings : material locations are never pruned and keep their attributes,
   and `usd:schemaType` is always kept, so Cortex still writes bindings to the original materials instead of

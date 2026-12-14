@@ -43,6 +43,7 @@ from . import _PointInstancerAdaptorUI
 from . import PromotePointInstancesUI
 from . import MaterialXAssignUI
 from . import EditMaterialUI
+from . import EditMaterialsUI
 from . import MaterialXLibrary
 from . import MaterialXShaderMenu
 

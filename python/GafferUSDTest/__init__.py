@@ -44,3 +44,4 @@ from ._PointInstancerAdaptorTest import _PointInstancerAdaptorTest
 from .PromotePointInstancesTest import PromotePointInstancesTest
 from .MaterialXAssignTest import MaterialXAssignTest
 from .EditMaterialTest import EditMaterialTest
+from .EditMaterialsTest import EditMaterialsTest
