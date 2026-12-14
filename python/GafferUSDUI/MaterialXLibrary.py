@@ -50,6 +50,8 @@ import GafferScene
 import GafferUI
 import GafferUSD
 
+from . import MaterialXUI
+
 ## Creates an editable Box for defining a USD-style material library : a Scope
 # location (`name`, under `parent`) holding a Material location per material
 # connected to the `Library` node inside the Box. Each material is a
@@ -63,6 +65,8 @@ def create( name = "MaterialXLibrary", starter = True ) :
 
 	box = __loadTemplate( templateFileName(), "MaterialXLibrary" )
 	box.setName( name )
+	MaterialXUI.registerBox( box, "MaterialXLibrary", "MaterialX Library" )
+	MaterialXUI.registerBox( box["Library"], "LibraryNode", "MaterialX Library Scope" )
 
 	if starter :
 		container = createContainer()
@@ -90,6 +94,7 @@ def createContainer( name = "MaterialXContainer" ) :
 
 	box = __loadTemplate( containerTemplateFileName(), "MaterialXContainer" )
 	box.setName( name )
+	MaterialXUI.registerBox( box, "MaterialXContainer", "MaterialX Container" )
 	return box
 
 def containerTemplateFileName() :
@@ -200,12 +205,19 @@ def reloadFile( box, row ) :
 	Gaffer.Metadata.registerValue( result, "materialXLibrary:fileRow", row.getName() )
 	Gaffer.Metadata.registerValue( result, "materialXLibrary:fileName", fileName )
 	Gaffer.Metadata.registerValue( result, "materialXLibrary:checksum", checksum )
-	Gaffer.Metadata.registerValue( result, "description", "The materials of `{}`.".format( fileName ) )
+	Gaffer.Metadata.registerValue(
+		result, "description",
+		"The materials of `{}`, loaded by the MaterialX Library : a Box per material, merged. "
+		"Use the library's file row to turn them off, reload or remove them : reloading replaces "
+		"this Box, losing edits made inside.".format( fileName )
+	)
+	MaterialXUI.registerBox( result, "LoadedFile", "MaterialX File" )
 	for side in ( "Top", "Bottom", "Left", "Right" ) :
 		Gaffer.Metadata.registerValue( result, "noduleLayout:customGadget:addButton{}:visible".format( side ), False )
 
 	result["enabled"] = Gaffer.BoolPlug( defaultValue = True, flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
 	result["enabled"].setInput( row["enabled"] )
+	Gaffer.Metadata.registerValue( result["enabled"], "description", "Driven by the checkbox of the file's row in the library's Node Editor." )
 
 	result["Merge"] = GafferScene.MergeScenes()
 	materialBoxes = []
@@ -235,6 +247,7 @@ def reloadFile( box, row ) :
 
 	result["out"] = GafferScene.ScenePlug( direction = Gaffer.Plug.Direction.Out, flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
 	result["out"].setInput( result["Switch"]["out"] )
+	Gaffer.Metadata.registerValue( result["out"], "description", "The file's materials, one location each, for the `Library` node." )
 
 	for i, b in enumerate( materialBoxes ) :
 		GafferUSD.USDShaderAlgo.setPosition( b, imath.V2f( 16 * ( i - 0.5 * ( len( materialBoxes ) - 1 ) ), 12 ) )
@@ -330,7 +343,7 @@ def _loadFromFileClicked( box, button ) :
 
 	raise RuntimeError(
 		"This library was made by an earlier version, with a single MaterialX File. "
-		"Its loaded materials still work. To load files, make a new Material Library and use \"Add Files...\"."
+		"Its loaded materials still work. To load files, make a new MaterialX Library and use \"Add Files...\"."
 	)
 
 def _chooseFiles( parentWindow = None ) :
@@ -435,7 +448,12 @@ def __materialBox( parent, path, networks, fileName, materialName ) :
 
 	result = Gaffer.Box( __nodeName( materialName ) )
 	parent.addChild( result )
-	Gaffer.Metadata.registerValue( result, "description", "Material `{}` loaded from `{}`.".format( path, fileName ) )
+	Gaffer.Metadata.registerValue(
+		result, "description",
+		"Material `{}` loaded from `{}`. Enter the Box to edit its MaterialX shader nodes; "
+		"reloading the file replaces it, losing the edits.".format( path, fileName )
+	)
+	MaterialXUI.registerBox( result, "LoadedMaterial", "MaterialX Material" )
 	for side in ( "Top", "Bottom", "Left", "Right" ) :
 		Gaffer.Metadata.registerValue( result, "noduleLayout:customGadget:addButton{}:visible".format( side ), False )
 
@@ -466,6 +484,7 @@ def __materialBox( parent, path, networks, fileName, materialName ) :
 
 	result["out"] = GafferScene.ScenePlug( direction = Gaffer.Plug.Direction.Out, flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
 	result["out"].setInput( scene )
+	Gaffer.Metadata.registerValue( result["out"], "description", "The material's location, with its shaders assigned." )
 
 	GafferUSD.USDShaderAlgo.layoutShaderNodes( result, networks, nodes )
 	GafferUSD.USDShaderAlgo.setPosition( result["Group"], imath.V2f( 30, 12 ) )

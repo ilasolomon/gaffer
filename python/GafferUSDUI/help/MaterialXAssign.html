@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+  Distributed under the same BSD-style licence as Gaffer (see LICENSE).
+-->
+<html><head><meta charset="utf-8"><title>Assign Material</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p class="nav"><a href="index.html">MaterialX look-dev</a> · <a href="MaterialXLibrary.html">MaterialX Library</a> · <a href="MaterialXContainer.html">MaterialX Container</a> · <a href="MaterialXAssign.html">Assign Material</a> · <a href="EditMaterial.html">Edit Material</a> · <a href="EditMaterials.html">Edit Materials</a></p>
+<h1>Assign Material</h1>
+
+<p>Assigns a material to the filtered locations by copying its shaders from a material location
+in the input scene : a <a href="MaterialXLibrary.html">MaterialX Library</a> material, or a USD
+<code>Material</code> prim read by SceneReader (they are in the <code>__materials</code> set). The
+locations&apos; <code>usd:material:binding</code> is updated too, so the assignment is written back to
+USD as a material binding.</p>
+
+<h2>Settings</h2>
+<table>
+<tr><th>Plug</th><th>What it does</th></tr>
+<tr><td>Filter</td><td>Connect a PathFilter (or a SetFilter) choosing the geometry to assign to.</td></tr>
+<tr><td>Material Source</td><td>The material location, eg. <code>/mtl/rock</code> or <code>/model_high_root/mtl/rock</code>. Its surface, displacement and volume shaders are copied.</td></tr>
+<tr><td>Material Purpose</td><td><b>All Purpose</b> assigns for every purpose, and removes the locations&apos; existing <code>full</code> and <code>preview</code> bindings, which would otherwise win in USD. <b>Full</b> and <b>Preview</b> replace only that purpose.</td></tr>
+</table>
+
+<h2>Steps</h2>
+<ol>
+<li>Put Assign Material after the library (and after the geometry is in the scene).</li>
+<li>Connect a PathFilter with the geometry&apos;s paths (drag them from the Hierarchy View).</li>
+<li>Set Material Source to the material&apos;s location.</li>
+</ol>
+
+</body></html>

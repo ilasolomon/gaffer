@@ -34,6 +34,7 @@
 #
 ##########################################################################
 
+import os
 import unittest
 
 import imath
@@ -399,6 +400,54 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		# The plug creators are hidden.
 		for side in ( "Top", "Bottom", "Left", "Right" ) :
 			self.assertEqual( Gaffer.Metadata.value( container, "noduleLayout:customGadget:addButton{}:visible".format( side ) ), False )
+
+	def testUI( self ) :
+
+		# Every Box the library makes has its help page, name, icon and colour.
+
+		library = GafferUSDUI.MaterialXLibrary.create()
+		GafferUSDUI.MaterialXLibrary.addFiles( library, [ self.__mtlxFile( "lib.mtlx", look = False ) ] )
+		fileBox = GafferUSDUI.MaterialXLibrary.fileBoxes( library )[0]
+
+		for node, page, label in (
+			( library, "MaterialXLibrary", "MaterialX Library" ),
+			( library["Library"], "LibraryNode", "MaterialX Library Scope" ),
+			( library["MaterialXContainer"], "MaterialXContainer", "MaterialX Container" ),
+			( fileBox, "LoadedFile", "MaterialX File" ),
+			( fileBox["red"], "LoadedMaterial", "MaterialX Material" ),
+		) :
+			url = Gaffer.Metadata.value( node, "documentation:url" )
+			self.assertTrue( url.endswith( "/help/{}.html".format( page ) ), url )
+			self.assertTrue( os.path.isfile( url[len( "file://" ):] ), url )
+			self.assertEqual( Gaffer.Metadata.value( node, "typeLabel" ), label )
+			self.assertEqual( Gaffer.Metadata.value( node, "icon" ), GafferUSDUI.MaterialXUI.icon )
+			self.assertEqual( Gaffer.Metadata.value( node, "nodeGadget:color" ), GafferUSDUI.MaterialXUI.color )
+			self.assertTrue( Gaffer.Metadata.value( node, "description" ) )
+			for plug in node.children( Gaffer.Plug ) :
+				if plug.getName() != "user" and not plug.getName().startswith( "__" ) :
+					self.assertTrue( Gaffer.Metadata.value( plug, "description" ), plug.fullName() )
+
+		self.assertTrue( GafferUI.ImageGadget( GafferUSDUI.MaterialXUI.icon ).bound().size().x > 0 )
+
+		# The nodes have their pages too, and MaterialX shaders the spec's.
+		for node, page in (
+			( GafferUSD.MaterialXAssign(), "MaterialXAssign" ),
+			( GafferUSD.EditMaterial(), "EditMaterial" ),
+			( GafferUSD.EditMaterials(), "EditMaterials" ),
+		) :
+			self.assertTrue( Gaffer.Metadata.value( node, "documentation:url" ).endswith( "/help/{}.html".format( page ) ) )
+			self.assertEqual( Gaffer.Metadata.value( node, "nodeGadget:color" ), GafferUSDUI.MaterialXUI.color )
+
+		image = GafferUSD.USDShader()
+		image.loadShader( "ND_image_color3" )
+		self.assertEqual( Gaffer.Metadata.value( image, "nodeGadget:color" ), GafferUSDUI.MaterialXUI.color )
+		self.assertTrue( Gaffer.Metadata.value( image, "description" ).startswith( "The MaterialX `image` node (`ND_image_color3`)" ) )
+		self.assertTrue( Gaffer.Metadata.value( image, "documentation:url" ).endswith( "MaterialX.StandardNodes.md#node-image" ) )
+
+		preview = GafferUSD.USDShader()
+		preview.loadShader( "UsdPreviewSurface" )
+		self.assertNotEqual( Gaffer.Metadata.value( preview, "nodeGadget:color" ), GafferUSDUI.MaterialXUI.color )
+		self.assertTrue( Gaffer.Metadata.value( preview, "description" ).startswith( "Loads shaders from USD" ) )
 
 	def testImportFiles( self ) :
 

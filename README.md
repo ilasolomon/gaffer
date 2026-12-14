@@ -26,7 +26,7 @@ conflict resolutions), and the later commits build on it.
 - New `IECoreMaterialX` library and `GafferMaterialX` module. MaterialX nodes are converted to OSL
   shaders using MaterialX's OSL code generator, which runs at build time for the node definitions
   Gaffer supports, and on demand for any others.
-- A *MaterialX* menu at the root of the node menu : the material tools (Material Library, Assign Material,
+- A *MaterialX* menu at the root of the node menu : the material tools (MaterialX Library, Assign Material,
   Edit Material, Shader Tweaks), then the MaterialX shaders by category, created as `USDShader` nodes.
   Shader Tweaks is the standard ShaderTweaks node with its shader set to `mtlx:surface`.
 - MaterialX shaders are assigned as `mtlx:surface`, `mtlx:displacement` and `mtlx:volume`
@@ -168,17 +168,12 @@ conflict resolutions), and the later commits build on it.
   before any shader is converted, so it doesn't depend on the order of the shader names. (In the
   first version it ran during conversion, and a shader whose name sorted before the node it fed, eg.
   `a_std` into `z_mix`, made Cycles and RenderMan fail with "Connection ... not in network".)
-- MaterialX > Material Library creates an editable Box for a USD-style material library : a Scope location
+- MaterialX > MaterialX Library creates an editable Box for a USD-style material library : a Scope location
   (the Box's `name`, under its `parent`) with a Material location per material built inside it. Each
   material is a MaterialXContainer connected to the `Library` node (one is included to start from).
   Written to USD they are `Scope` and `Material` prims. The Box is loaded from
   `startup/gui/materialXLibrary.gfr`, which can be edited in Gaffer. The Scope and Material typing and
   the Asset Root are done inside the `Library` Box.
-- MaterialX > Material Container creates a Box for one material : a location named by its Material Name
-  plug, a `standard_surface` assigned as `mtlx:surface`, and an `ND_displacement_float` assigned as
-  `mtlx:displacement` by an assignment that is off until enabled. Turned off (its `enabled` plug, or D
-  in the Graph Editor), it outputs nothing, so the material leaves the library and keeps its settings.
-  It is loaded from `startup/gui/materialXContainer.gfr`.
   Its `parent` plug (label Asset Root) is created when the input doesn't have it, so the library can sit
   inside an asset's root prim (eg. `/model_high_root`) and travel with the asset when it is referenced.
   "Add Files..." loads `.mtlx` files (or USD material libraries), from any folder, each listed as a row
@@ -189,6 +184,21 @@ conflict resolutions), and the later commits build on it.
   warning. Files are read as they are on disk, even if a SceneReader holds them open. The material
   assignments of a file's looks aren't loaded (a warning says so). MaterialX > Import MaterialX
   Files... asks for files and makes a library of just their materials.
+- MaterialX > MaterialX Container creates a Box for one material : a location named by its Material Name
+  plug, a `standard_surface` assigned as `mtlx:surface`, and an `ND_displacement_float` assigned as
+  `mtlx:displacement` by an assignment that is off until enabled. Turned off (its `enabled` plug, or D
+  in the Graph Editor), it outputs nothing, so the material leaves the library and keeps its settings.
+  It is loaded from `startup/gui/materialXContainer.gfr`.
+- MaterialX nodes look and read as MaterialX in the UI (GafferUSDUI/MaterialXUI.py) : the Boxes made by
+  the library and container, EditMaterial(s) and MaterialXAssign are a dark MaterialX blue, the Boxes
+  show the MaterialX logo's emblem as their icon (`python/GafferUSDUI/images/materialXNode.png`, from
+  the MaterialX repository's `documents/Images/MaterialXLogo.png`, Apache-2.0; the logo is a mark of
+  the MaterialX project), and the Node Editor names them (eg. "MaterialX Library" rather than "Box").
+  Their info button opens instruction pages installed in `python/GafferUSDUI/help`, also in
+  Help > MaterialX Look-Dev. MaterialX shader nodes are the same blue, describe their MaterialX node
+  and group, and link to their section of the MaterialX 1.39.4 specification.
+- GafferUI NodeEditor : a node's `typeLabel` metadata, when set, replaces its type name in the header
+  and the info tooltip.
 - MaterialX shader nodes show only their main inputs in the GraphEditor, like Gaffer's other
   shaders, with + to show the rest : a curated set for the large surface shaders (eg. 9 of
   `standard_surface`'s 42), and the inputs MaterialX doesn't mark `uniform` or `uiadvanced` for other

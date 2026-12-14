@@ -1602,6 +1602,7 @@ libraries = {
 
 	"GafferUSDUI" : {
 		"requiredOptions" : [ "GAFFERUSD" ],
+		"additionalFiles" : glob.glob( "python/GafferUSDUI/help/*" ) + glob.glob( "python/GafferUSDUI/images/*" ),
 	},
 
 	"GafferUSDUITest" : {

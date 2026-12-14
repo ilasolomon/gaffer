@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+  Distributed under the same BSD-style licence as Gaffer (see LICENSE).
+-->
+<html><head><meta charset="utf-8"><title>MaterialX Container</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p class="nav"><a href="index.html">MaterialX look-dev</a> · <a href="MaterialXLibrary.html">MaterialX Library</a> · <a href="MaterialXContainer.html">MaterialX Container</a> · <a href="MaterialXAssign.html">Assign Material</a> · <a href="EditMaterial.html">Edit Material</a> · <a href="EditMaterials.html">Edit Materials</a></p>
+<h1>MaterialX Container</h1>
+
+<p>A Box holding one MaterialX material, ready to connect to a
+<a href="MaterialXLibrary.html">MaterialX Library</a>&apos;s <b>Library</b> node. Its output is a
+single location, named by <i>Material Name</i>, with the material&apos;s shaders assigned.</p>
+
+<h2>Settings</h2>
+<table>
+<tr><th>Plug</th><th>What it does</th></tr>
+<tr><td>Material Name</td><td>The material&apos;s location name in the library, eg. <code>rock</code>. Give each material its own name : the Library node renames duplicates with a number.</td></tr>
+<tr><td>Enabled (Node tab, or <b>D</b> in the Graph Editor)</td><td>Off, the material is left out of the library. Its settings are kept.</td></tr>
+</table>
+
+<h2>Inside</h2>
+<table>
+<tr><th>Node</th><th>Role</th></tr>
+<tr><td>Material</td><td>Makes the location.</td></tr>
+<tr><td>Surface</td><td>A MaterialX <code>standard_surface</code>. Select it to change its values.</td></tr>
+<tr><td>SurfaceAssignment</td><td>Assigns Surface as <code>mtlx:surface</code>.</td></tr>
+<tr><td>Displacement</td><td>A MaterialX <code>displacement</code> (<code>ND_displacement_float</code>) : connect a texture to <i>displacement</i> and set <i>scale</i>.</td></tr>
+<tr><td>DisplacementAssignment</td><td>Assigns Displacement as <code>mtlx:displacement</code>. <b>Off by default</b> : enable it (select it and press <b>D</b>) to use displacement.</td></tr>
+<tr><td>MaterialLocationFilter</td><td>Points the assignments at the material location.</td></tr>
+<tr><td>EnabledSwitch</td><td>Outputs nothing when the container is turned off.</td></tr>
+</table>
+
+<h2>Building the network</h2>
+<ul>
+<li>Add MaterialX shader nodes from the MaterialX menu (textures, math, other surface shaders such as <code>open_pbr_surface</code>) and connect them into Surface or Displacement.</li>
+<li>To use another surface shader, connect it to SurfaceAssignment&apos;s shader input in place of Surface.</li>
+<li>Keep the graph pure MaterialX : renderers translate it when rendering.</li>
+</ul>
+
+<h2>Changing the template</h2>
+<p>Containers are loaded from <code>startup/gui/materialXContainer.gfr</code>. Open it in Gaffer,
+change the <code>MaterialXContainer</code> Box, and save it with the same name.</p>
+
+</body></html>

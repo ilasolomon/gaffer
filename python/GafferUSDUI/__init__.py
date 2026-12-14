@@ -44,6 +44,7 @@ from . import PromotePointInstancesUI
 from . import MaterialXAssignUI
 from . import EditMaterialUI
 from . import EditMaterialsUI
+from . import MaterialXUI
 from . import MaterialXLibrary
 from . import MaterialXShaderMenu
 
