@@ -153,3 +153,24 @@ class NodeEditorTest( GafferUITest.TestCase ) :
 		s.selection().remove( s["n1"] )
 
 		self.assertEqual( e.nodeUI(), None )
+
+	def testTypeLabel( self ) :
+
+		s = Gaffer.ScriptNode()
+		s["b"] = Gaffer.Box()
+		Gaffer.Metadata.registerValue( s["b"], "description", "A library." )
+
+		e = GafferUI.NodeEditor( s )
+		s.selection().add( s["b"] )
+		e.nodeUI() # Updates the editor.
+
+		self.assertEqual( e._NodeEditor__typeLabel.getText(), "<h4>Box</h4>" )
+		self.assertEqual( e._NodeEditor__infoSection.getToolTip(), "# Box\n\nA library." )
+
+		# `typeLabel` metadata names the node in place of its type.
+		Gaffer.Metadata.registerValue( s["b"], "typeLabel", "MaterialX Library" )
+		s.selection().clear()
+		s.selection().add( s["b"] )
+		e.nodeUI()
+		self.assertEqual( e._NodeEditor__typeLabel.getText(), "<h4>MaterialX Library</h4>" )
+		self.assertEqual( e._NodeEditor__infoSection.getToolTip(), "# MaterialX Library\n\nA library." )

@@ -137,9 +137,12 @@ class NodeEditor( GafferUI.NodeSetEditor ) :
 
 		self.__nameLabel.setGraphComponent( node )
 		self.__nameWidget.setGraphComponent( node )
-		self.__typeLabel.setText( "<h4>" + node.typeName().rpartition( ":" )[-1] + "</h4>" )
+		# `typeLabel` metadata names what a node is when its type doesn't, such as
+		# a Box made for a purpose.
+		typeLabel = Gaffer.Metadata.value( node, "typeLabel" ) or node.typeName().rpartition( ":" )[-1]
+		self.__typeLabel.setText( "<h4>" + typeLabel + "</h4>" )
 
-		toolTip = "# " + node.typeName().rpartition( ":" )[2]
+		toolTip = "# " + typeLabel
 		description = Gaffer.Metadata.value( node, "description" )
 		if description :
 			toolTip += "\n\n" + description
