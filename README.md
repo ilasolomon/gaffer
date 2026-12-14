@@ -189,6 +189,24 @@ conflict resolutions), and the later commits build on it.
   `mtlx:displacement` by an assignment that is off until enabled. Turned off (its `enabled` plug, or D
   in the Graph Editor), it outputs nothing, so the material leaves the library and keeps its settings.
   It is loaded from `startup/gui/materialXContainer.gfr`.
+- The library's Merge keeps the library's attributes over the input's, so a library named like a
+  location already in the asset (eg. its own `Looks` Xform) is still a Scope, and its Material prims
+  are written with their shaders.
+- MaterialX > Resolve Material Bindings (`GafferUSD::ResolveMaterialBindings`, C++) updates the
+  `usd:material:binding*` attributes after materials were moved or renamed (Rename, SubTree, a changed
+  Asset Root ...), from rows of From -> To path prefixes matched by whole names, first match wins.
+  Its Node Editor lists the bound materials missing from its output and can add remaps for them,
+  found by name elsewhere in the scene. USDLayerWriter warns about bindings to materials that aren't in
+  its `layer` scene. It was named RemapMaterialBindings at first : `GafferUSD.RemapMaterialBindings`
+  is kept as an alias, so scripts saved with it load.
+- MaterialX > MaterialX Writer (`GafferUSD.MaterialXWriter`, a Python TaskNode) writes the MaterialX
+  materials of a scene to `.mtlx` files, with the MaterialX Python API : a `surfacematerial` per
+  Material location, its shaders at the top of the document and the nodes feeding them in a
+  `NG_<material>` nodegraph, writing only inputs that differ from the node definitions (as the USD
+  export does). One file by default, or one per material with `${material}` in the file name. Texture
+  paths relative to the file (default) or absolute. Optionally a `default` look with a
+  `materialassign` per bound location. Materials with other shaders are skipped with a warning, and
+  each document is checked with MaterialX's validation.
 - MaterialX nodes look and read as MaterialX in the UI (GafferUSDUI/MaterialXUI.py) : the Boxes made by
   the library and container, EditMaterial(s) and MaterialXAssign are a dark MaterialX blue, the Boxes
   show the MaterialX logo's emblem as their icon (`python/GafferUSDUI/images/materialXNode.png`, from

@@ -36,7 +36,7 @@
 
 #include "GafferUSD/USDLayerWriter.h"
 
-#include "GafferUSD/RemapMaterialBindings.h"
+#include "GafferUSD/ResolveMaterialBindings.h"
 
 #include "GafferScene/DeleteAttributes.h"
 #include "GafferScene/DeleteObject.h"
@@ -125,7 +125,7 @@ bool isMaterial( const GafferScene::ScenePlug *scene )
 // materials are moved or renamed after being assigned.
 void warnAboutMissingMaterials( const GafferScene::ScenePlug *scene, const std::string &nodeName )
 {
-	IECore::ConstCompoundDataPtr missingMaterials = RemapMaterialBindings::missingMaterials( scene );
+	IECore::ConstCompoundDataPtr missingMaterials = ResolveMaterialBindings::missingMaterials( scene );
 	if( missingMaterials->readable().empty() )
 	{
 		return;
@@ -148,7 +148,7 @@ void warnAboutMissingMaterials( const GafferScene::ScenePlug *scene, const std::
 		IECore::Msg::Warning, nodeName,
 		fmt::format(
 			"{} material{} bound in the `layer` scene {} not there, so {} will bind nothing unless another "
-			"layer provides {} : {}. If the materials were moved or renamed, use RemapMaterialBindings to update "
+			"layer provides {} : {}. If the materials were moved or renamed, use ResolveMaterialBindings to update "
 			"the bindings.",
 			n, n > 1 ? "s" : "", n > 1 ? "are" : "is", n > 1 ? "they" : "it", n > 1 ? "them" : "it",
 			boost::algorithm::join( missing, ", " )

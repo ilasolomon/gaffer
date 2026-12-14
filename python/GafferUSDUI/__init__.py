@@ -45,7 +45,8 @@ from . import MaterialXAssignUI
 from . import EditMaterialUI
 from . import EditMaterialsUI
 from . import MaterialXUI
-from . import RemapMaterialBindingsUI
+from . import ResolveMaterialBindingsUI
+from . import MaterialXWriterUI
 from . import MaterialXLibrary
 from . import MaterialXShaderMenu
 

@@ -45,4 +45,5 @@ from .PromotePointInstancesTest import PromotePointInstancesTest
 from .MaterialXAssignTest import MaterialXAssignTest
 from .EditMaterialTest import EditMaterialTest
 from .EditMaterialsTest import EditMaterialsTest
-from .RemapMaterialBindingsTest import RemapMaterialBindingsTest
+from .ResolveMaterialBindingsTest import ResolveMaterialBindingsTest
+from .MaterialXWriterTest import MaterialXWriterTest

@@ -43,7 +43,7 @@ import GafferUSD
 
 Gaffer.Metadata.registerNode(
 
-	GafferUSD.RemapMaterialBindings,
+	GafferUSD.ResolveMaterialBindings,
 
 	"description",
 	"""
@@ -63,7 +63,7 @@ Gaffer.Metadata.registerNode(
 	aren't in its scene.
 	""",
 
-	"layout:customWidget:missing:widgetType", "GafferUSDUI.RemapMaterialBindingsUI._MissingMaterialsWidget",
+	"layout:customWidget:missing:widgetType", "GafferUSDUI.ResolveMaterialBindingsUI._MissingMaterialsWidget",
 	"layout:customWidget:missing:section", "Settings",
 	"layout:customWidget:missing:index", -1,
 
@@ -91,7 +91,7 @@ Gaffer.Metadata.registerNode(
 
 			"plugValueWidget:type", "GafferUI.LayoutPlugValueWidget",
 			"layout:section", "Settings",
-			"layout:customWidget:addButton:widgetType", "GafferUSDUI.RemapMaterialBindingsUI._AddRemapWidget",
+			"layout:customWidget:addButton:widgetType", "GafferUSDUI.ResolveMaterialBindingsUI._AddRemapWidget",
 			"layout:customWidget:addButton:index", -1,
 
 		],
@@ -104,7 +104,7 @@ Gaffer.Metadata.registerNode(
 			Turn it off to skip it.
 			""",
 
-			"plugValueWidget:type", "GafferUSDUI.RemapMaterialBindingsUI._RemapPlugValueWidget",
+			"plugValueWidget:type", "GafferUSDUI.ResolveMaterialBindingsUI._RemapPlugValueWidget",
 		],
 
 		"remaps.*.name" : [
@@ -155,7 +155,7 @@ def addRemap( node, fromPath = "", toPath = "" ) :
 	return plug
 
 ## Guesses remaps for the missing materials of `scene`, from
-# `GafferUSD.RemapMaterialBindings.missingMaterials()`. A missing material is
+# `GafferUSD.ResolveMaterialBindings.missingMaterials()`. A missing material is
 # looked for under the same name elsewhere in the scene : if `/mtl/rock` is
 # missing and `/asset/mtl/rock` exists, `/mtl` -> `/asset/mtl` is suggested.
 # When the name is in several places, the one whose path ends most like the
@@ -165,7 +165,7 @@ def addRemap( node, fromPath = "", toPath = "" ) :
 def suggestRemaps( scene, missingMaterials = None ) :
 
 	if missingMaterials is None :
-		missingMaterials = GafferUSD.RemapMaterialBindings.missingMaterials( scene )
+		missingMaterials = GafferUSD.ResolveMaterialBindings.missingMaterials( scene )
 
 	split = lambda path : [ n for n in path.split( "/" ) if n ]
 	join = lambda names : "/" + "/".join( names )
@@ -284,7 +284,7 @@ class _AddRemapWidget( GafferUI.Widget ) :
 		with row :
 			self.__button = GafferUI.Button( image = "plus.png", hasFrame = False, toolTip = "Add a remap." )
 			self.__button.clickedSignal().connect( Gaffer.WeakMethod( self.__clicked ) )
-			GafferUI.Spacer( imath.V2i( 1 ), parenting = { "expand" : True } )
+			GafferUI.Spacer( imath.V2i( 1 ), imath.V2i( 999999, 1 ), parenting = { "expand" : True } )
 
 	def __clicked( self, button ) :
 
@@ -303,9 +303,8 @@ class _MissingMaterialsWidget( GafferUI.Widget ) :
 		self.__node = node
 		with row :
 			self.__image = GafferUI.Image( "warningSmall.png" )
-			self.__label = GafferUI.Label( "" )
-			self.__label._qtWidget().setWordWrap( True )
-			GafferUI.Spacer( imath.V2i( 1 ), parenting = { "expand" : True } )
+			self.__label = GafferUI.Label( "", parenting = { "expand" : True } )
+			self.__label._qtWidget().setWordWrap( False )
 			self.__button = GafferUI.Button( "Add Remaps for Missing" )
 			self.__button.clickedSignal().connect( Gaffer.WeakMethod( self.__addClicked ) )
 
@@ -339,7 +338,7 @@ class _MissingMaterialsWidget( GafferUI.Widget ) :
 
 		try :
 			with self.__context() :
-				self.__missing = GafferUSD.RemapMaterialBindings.missingMaterials( self.__node["out"] )
+				self.__missing = GafferUSD.ResolveMaterialBindings.missingMaterials( self.__node["out"] )
 			error = None
 		except Exception as e :
 			self.__missing = None

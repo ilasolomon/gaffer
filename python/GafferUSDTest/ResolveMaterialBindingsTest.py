@@ -44,7 +44,7 @@ import GafferScene
 import GafferSceneTest
 import GafferUSD
 
-class RemapMaterialBindingsTest( GafferSceneTest.SceneTestCase ) :
+class ResolveMaterialBindingsTest( GafferSceneTest.SceneTestCase ) :
 
 	def __scene( self, bindings ) :
 
@@ -88,7 +88,7 @@ class RemapMaterialBindingsTest( GafferSceneTest.SceneTestCase ) :
 
 	def testRemap( self ) :
 
-		remap = GafferUSD.RemapMaterialBindings.remap
+		remap = GafferUSD.ResolveMaterialBindings.remap
 
 		self.assertEqual( remap( "/mtl/rock", [] ), "/mtl/rock" )
 		self.assertEqual( remap( "/mtl/rock", [ ( "/mtl", "/asset/mtl" ) ] ), "/asset/mtl/rock" )
@@ -123,7 +123,7 @@ class RemapMaterialBindingsTest( GafferSceneTest.SceneTestCase ) :
 			"user:path" : "/old/rock",
 		} )
 
-		node = GafferUSD.RemapMaterialBindings()
+		node = GafferUSD.ResolveMaterialBindings()
 		node["in"].setInput( scene )
 		self.assertSceneValid( node["out"] )
 
@@ -168,7 +168,7 @@ class RemapMaterialBindingsTest( GafferSceneTest.SceneTestCase ) :
 
 	def testAffects( self ) :
 
-		node = GafferUSD.RemapMaterialBindings()
+		node = GafferUSD.ResolveMaterialBindings()
 		remap = Gaffer.NameValuePlug( "/a", Gaffer.StringPlug( "value", defaultValue = "/b" ), True, "remap1", flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
 		node["remaps"].addChild( remap )
 
@@ -183,18 +183,18 @@ class RemapMaterialBindingsTest( GafferSceneTest.SceneTestCase ) :
 			"usd:material:binding:preview" : "/old/sand",
 		} )
 
-		missing = GafferUSD.RemapMaterialBindings.missingMaterials( scene )
+		missing = GafferUSD.ResolveMaterialBindings.missingMaterials( scene )
 		self.assertEqual( missing, IECore.CompoundData( { "/old/sand" : IECore.StringVectorData( [ "/plane" ] ) } ) )
 
-		node = GafferUSD.RemapMaterialBindings()
+		node = GafferUSD.ResolveMaterialBindings()
 		node["in"].setInput( scene )
 		node["remaps"].addChild( Gaffer.NameValuePlug( "/old", Gaffer.StringPlug( "value", defaultValue = "/asset/mtl" ), True, "remap1", flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic ) )
-		self.assertEqual( GafferUSD.RemapMaterialBindings.missingMaterials( node["out"] ), IECore.CompoundData() )
+		self.assertEqual( GafferUSD.ResolveMaterialBindings.missingMaterials( node["out"] ), IECore.CompoundData() )
 
 	def testSerialisation( self ) :
 
 		script = Gaffer.ScriptNode()
-		script["node"] = GafferUSD.RemapMaterialBindings()
+		script["node"] = GafferUSD.ResolveMaterialBindings()
 		script["node"]["remaps"].addChild( Gaffer.NameValuePlug( "/old", Gaffer.StringPlug( "value", defaultValue = "" ), True, "remap1", flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic ) )
 		script["node"]["remaps"]["remap1"]["value"].setValue( "/mtl" )
 		script["node"]["remaps"]["remap1"]["enabled"].setValue( False )
@@ -205,6 +205,17 @@ class RemapMaterialBindingsTest( GafferSceneTest.SceneTestCase ) :
 		self.assertEqual( script2["node"]["remaps"]["remap1"]["name"].getValue(), "/old" )
 		self.assertEqual( script2["node"]["remaps"]["remap1"]["value"].getValue(), "/mtl" )
 		self.assertEqual( script2["node"]["remaps"]["remap1"]["enabled"].getValue(), False )
+
+	def testOldName( self ) :
+
+		# Scripts saved before the node was renamed load, and are saved with the
+		# new name.
+		script = Gaffer.ScriptNode()
+		script.execute( 'import GafferUSD\n__children = script.children()\nscript.addChild( GafferUSD.RemapMaterialBindings( "RemapMaterialBindings" ) )' )
+		node = script["RemapMaterialBindings"]
+		self.assertIsInstance( node, GafferUSD.ResolveMaterialBindings )
+		self.assertEqual( node.typeName(), "GafferUSD::ResolveMaterialBindings" )
+		self.assertIn( "GafferUSD.ResolveMaterialBindings(", script.serialise() )
 
 	def testLayerWriterWarning( self ) :
 
@@ -230,7 +241,7 @@ class RemapMaterialBindingsTest( GafferSceneTest.SceneTestCase ) :
 		self.assertIn( '"/old/sand" (bound at "/plane")', messages[0].message )
 		self.assertNotIn( "/mtl/rock", messages[0].message )
 
-		node = GafferUSD.RemapMaterialBindings()
+		node = GafferUSD.ResolveMaterialBindings()
 		node["in"].setInput( scene )
 		node["remaps"].addChild( Gaffer.NameValuePlug( "/old", Gaffer.StringPlug( "value", defaultValue = "/asset/mtl" ), True, "remap1", flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic ) )
 		writer["layer"].setInput( node["out"] )

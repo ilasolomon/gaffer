@@ -34,7 +34,7 @@
 //
 //////////////////////////////////////////////////////////////////////////
 
-#include "GafferUSD/RemapMaterialBindings.h"
+#include "GafferUSD/ResolveMaterialBindings.h"
 
 #include "GafferScene/SceneAlgo.h"
 
@@ -78,11 +78,11 @@ string normalised( const string &path )
 
 } // namespace
 
-GAFFER_NODE_DEFINE_TYPE( RemapMaterialBindings );
+GAFFER_NODE_DEFINE_TYPE( ResolveMaterialBindings );
 
-size_t RemapMaterialBindings::g_firstPlugIndex = 0;
+size_t ResolveMaterialBindings::g_firstPlugIndex = 0;
 
-RemapMaterialBindings::RemapMaterialBindings( const std::string &name )
+ResolveMaterialBindings::ResolveMaterialBindings( const std::string &name )
 	:	FilteredSceneProcessor( name, IECore::PathMatcher::EveryMatch )
 {
 	storeIndexOfNextChild( g_firstPlugIndex );
@@ -98,21 +98,21 @@ RemapMaterialBindings::RemapMaterialBindings( const std::string &name )
 	}
 }
 
-RemapMaterialBindings::~RemapMaterialBindings()
+ResolveMaterialBindings::~ResolveMaterialBindings()
 {
 }
 
-Gaffer::ValuePlug *RemapMaterialBindings::remapsPlug()
-{
-	return getChild<ValuePlug>( g_firstPlugIndex );
-}
-
-const Gaffer::ValuePlug *RemapMaterialBindings::remapsPlug() const
+Gaffer::ValuePlug *ResolveMaterialBindings::remapsPlug()
 {
 	return getChild<ValuePlug>( g_firstPlugIndex );
 }
 
-void RemapMaterialBindings::affects( const Gaffer::Plug *input, AffectedPlugsContainer &outputs ) const
+const Gaffer::ValuePlug *ResolveMaterialBindings::remapsPlug() const
+{
+	return getChild<ValuePlug>( g_firstPlugIndex );
+}
+
+void ResolveMaterialBindings::affects( const Gaffer::Plug *input, AffectedPlugsContainer &outputs ) const
 {
 	FilteredSceneProcessor::affects( input, outputs );
 
@@ -126,7 +126,7 @@ void RemapMaterialBindings::affects( const Gaffer::Plug *input, AffectedPlugsCon
 	}
 }
 
-std::string RemapMaterialBindings::remap( const std::string &path, const std::vector<std::pair<std::string, std::string>> &remaps )
+std::string ResolveMaterialBindings::remap( const std::string &path, const std::vector<std::pair<std::string, std::string>> &remaps )
 {
 	for( const auto &[fromPath, toPath] : remaps )
 	{
@@ -159,7 +159,7 @@ std::string RemapMaterialBindings::remap( const std::string &path, const std::ve
 	return path;
 }
 
-IECore::CompoundDataPtr RemapMaterialBindings::missingMaterials( const GafferScene::ScenePlug *scene )
+IECore::CompoundDataPtr ResolveMaterialBindings::missingMaterials( const GafferScene::ScenePlug *scene )
 {
 	map<string, vector<string>> bindings;
 	tbb::spin_mutex mutex;
@@ -200,7 +200,7 @@ IECore::CompoundDataPtr RemapMaterialBindings::missingMaterials( const GafferSce
 	return result;
 }
 
-std::vector<std::pair<std::string, std::string>> RemapMaterialBindings::remaps() const
+std::vector<std::pair<std::string, std::string>> ResolveMaterialBindings::remaps() const
 {
 	vector<pair<string, string>> result;
 	for( const auto &plug : NameValuePlug::Range( *remapsPlug() ) )
@@ -227,7 +227,7 @@ std::vector<std::pair<std::string, std::string>> RemapMaterialBindings::remaps()
 	return result;
 }
 
-void RemapMaterialBindings::hashAttributes( const ScenePath &path, const Gaffer::Context *context, const GafferScene::ScenePlug *parent, IECore::MurmurHash &h ) const
+void ResolveMaterialBindings::hashAttributes( const ScenePath &path, const Gaffer::Context *context, const GafferScene::ScenePlug *parent, IECore::MurmurHash &h ) const
 {
 	const auto r = ( filterValue( context ) & PathMatcher::ExactMatch ) ? remaps() : vector<pair<string, string>>();
 	if( r.empty() )
@@ -245,7 +245,7 @@ void RemapMaterialBindings::hashAttributes( const ScenePath &path, const Gaffer:
 	}
 }
 
-IECore::ConstCompoundObjectPtr RemapMaterialBindings::computeAttributes( const ScenePath &path, const Gaffer::Context *context, const GafferScene::ScenePlug *parent ) const
+IECore::ConstCompoundObjectPtr ResolveMaterialBindings::computeAttributes( const ScenePath &path, const Gaffer::Context *context, const GafferScene::ScenePlug *parent ) const
 {
 	ConstCompoundObjectPtr inputAttributes = inPlug()->attributesPlug()->getValue();
 	const auto r = ( filterValue( context ) & PathMatcher::ExactMatch ) ? remaps() : vector<pair<string, string>>();

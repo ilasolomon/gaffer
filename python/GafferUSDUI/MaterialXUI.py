@@ -159,7 +159,8 @@ for nodeType, page in (
 	( GafferUSD.MaterialXAssign, "MaterialXAssign" ),
 	( GafferUSD.EditMaterial, "EditMaterial" ),
 	( GafferUSD.EditMaterials, "EditMaterials" ),
-	( GafferUSD.RemapMaterialBindings, "RemapMaterialBindings" ),
+	( GafferUSD.ResolveMaterialBindings, "ResolveMaterialBindings" ),
+	( GafferUSD.MaterialXWriter, "MaterialXWriter" ),
 ) :
 	Gaffer.Metadata.registerValue( nodeType, "documentation:url", functools.partial( lambda node, page : helpURL( page ), page = page ) )
 	Gaffer.Metadata.registerValue( nodeType, "nodeGadget:color", color )

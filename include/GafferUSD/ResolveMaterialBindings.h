@@ -52,15 +52,15 @@ namespace GafferUSD
 /// `remapsPlug()` is a NameValuePlug whose name is the path to replace and
 /// whose value is its new path. Paths match by whole components, and the
 /// first matching remap is used. Filtered to everything by default.
-class GAFFERUSD_API RemapMaterialBindings : public GafferScene::FilteredSceneProcessor
+class GAFFERUSD_API ResolveMaterialBindings : public GafferScene::FilteredSceneProcessor
 {
 
 	public :
 
-		explicit RemapMaterialBindings( const std::string &name=defaultName<RemapMaterialBindings>() );
-		~RemapMaterialBindings() override;
+		explicit ResolveMaterialBindings( const std::string &name=defaultName<ResolveMaterialBindings>() );
+		~ResolveMaterialBindings() override;
 
-		GAFFER_NODE_DECLARE_TYPE( GafferUSD::RemapMaterialBindings, RemapMaterialBindingsTypeId, GafferScene::FilteredSceneProcessor );
+		GAFFER_NODE_DECLARE_TYPE( GafferUSD::ResolveMaterialBindings, ResolveMaterialBindingsTypeId, GafferScene::FilteredSceneProcessor );
 
 		Gaffer::ValuePlug *remapsPlug();
 		const Gaffer::ValuePlug *remapsPlug() const;
@@ -91,6 +91,6 @@ class GAFFERUSD_API RemapMaterialBindings : public GafferScene::FilteredScenePro
 
 };
 
-IE_CORE_DECLAREPTR( RemapMaterialBindings )
+IE_CORE_DECLAREPTR( ResolveMaterialBindings )
 
 } // namespace GafferUSD

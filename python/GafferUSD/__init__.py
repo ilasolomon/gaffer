@@ -37,11 +37,15 @@
 __import__( "GafferScene" )
 
 from ._GafferUSD import *
+# The name ResolveMaterialBindings had before 2026-12-14, so that scripts saved
+# with it still load (they are saved with the new name).
+RemapMaterialBindings = ResolveMaterialBindings
 from ._PointInstancerAdaptor import _PointInstancerAdaptor
 from .PromotePointInstances import PromotePointInstances
 from .MaterialXAssign import MaterialXAssign
 from . import USDShaderAlgo
 from .EditMaterial import EditMaterial
 from .EditMaterials import EditMaterials
+from .MaterialXWriter import MaterialXWriter
 
 __import__( "IECore" ).loadConfig( "GAFFER_STARTUP_PATHS", subdirectory = "GafferUSD" )

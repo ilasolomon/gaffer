@@ -45,9 +45,9 @@ import GafferScene
 import GafferUSD
 import GafferUSDUI
 
-from GafferUSDUI import RemapMaterialBindingsUI
+from GafferUSDUI import ResolveMaterialBindingsUI
 
-class RemapMaterialBindingsUITest( GafferUITest.TestCase ) :
+class ResolveMaterialBindingsUITest( GafferUITest.TestCase ) :
 
 	def __script( self, bindings ) :
 
@@ -85,7 +85,7 @@ class RemapMaterialBindingsUITest( GafferUITest.TestCase ) :
 		for name, value in bindings.items() :
 			script["attributes"]["attributes"].addChild( Gaffer.NameValuePlug( name, value ) )
 
-		script["remap"] = GafferUSD.RemapMaterialBindings()
+		script["remap"] = GafferUSD.ResolveMaterialBindings()
 		script["remap"]["in"].setInput( script["attributes"]["out"] )
 
 		return script
@@ -101,15 +101,15 @@ class RemapMaterialBindingsUITest( GafferUITest.TestCase ) :
 		# Unrelated, missing everywhere.
 		script["attributes"]["attributes"].addChild( Gaffer.NameValuePlug( "usd:material:binding:other", "/gone/away" ) )
 
-		remaps, unresolved = RemapMaterialBindingsUI.suggestRemaps( script["remap"]["out"] )
+		remaps, unresolved = ResolveMaterialBindingsUI.suggestRemaps( script["remap"]["out"] )
 		self.assertEqual( remaps, [ ( "/mtl", "/asset/mtl" ) ] )
 		# `twin` is in two places.
 		self.assertEqual( unresolved, [ "/gone/away", "/old/twin" ] )
 
 		for fromPath, toPath in remaps :
-			RemapMaterialBindingsUI.addRemap( script["remap"], fromPath, toPath )
+			ResolveMaterialBindingsUI.addRemap( script["remap"], fromPath, toPath )
 		self.assertEqual(
-			set( GafferUSD.RemapMaterialBindings.missingMaterials( script["remap"]["out"] ).keys() ),
+			set( GafferUSD.ResolveMaterialBindings.missingMaterials( script["remap"]["out"] ).keys() ),
 			{ "/gone/away", "/old/twin" }
 		)
 
@@ -124,13 +124,13 @@ class RemapMaterialBindingsUITest( GafferUITest.TestCase ) :
 		# `/old/twin` is in two places, so `/old` isn't remapped as a whole :
 		# that would send `/old/twin` to `/asset/mtl/twin`. `/x/a/twin` ends
 		# most like `/a/twin`.
-		remaps, unresolved = RemapMaterialBindingsUI.suggestRemaps( script["remap"]["out"] )
+		remaps, unresolved = ResolveMaterialBindingsUI.suggestRemaps( script["remap"]["out"] )
 		self.assertEqual( remaps, [ ( "/old/rock", "/asset/mtl/rock" ), ( "/x/a", "/a" ) ] )
 		self.assertEqual( unresolved, [ "/old/twin" ] )
 
 		# Materials moved together.
 		script["attributes"]["attributes"][1]["value"].setValue( "/old/sand" )
-		remaps, unresolved = RemapMaterialBindingsUI.suggestRemaps( script["remap"]["out"] )
+		remaps, unresolved = ResolveMaterialBindingsUI.suggestRemaps( script["remap"]["out"] )
 		self.assertEqual( remaps, [ ( "/x/a", "/a" ), ( "/old", "/asset/mtl" ) ] )
 		self.assertEqual( unresolved, [] )
 
@@ -139,7 +139,7 @@ class RemapMaterialBindingsUITest( GafferUITest.TestCase ) :
 		script["attributes"]["attributes"][0]["value"].setValue( "/a/rock" )
 		script["attributes"]["attributes"][1]["value"].setValue( "/a/sand" )
 		script["attributes"]["attributes"][2]["value"].setValue( "/a/twin" )
-		remaps, unresolved = RemapMaterialBindingsUI.suggestRemaps( script["remap"]["out"] )
+		remaps, unresolved = ResolveMaterialBindingsUI.suggestRemaps( script["remap"]["out"] )
 		self.assertEqual( remaps, [ ( "/a/rock", "/asset/mtl/rock" ), ( "/a/sand", "/asset/mtl/sand" ) ] )
 		self.assertEqual( unresolved, [] )
 
@@ -148,20 +148,20 @@ class RemapMaterialBindingsUITest( GafferUITest.TestCase ) :
 		script = self.__script( { "usd:material:binding" : "/mtl/rock" } )
 		script["parent"]["parent"].setValue( "/plane" )
 		# `/plane/asset/mtl/rock` : the materials are one level deeper.
-		remaps, unresolved = RemapMaterialBindingsUI.suggestRemaps( script["remap"]["out"] )
+		remaps, unresolved = ResolveMaterialBindingsUI.suggestRemaps( script["remap"]["out"] )
 		self.assertEqual( remaps, [ ( "/mtl", "/plane/asset/mtl" ) ] )
 		self.assertEqual( unresolved, [] )
 
 	def testMetadata( self ) :
 
-		node = GafferUSD.RemapMaterialBindings()
-		plug = RemapMaterialBindingsUI.addRemap( node, "/a", "/b" )
+		node = GafferUSD.ResolveMaterialBindings()
+		plug = ResolveMaterialBindingsUI.addRemap( node, "/a", "/b" )
 		self.assertEqual( plug["name"].getValue(), "/a" )
 		self.assertEqual( plug["value"].getValue(), "/b" )
 		self.assertTrue( plug["enabled"].getValue() )
 
 		self.assertTrue( Gaffer.Metadata.value( node, "description" ) )
-		self.assertIn( "RemapMaterialBindings.html", Gaffer.Metadata.value( node, "documentation:url" ) )
+		self.assertIn( "ResolveMaterialBindings.html", Gaffer.Metadata.value( node, "documentation:url" ) )
 		self.assertEqual( Gaffer.Metadata.value( node, "nodeGadget:color" ), GafferUSDUI.MaterialXUI.color )
 		for p in ( node["filter"], node["remaps"], plug, plug["name"], plug["value"], plug["enabled"] ) :
 			self.assertTrue( Gaffer.Metadata.value( p, "description" ), p.relativeName( node ) )
@@ -172,7 +172,7 @@ class RemapMaterialBindingsUITest( GafferUITest.TestCase ) :
 		node = script["remap"]
 
 		with GafferUI.Window() as window :
-			missingWidget = RemapMaterialBindingsUI._MissingMaterialsWidget( node )
+			missingWidget = ResolveMaterialBindingsUI._MissingMaterialsWidget( node )
 		window.setVisible( True )
 		self.waitForIdle( 1000 )
 
@@ -180,13 +180,13 @@ class RemapMaterialBindingsUITest( GafferUITest.TestCase ) :
 
 		# Adding remaps updates it.
 		with Gaffer.UndoScope( script ) :
-			plug = RemapMaterialBindingsUI.addRemap( node, "/mtl", "/asset/mtl" )
+			plug = ResolveMaterialBindingsUI.addRemap( node, "/mtl", "/asset/mtl" )
 		self.waitForIdle( 1000 )
 		self.assertEqual( missingWidget._missing(), IECore.CompoundData() )
 
 		# The row deletes itself, undoably.
 		with GafferUI.Window() as window2 :
-			rowWidget = RemapMaterialBindingsUI._RemapPlugValueWidget( plug )
+			rowWidget = ResolveMaterialBindingsUI._RemapPlugValueWidget( plug )
 		window2.setVisible( True )
 		rowWidget._RemapPlugValueWidget__deleteButton.clickedSignal()( rowWidget._RemapPlugValueWidget__deleteButton )
 		self.assertEqual( node["remaps"].keys(), [] )
@@ -201,8 +201,8 @@ class RemapMaterialBindingsUITest( GafferUITest.TestCase ) :
 		# No upstream scene : tearing one down under a NodeEditor gives
 		# errors from GafferUI's PlugLayout, with any node.
 		script = Gaffer.ScriptNode()
-		script["remap"] = GafferUSD.RemapMaterialBindings()
-		RemapMaterialBindingsUI.addRemap( script["remap"], "/mtl", "/asset/mtl" )
+		script["remap"] = GafferUSD.ResolveMaterialBindings()
+		ResolveMaterialBindingsUI.addRemap( script["remap"], "/mtl", "/asset/mtl" )
 
 		with GafferUI.Window() as window :
 			editor = GafferUI.NodeEditor( script )
@@ -213,7 +213,7 @@ class RemapMaterialBindingsUITest( GafferUITest.TestCase ) :
 		nodeUI = editor.nodeUI()
 		self.assertIsInstance(
 			nodeUI.plugValueWidget( script["remap"]["remaps"]["remap1"] ),
-			RemapMaterialBindingsUI._RemapPlugValueWidget
+			ResolveMaterialBindingsUI._RemapPlugValueWidget
 		)
 
 if __name__ == "__main__":
