@@ -65,6 +65,9 @@ menuShaders = {
 		"combine4",
 		"convert",
 		"extract",
+		"separate2",
+		"separate3",
+		"separate4",
 
 	],
 
@@ -112,6 +115,10 @@ menuShaders = {
 		"ifgreater",
 		"ifgreatereq",
 		"switch",
+		"logical_and",
+		"logical_or",
+		"logical_not",
+		"logical_xor",
 
 	],
 
@@ -132,6 +139,7 @@ menuShaders = {
 		"position",
 		"tangent",
 		"texcoord",
+		"geompropvalueuniform",
 
 	],
 
@@ -180,6 +188,21 @@ menuShaders = {
 		"power",
 		"safepower",
 		"subtract",
+		"fract",
+
+	],
+
+	"npr" : [
+
+		"facingratio",
+		"gooch_shade",
+		"viewdirection",
+
+	],
+
+	"organization" : [
+
+		"dot",
 
 	],
 
@@ -204,6 +227,51 @@ menuShaders = {
 		"open_pbr_surface",
 		"standard_surface",
 		"surface",
+		"disney_principled",
+		"gltf_pbr",
+		"open_pbr_anisotropy",
+		"surface_unlit",
+		"displacement",
+		"layer",
+		"volume",
+		"artistic_ior",
+		"blackbody",
+
+	],
+
+	"pbr_bsdf" : [
+
+		"burley_diffuse_bsdf",
+		"chiang_hair_bsdf",
+		"conductor_bsdf",
+		"dielectric_bsdf",
+		"generalized_schlick_bsdf",
+		"oren_nayar_diffuse_bsdf",
+		"sheen_bsdf",
+		"subsurface_bsdf",
+		"translucent_bsdf",
+
+	],
+
+	"pbr_edf" : [
+
+		"generalized_schlick_edf",
+		"uniform_edf",
+
+	],
+
+	"pbr_vdf" : [
+
+		"absorption_vdf",
+		"anisotropic",
+
+	],
+
+	"pbr_hair" : [
+
+		"chiang_hair_absorption_from_color",
+		"chiang_hair_roughness",
+		"deon_hair_absorption_from_melanin",
 
 	],
 
@@ -237,6 +305,9 @@ menuShaders = {
 		"trianglewave",
 		"unifiednoise2d",
 		"worleynoise2d",
+		"fractal2d",
+		"ramp",
+		"ramp_gradient",
 
 	],
 
@@ -256,6 +327,18 @@ menuShaders = {
 		"hextilednormalmap",
 		"image",
 		"tiledimage",
+		"latlongimage",
+		"triplanarprojection",
+
+	],
+
+	"texture_gltf" : [
+
+		"gltf_anisotropy_image",
+		"gltf_colorimage",
+		"gltf_image",
+		"gltf_iridescence_thickness",
+		"gltf_normalmap",
 
 	],
 
@@ -280,6 +363,13 @@ labelNames = {
 		"procedural2d" : "Procedural 2D",
 		"procedural3d" : "Procedural 3D",
 		"texture" : "Texture",
+		"npr" : "NPR",
+		"organization" : "Organization",
+		"pbr_bsdf" : "Physically-Based Rendering/BSDF",
+		"pbr_edf" : "Physically-Based Rendering/EDF",
+		"pbr_vdf" : "Physically-Based Rendering/VDF",
+		"pbr_hair" : "Physically-Based Rendering/Hair",
+		"texture_gltf" : "Texture/glTF",
 
 	},
 
@@ -390,6 +480,48 @@ labelNames = {
 		"hextiledimage" : "Hex Tiled Image",
 		"hextilednormalmap" : "Hex Tiled Normal Map",
 		"tiledimage" : "Tiled Image",
+
+		"separate2" : "Separate 2",
+		"separate3" : "Separate 3",
+		"separate4" : "Separate 4",
+		"logical_and" : "And",
+		"logical_or" : "Or",
+		"logical_not" : "Not",
+		"logical_xor" : "Xor",
+		"geompropvalueuniform" : "Geometry Property Value Uniform",
+		"facingratio" : "Facing Ratio",
+		"gooch_shade" : "Gooch Shade",
+		"viewdirection" : "View Direction",
+		"disney_principled" : "Disney Principled",
+		"gltf_pbr" : "glTF PBR",
+		"open_pbr_anisotropy" : "OpenPBR Anisotropy",
+		"surface_unlit" : "Surface Unlit",
+		"artistic_ior" : "Artistic IOR",
+		"burley_diffuse_bsdf" : "Burley Diffuse BSDF",
+		"chiang_hair_bsdf" : "Chiang Hair BSDF",
+		"conductor_bsdf" : "Conductor BSDF",
+		"dielectric_bsdf" : "Dielectric BSDF",
+		"generalized_schlick_bsdf" : "Generalized Schlick BSDF",
+		"oren_nayar_diffuse_bsdf" : "Oren Nayar Diffuse BSDF",
+		"sheen_bsdf" : "Sheen BSDF",
+		"subsurface_bsdf" : "Subsurface BSDF",
+		"translucent_bsdf" : "Translucent BSDF",
+		"generalized_schlick_edf" : "Generalized Schlick EDF",
+		"uniform_edf" : "Uniform EDF",
+		"absorption_vdf" : "Absorption VDF",
+		"anisotropic" : "Anisotropic VDF",
+		"chiang_hair_absorption_from_color" : "Chiang Hair Absorption From Color",
+		"chiang_hair_roughness" : "Chiang Hair Roughness",
+		"deon_hair_absorption_from_melanin" : "d'Eon Hair Absorption From Melanin",
+		"fractal2d" : "Fractal 2D",
+		"ramp_gradient" : "Ramp Gradient",
+		"latlongimage" : "LatLong Image",
+		"triplanarprojection" : "Triplanar Projection",
+		"gltf_anisotropy_image" : "glTF Anisotropy Image",
+		"gltf_colorimage" : "glTF Color Image",
+		"gltf_image" : "glTF Image",
+		"gltf_iridescence_thickness" : "glTF Iridescence Thickness",
+		"gltf_normalmap" : "glTF Normal Map",
 
 
 	},
@@ -983,6 +1115,66 @@ signatures = {
 	"hextilednormalmap" : [ "vector3" ],
 	"image" : [ "color3", "color4", "float", "vector2", "vector3", "vector4" ],
 	"tiledimage" : [ "color3", "color4", "float", "vector2", "vector3", "vector4" ],
+
+	"logical_and" : None,
+	"logical_or" : None,
+	"logical_not" : None,
+	"logical_xor" : None,
+	# Not `filename`, whose generated OSL doesn't compile.
+	"geompropvalueuniform" : [ "string" ],
+	"fract" : [ "color3", "color4", "float", "vector2", "vector3", "vector4" ],
+
+	"facingratio" : [ "float" ],
+	"gooch_shade" : None,
+	"viewdirection" : [ "vector3" ],
+
+	# Not `filename` (its OSL doesn't compile) or `lightshader`.
+	"dot" : [
+		"boolean", "color3", "color4", "float", "integer", "matrix33", "matrix44", "string",
+		"vector2", "vector3", "vector4", "surfaceshader", "displacementshader", "volumeshader",
+	],
+
+	"disney_principled" : None,
+	"gltf_pbr" : [ "surfaceshader" ],
+	"open_pbr_anisotropy" : None,
+	"surface_unlit" : None,
+	"displacement" : [ "float", "vector3" ],
+	"layer" : [ "bsdf", "vdf" ],
+	# MaterialX has no OSL implementation : Cycles converts it to its own nodes.
+	"volume" : None,
+	"artistic_ior" : None,
+	"blackbody" : None,
+	"burley_diffuse_bsdf" : None,
+	"chiang_hair_bsdf" : None,
+	"conductor_bsdf" : None,
+	"dielectric_bsdf" : None,
+	"generalized_schlick_bsdf" : None,
+	"oren_nayar_diffuse_bsdf" : None,
+	"sheen_bsdf" : None,
+	"subsurface_bsdf" : None,
+	"translucent_bsdf" : None,
+	"generalized_schlick_edf" : None,
+	"uniform_edf" : None,
+	# As `volume`.
+	"absorption_vdf" : None,
+	"chiang_hair_absorption_from_color" : None,
+	"chiang_hair_roughness" : None,
+	"deon_hair_absorption_from_melanin" : None,
+
+	"fractal2d" : [
+		"color3", "color3FA", "color4", "color4FA", "float", "vector2", "vector2FA",
+		"vector3", "vector3FA", "vector4", "vector4FA",
+	],
+	"ramp" : None,
+	"ramp_gradient" : None,
+
+	"latlongimage" : None,
+	"triplanarprojection" : [ "color3", "color4", "float", "vector2", "vector3", "vector4" ],
+	"gltf_anisotropy_image" : None,
+	"gltf_colorimage" : None,
+	"gltf_image" : [ "color3_color3_1_0", "color4_color4_1_0", "float_float_1_0", "vector3_vector3_1_0" ],
+	"gltf_iridescence_thickness" : [ "float_1_0" ],
+	"gltf_normalmap" : [ "vector3_1_0" ],
 
 	# Not in the menu but needed for some renderer backends
 	"UsdPreviewSurface" : [ "surfaceshader" ],

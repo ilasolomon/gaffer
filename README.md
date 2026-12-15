@@ -29,6 +29,11 @@ conflict resolutions), and the later commits build on it.
 - A *MaterialX* menu at the root of the node menu : the material tools (MaterialX Library, Assign Material,
   Edit Material, Shader Tweaks), then the MaterialX shaders by category, created as `USDShader` nodes.
   Shader Tweaks is the standard ShaderTweaks node with its shader set to `mtlx:surface`.
+- The MaterialX menu offers the pbrlib nodes (BSDFs, EDFs and VDFs in PBR > BSDF, EDF, VDF and Hair),
+  `surface_unlit`, `disney_principled`, `gltf_pbr`, `layer`, `displacement`, `volume`, `separate2/3/4`,
+  the logical nodes, `fract`, `fractal2d`, `ramp`, `triplanarprojection`, `latlongimage`, the glTF
+  textures, the NPR nodes and `dot`, with their OSL built at build time. The node type menu of a
+  MaterialX shader also switches signatures that contain "_" (the glTF nodes).
 - MaterialX shaders are assigned as `mtlx:surface`, `mtlx:displacement` and `mtlx:volume`
   attributes, alongside each renderer's own attributes.
 - Cycles renders MaterialX surfaces. Volume assignments are supported too, but have not been

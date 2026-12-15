@@ -98,6 +98,72 @@ class USDShaderUITest( GafferUITest.TestCase ) :
 		preview.loadShader( "UsdPreviewSurface" )
 		self.assertEqual( visible( preview ), { p.getName() for p in preview["parameters"].children() } )
 
+	def testMaterialXMenu( self ) :
+
+		from GafferMaterialX import _MaterialXUtils
+
+		menu = IECore.MenuDefinition()
+		GafferUSDUI.MaterialXShaderMenu.appendShaders( menu, prefix = "/MaterialX" )
+		paths = { path for path, item in menu.items() }
+
+		for path in (
+			"/MaterialX/Physically-Based Rendering/BSDF/Dielectric BSDF",
+			"/MaterialX/Physically-Based Rendering/EDF/Uniform EDF",
+			"/MaterialX/Physically-Based Rendering/VDF/Anisotropic VDF",
+			"/MaterialX/Physically-Based Rendering/Hair/Chiang Hair Roughness",
+			"/MaterialX/Physically-Based Rendering/Layer",
+			"/MaterialX/Physically-Based Rendering/Surface Unlit",
+			"/MaterialX/Channel/Separate 3",
+			"/MaterialX/Conditional/And",
+			"/MaterialX/Math/Fract",
+			"/MaterialX/NPR/Facing Ratio",
+			"/MaterialX/Organization/Dot",
+			"/MaterialX/Procedural 2D/Fractal 2D",
+			"/MaterialX/Texture/Triplanar Projection",
+			"/MaterialX/Texture/glTF/glTF Image",
+		) :
+			self.assertIn( path, paths )
+
+		# Every entry loads a MaterialX shader with parameters or outputs.
+		# USDShader can't load matrix parameters yet, so nodes with only
+		# matrix parameters load empty.
+		matrixOnly = { "ND_invertmatrix_matrix33", "ND_transpose_matrix33" }
+		for labels in _MaterialXUtils.menuShaders.values() :
+			for label in labels :
+				shaderName = _MaterialXUtils.nodeDefNameFromBaseName( label )
+				with self.subTest( shader = shaderName ) :
+					node = GafferUSD.USDShader()
+					with IECore.CapturingMessageHandler() as mh :
+						node.loadShader( shaderName )
+					for m in mh.messages :
+						self.assertRegex( m.message, r'Unable to load parameter ".*" of type "matrix[34]d"' )
+					self.assertEqual( node["name"].getValue(), shaderName )
+					if shaderName not in matrixOnly :
+						self.assertTrue( len( node["parameters"] ) or len( node["out"] ) )
+
+	def testMaterialXSignaturePresets( self ) :
+
+		# Signatures containing "_" switch too.
+		for shaderName, expected in (
+			( "ND_gltf_image_float_float_1_0", [ "ND_gltf_image_color3_color3_1_0", "ND_gltf_image_color4_color4_1_0", "ND_gltf_image_float_float_1_0", "ND_gltf_image_vector3_vector3_1_0" ] ),
+			( "ND_layer_vdf", [ "ND_layer_bsdf", "ND_layer_vdf" ] ),
+			( "ND_convert_float_color3", None ),
+			( "ND_add_color3", None ),
+		) :
+			node = GafferUSD.USDShader()
+			node.loadShader( shaderName )
+			values = Gaffer.Metadata.value( node["name"], "presetValues" )
+			self.assertIn( shaderName, values )
+			if expected is not None :
+				self.assertEqual( list( values ), expected )
+			self.assertFalse( Gaffer.Metadata.value( node["name"], "readOnly" ) )
+
+		# Nodes with only one signature can't be switched.
+		node = GafferUSD.USDShader()
+		node.loadShader( "ND_dielectric_bsdf" )
+		self.assertIsNone( Gaffer.Metadata.value( node["name"], "presetValues" ) )
+		self.assertTrue( Gaffer.Metadata.value( node["name"], "readOnly" ) )
+
 	def testSingleOptionPresets( self ) :
 
 		# USD gives the only option of `distribution` an empty value. The

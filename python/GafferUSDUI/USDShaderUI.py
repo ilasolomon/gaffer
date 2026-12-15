@@ -313,15 +313,21 @@ def __getShaderNameHasSignature( plug ) :
 	if shaderName in _MaterialXUtils.signatures :
 		# Doesn't have node types in the suffix
 		return None
+	# The longest base name whose signatures include the rest of the name.
+	# Signatures can contain "_" themselves, as for `convert` (`float_color3`),
+	# `mix` (`color3_color3`) and the glTF nodes (`color3_color3_1_0`).
 	_split = shaderName.split( "_" )
-	# convert and mix are outliers
-	shaderName = _split[0]
-	if shaderName == "convert" or shaderName == "mix" :
-		return shaderName
-	if len( _split ) > 1 :
-		shaderName = "_".join( _split[:-1] )
-	if _MaterialXUtils.signatures.get( shaderName, None ) :
-		return shaderName
+	for i in range( len( _split ) - 1, 0, -1 ) :
+		baseName = "_".join( _split[:i] )
+		signatures = _MaterialXUtils.signatures.get( baseName, None )
+		if signatures and "_".join( _split[i:] ) in signatures :
+			return baseName
+	# A signature we don't list, such as `ND_constant_filename` : offer the
+	# ones we do.
+	if len( _split ) > 1 and _MaterialXUtils.signatures.get( "_".join( _split[:-1] ), None ) :
+		return "_".join( _split[:-1] )
+	if _MaterialXUtils.signatures.get( _split[0], None ) :
+		return _split[0]
 	return None
 
 def __shaderNameReadOnly( plug ) :
