@@ -37,6 +37,7 @@
 #include "DataAlgo.h"
 #include "GeometryAlgo.h"
 #include "LightAlgo.h"
+#include "MaterialXAlgo.h"
 #include "ShaderNetworkAlgo.h"
 
 #include "IECoreMoonRay/ClassAlgo.h"
@@ -91,6 +92,13 @@ const InternedString g_execModeOptionName( "moonray:process:execMode" );
 const InternedString g_threadsOptionName( "moonray:process:threads" );
 
 const InternedString g_surfaceAttributeName( "moonray:surface" );
+const InternedString g_mtlxSurfaceAttributeName( "mtlx:surface" );
+// In order of preference. MaterialX networks are converted to MoonRay classes,
+// and a network that can't be converted gives way to the next one.
+const vector<InternedString> g_surfaceAttributeNames = {
+	g_surfaceAttributeName, g_mtlxSurfaceAttributeName, "surface",
+	"mtlx:surface:full", "surface:full"
+};
 const InternedString g_displacementAttributeName( "moonray:displacement" );
 const InternedString g_lightAttributeName( "moonray:light" );
 const InternedString g_lightMuteAttributeName( "light:mute" );
@@ -164,7 +172,13 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		// Called with the renderer's lock held.
 		MoonRayAttributes( const CompoundObject *attributes, rdl2::SceneContext &context, ShaderCache &shaderCache )
 		{
-			m_surface = convertNetwork( attributes, g_surfaceAttributeName, context, shaderCache );
+			for( const auto &name : g_surfaceAttributeNames )
+			{
+				if( ( m_surface = convertNetwork( attributes, name, context, shaderCache ) ) )
+				{
+					break;
+				}
+			}
 			m_displacement = convertNetwork( attributes, g_displacementAttributeName, context, shaderCache );
 
 			if( auto n = attributes->member<const ShaderNetwork>( g_lightAttributeName ) )
@@ -261,7 +275,18 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 			{
 				return it->second;
 			}
-			rdl2::SceneObject *result = ShaderNetworkAlgo::convert( network, "shader:" + h.toString(), context );
+			rdl2::SceneObject *result = nullptr;
+			if( startsWith( name.string(), "mtlx:" ) )
+			{
+				if( ConstShaderNetworkPtr converted = MaterialXAlgo::convert( network ) )
+				{
+					result = ShaderNetworkAlgo::convert( converted.get(), "shader:" + h.toString(), context );
+				}
+			}
+			else
+			{
+				result = ShaderNetworkAlgo::convert( ShaderNetworkAlgo::convertUSDShaders( network ).get(), "shader:" + h.toString(), context );
+			}
 			shaderCache[h] = result;
 			return result;
 		}

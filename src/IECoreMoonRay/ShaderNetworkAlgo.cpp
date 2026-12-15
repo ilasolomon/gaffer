@@ -39,8 +39,13 @@
 #include "DataAlgo.h"
 
 #include "IECore/MessageHandler.h"
+#include "IECore/SimpleTypedData.h"
+
+#include "boost/algorithm/string/case_conv.hpp"
 
 #include "fmt/format.h"
+
+#include <map>
 
 #include <unordered_map>
 
@@ -134,7 +139,7 @@ rdl2::SceneObject *convertWalk( const ShaderNetwork::Parameter &outputParameter,
 			msg( Msg::Warning, g_context, fmt::format( "{} has no parameter \"{}\" (connected from \"{}\")", shader->getName(), connection.destination.name.string(), connection.source.shader.string() ) );
 			continue;
 		}
-		if( !connection.source.name.string().empty() && connection.source.name != "out" )
+		if( !connection.source.name.string().empty() && connection.source.name != "out" && connection.source.name != "result" )
 		{
 			msg( Msg::Warning, g_context, fmt::format( "Connection from \"{}.{}\" : MoonRay shaders have a single output, using it", connection.source.shader.string(), connection.source.name.string() ) );
 		}
@@ -163,7 +168,130 @@ rdl2::SceneObject *convertWalk( const ShaderNetwork::Parameter &outputParameter,
 	return object;
 }
 
+const InternedString g_fileColorspaceParameterName( "file_colorspace" );
+const InternedString g_sourceColorSpaceParameterName( "sourceColorSpace" );
+
+string stringValue( const Data *data )
+{
+	if( auto s = runTimeCast<const StringData>( data ) )
+	{
+		return s->readable();
+	}
+	if( auto s = runTimeCast<const InternedStringData>( data ) )
+	{
+		return s->readable().string();
+	}
+	return string();
+}
+
 } // namespace
+
+ShaderNetworkPtr ShaderNetworkAlgo::convertUSDShaders( const IECoreScene::ShaderNetwork *network )
+{
+	ShaderNetworkPtr result = network->copy();
+
+	vector<InternedString> textures;
+	for( const auto &[handle, shader] : result->shaders() )
+	{
+		if( shader->getName() == "UsdUVTexture" )
+		{
+			textures.push_back( handle );
+		}
+	}
+
+	for( const auto &handle : textures )
+	{
+		ShaderPtr texture = result->getShader( handle )->copy();
+
+		// IECoreUSD reads the `colorSpace` of `file` into `file_colorspace`. It
+		// is the newer way to author it, so it wins over `sourceColorSpace`.
+		const string authored = stringValue( texture->parametersData()->member<Data>( g_fileColorspaceParameterName ) );
+		texture->parameters().erase( g_fileColorspaceParameterName );
+		if( !authored.empty() )
+		{
+			const string colorSpace = boost::algorithm::to_lower_copy( authored );
+			if( colorSpace == "raw" || colorSpace == "lin_rec709" || colorSpace == "linear" )
+			{
+				texture->parameters()[g_sourceColorSpaceParameterName] = new StringData( "raw" );
+			}
+			else if( colorSpace == "srgb" || colorSpace == "srgb_texture" )
+			{
+				texture->parameters()[g_sourceColorSpaceParameterName] = new StringData( "sRGB" );
+			}
+			else if( colorSpace == "auto" )
+			{
+				texture->parameters()[g_sourceColorSpaceParameterName] = new StringData( "auto" );
+			}
+			else
+			{
+				msg( Msg::Warning, g_context, fmt::format( "\"{}\" : MoonRay's UsdUVTexture can't convert from colour space \"{}\", using the file's values as they are", handle.string(), authored ) );
+				texture->parameters()[g_sourceColorSpaceParameterName] = new StringData( "raw" );
+			}
+		}
+
+		// One copy of the texture per output in use.
+		vector<ShaderNetwork::Connection> outputs;
+		for( const auto &[destinationHandle, shader] : result->shaders() )
+		{
+			for( const auto &c : result->inputConnections( destinationHandle ) )
+			{
+				if( c.source.shader == handle )
+				{
+					outputs.push_back( c );
+				}
+			}
+		}
+
+		std::map<InternedString, InternedString> copies;
+		for( const auto &c : outputs )
+		{
+			auto it = copies.find( c.source.name );
+			if( it == copies.end() )
+			{
+				const string &output = c.source.name.string();
+				ShaderPtr copy = texture->copy();
+				if( output == "rgb" || output == "r" || output == "g" || output == "b" || output == "a" )
+				{
+					copy->parameters()["output_mode"] = new StringData( output );
+				}
+				else if( !output.empty() )
+				{
+					msg( Msg::Warning, g_context, fmt::format( "\"{}\" : UsdUVTexture has no output \"{}\"", handle.string(), output ) );
+				}
+				// The first output keeps the original handle; others get handles of their own.
+				InternedString copyHandle = handle;
+				if( copies.size() )
+				{
+					copyHandle = fmt::format( "{}.{}", handle.string(), output );
+					for( int i = 1; result->getShader( copyHandle ); ++i )
+					{
+						copyHandle = fmt::format( "{}.{}{}", handle.string(), output, i );
+					}
+					const ShaderNetwork::ConnectionRange inputs = result->inputConnections( handle );
+					const vector<ShaderNetwork::Connection> inputConnections( inputs.begin(), inputs.end() );
+					result->addShader( copyHandle, std::move( copy ) );
+					for( const auto &input : inputConnections )
+					{
+						result->addConnection( { input.source, { copyHandle, input.destination.name } } );
+					}
+				}
+				else
+				{
+					result->setShader( handle, std::move( copy ) );
+				}
+				it = copies.insert( { c.source.name, copyHandle } ).first;
+			}
+			result->removeConnection( c );
+			result->addConnection( { { it->second, InternedString() }, c.destination } );
+		}
+		if( copies.empty() )
+		{
+			result->setShader( handle, std::move( texture ) );
+		}
+	}
+
+	return result;
+}
 
 void ShaderNetworkAlgo::setParameters( rdl2::SceneObject *object, const IECoreScene::Shader *shader )
 {

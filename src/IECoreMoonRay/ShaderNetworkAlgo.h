@@ -54,6 +54,13 @@ namespace ShaderNetworkAlgo
 /// created. The caller must hold any lock protecting `context`.
 scene_rdl2::rdl2::SceneObject *convert( const IECoreScene::ShaderNetwork *network, const std::string &namePrefix, scene_rdl2::rdl2::SceneContext &context );
 
+/// Adapts a UsdPreviewSurface network, as IECoreUSD loads it, to MoonRay's
+/// classes of the same names : each UsdUVTexture's authored colour space sets
+/// `sourceColorSpace`, and each of its outputs in use (`rgb`, `r`...) sets the
+/// `output_mode` of its own copy of the texture, as MoonRay shaders have a
+/// single output.
+IECoreScene::ShaderNetworkPtr convertUSDShaders( const IECoreScene::ShaderNetwork *network );
+
 /// Sets the attributes of `object` from the parameters of `shader`, warning
 /// about any that don't exist. `object` must be between `beginUpdate()` and
 /// `endUpdate()`.

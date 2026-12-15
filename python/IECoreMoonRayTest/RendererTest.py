@@ -161,6 +161,159 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( rdla, r'\["albedo"\] = bind\(CheckerboardMap\("shader:[0-9a-f]+/c"\), Rgb\(1, 1, 1\)\)' )
 		self.assertRegex( rdla, r'\["roughness"\] = bind\(CheckerboardMap\("shader:[0-9a-f]+/c"\), 1\)' )
 
+	def testMaterialXSurface( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		material = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader(
+					"ND_standard_surface_surfaceshader", "surface",
+					{ "base" : 0.5, "specular_roughness" : 0.3, "coat" : 0.0, "emission" : 0.0 }
+				),
+				"image" : IECoreScene.Shader(
+					"ND_image_color3", "shader",
+					{ "file" : "albedo.png", "file_colorspace" : IECore.InternedStringData( "srgb_texture" ) }
+				),
+				"normalImage" : IECoreScene.Shader( "ND_image_vector3", "shader", { "file" : "normal.png" } ),
+				"normalMap" : IECoreScene.Shader( "ND_normalmap_float", "shader" ),
+			},
+			connections = [
+				( ( "image", "out" ), ( "surface", "base_color" ) ),
+				( ( "normalImage", "out" ), ( "normalMap", "in" ) ),
+				( ( "normalMap", "out" ), ( "surface", "normal" ) ),
+			],
+			output = ( "surface", "out" )
+		)
+		renderer.object(
+			"/sphere", IECoreScene.SpherePrimitive( 1 ),
+			renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : material } ) )
+		)
+		renderer.render()
+		del renderer
+
+		rdla = fileName.read_text()
+		self.assertRegex( rdla, r'SphereGeometry\("geometry:/sphere"\), "", DwaBaseMaterial\("shader:[0-9a-f]+/surface"\)' )
+		# base * base_color, with base_color connected, needs a multiply.
+		self.assertRegex( rdla, r'\["albedo"\] = bind\(ND_multiply_color3FA\("shader:[0-9a-f]+/surface.albedo"\), Rgb\(1, 1, 1\)\)' )
+		self.assertRegex( rdla, r'ND_multiply_color3FA\("shader:[0-9a-f]+/surface.albedo"\) \{[^}]*\["in1"\] = bind\(ND_image_color3\("shader:[0-9a-f]+/image"\)' )
+		self.assertRegex( rdla, r'ND_multiply_color3FA\("shader:[0-9a-f]+/surface.albedo"\) \{[^}]*\["in2"\] = 0.5,' )
+		self.assertRegex( rdla, r'\["roughness"\] = 0.3' )
+		self.assertNotIn( '"show_clearcoat"] = true', rdla )
+		# The authored colour space decodes sRGB; non-colour images are never decoded.
+		self.assertRegex( rdla, r'ND_image_color3\("shader:[0-9a-f]+/image"\) \{\s*\["gamma"\] = "on"' )
+		self.assertRegex( rdla, r'ND_image_vector3\("shader:[0-9a-f]+/normalImage"\) \{\s*\["gamma"\] = "off"' )
+		self.assertNotIn( "file_colorspace", rdla )
+		# MaterialX normals are vectors; DwaBaseMaterial takes a NormalMap.
+		self.assertRegex( rdla, r'\["input_normal"\] = RgbToNormalMap\("shader:[0-9a-f]+/surface.input_normal"\)' )
+		self.assertRegex( rdla, r'\["input"\] = bind\(ND_normalmap_float\("shader:[0-9a-f]+/normalMap"\)' )
+
+	def testMaterialXSeparate( self ) :
+
+		# MoonRay has no `separate` classes : each output becomes an `extract`.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		material = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface" ),
+				"separate" : IECoreScene.Shader( "ND_separate3_color3", "shader", { "in" : imath.Color3f( 0.1, 0.2, 0.3 ) } ),
+				"combine" : IECoreScene.Shader( "ND_combine3_color3", "shader" ),
+			},
+			connections = [
+				( ( "separate", "outb" ), ( "combine", "in1" ) ),
+				( ( "separate", "outr" ), ( "combine", "in3" ) ),
+				( ( "combine", "out" ), ( "surface", "base_color" ) ),
+			],
+			output = ( "surface", "out" )
+		)
+		renderer.object(
+			"/sphere", IECoreScene.SpherePrimitive( 1 ),
+			renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : material } ) )
+		)
+		renderer.render()
+		del renderer
+
+		rdla = fileName.read_text()
+		self.assertRegex( rdla, r'\["in1"\] = bind\(ND_extract_color3\("shader:[0-9a-f]+/separate.outb"\)' )
+		self.assertRegex( rdla, r'\["in3"\] = bind\(ND_extract_color3\("shader:[0-9a-f]+/separate.outr"\)' )
+		self.assertRegex( rdla, r'ND_extract_color3\("shader:[0-9a-f]+/separate.outb"\) \{[^}]*\["index"\] = 2' )
+		self.assertRegex( rdla, r'ND_extract_color3\("shader:[0-9a-f]+/separate.outr"\) \{[^}]*\["in"\] = Rgb\(0.1000.*, 0.2000.*, 0.3000.*\)' )
+		self.assertNotIn( "separate3", rdla )
+
+	def testUSDPreviewSurface( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		material = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "UsdPreviewSurface", "surface" ),
+				"tex" : IECoreScene.Shader( "UsdUVTexture", "shader", { "file" : "a.png", "file_colorspace" : IECore.InternedStringData( "raw" ) } ),
+				"st" : IECoreScene.Shader( "UsdPrimvarReader_float2", "shader", { "varname" : "st" } ),
+			},
+			connections = [
+				( ( "st", "result" ), ( "tex", "st" ) ),
+				( ( "tex", "rgb" ), ( "surface", "diffuseColor" ) ),
+				( ( "tex", "a" ), ( "surface", "opacity" ) ),
+			],
+			output = ( "surface", "surface" )
+		)
+		with IECore.CapturingMessageHandler() as mh :
+			renderer.object(
+				"/sphere", IECoreScene.SpherePrimitive( 1 ),
+				renderer.attributes( IECore.CompoundObject( { "surface" : material } ) )
+			)
+			renderer.render()
+			del renderer
+		self.assertEqual( [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+
+		rdla = fileName.read_text()
+		# One texture per output, each with its own `output_mode`.
+		self.assertRegex( rdla, r'\["diffuseColor"\] = bind\(UsdUVTexture\("shader:[0-9a-f]+/tex"\)' )
+		self.assertRegex( rdla, r'\["opacity"\] = bind\(UsdUVTexture\("shader:[0-9a-f]+/tex.a"\)' )
+		# `rgb` is the default, which the rdla leaves out.
+		self.assertNotRegex( rdla, r'UsdUVTexture\("shader:[0-9a-f]+/tex"\) \{[^}]*\["output_mode"\]' )
+		self.assertRegex( rdla, r'UsdUVTexture\("shader:[0-9a-f]+/tex.a"\) \{[^}]*\["output_mode"\] = "a"' )
+		for texture in ( "tex", "tex.a" ) :
+			self.assertRegex( rdla, r'UsdUVTexture\("shader:[0-9a-f]+/' + re.escape( texture ) + r'"\) \{[^}]*\["sourceColorSpace"\] = "raw"' )
+			self.assertRegex( rdla, r'UsdUVTexture\("shader:[0-9a-f]+/' + re.escape( texture ) + r'"\) \{[^}]*\["st"\] = bind\(UsdPrimvarReader_float2' )
+		self.assertNotIn( "file_colorspace", rdla )
+
+	def testSurfaceAttributePriority( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		def network( name ) :
+			return IECoreScene.ShaderNetwork( shaders = { "s" : IECoreScene.Shader( name, "surface" ) }, output = ( "s", "out" ) )
+
+		moonray = network( "DwaMetalMaterial" )
+		mtlx = network( "ND_open_pbr_surface_surfaceshader" )
+		bsdfGraph = network( "ND_surface" )
+		usd = network( "UsdPreviewSurface" )
+
+		with IECore.CapturingMessageHandler() as mh :
+			for name, attributes in {
+				"moonray" : { "moonray:surface" : moonray, "mtlx:surface" : mtlx, "surface" : usd },
+				"mtlx" : { "mtlx:surface" : mtlx, "surface" : usd },
+				# A MaterialX network MoonRay can't render gives way to the next one.
+				"fallback" : { "mtlx:surface" : bsdfGraph, "surface" : usd },
+				"none" : { "mtlx:surface" : bsdfGraph },
+			}.items() :
+				renderer.object( "/" + name, IECoreScene.SpherePrimitive( 1 ), renderer.attributes( IECore.CompoundObject( attributes ) ) )
+			renderer.render()
+			del renderer
+
+		rdla = fileName.read_text()
+		self.assertRegex( rdla, r'SphereGeometry\("geometry:/moonray"\), "", DwaMetalMaterial\(' )
+		self.assertRegex( rdla, r'SphereGeometry\("geometry:/mtlx"\), "", DwaBaseMaterial\(' )
+		self.assertRegex( rdla, r'SphereGeometry\("geometry:/fallback"\), "", UsdPreviewSurface\(' )
+		self.assertRegex( rdla, r'SphereGeometry\("geometry:/none"\), "", DwaBaseMaterial\("__defaultMaterial"\)' )
+		self.assertIn( "BSDF graphs", " ".join( m.message for m in mh.messages ) )
+
 	def testUSDLights( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"
