@@ -67,6 +67,29 @@ const rdl2::Attribute *findAttribute( const rdl2::SceneObject *object, const std
 	}
 }
 
+// MoonRay multiplies a bound Float, Rgb or Vec2f attribute's value by the map's
+// result (a Float by the average of its r, g and b), and doesn't evaluate the map
+// at all if the value is zero (`EvalAttribute.cc`). A connection replaces the
+// value, so it is set to one. Vec3f, Vec4f, Rgba and matrices take the map's
+// result as it is.
+void setBoundValue( rdl2::SceneObject *object, const rdl2::Attribute &attribute )
+{
+	switch( attribute.getType() )
+	{
+		case rdl2::TYPE_FLOAT :
+			object->set( rdl2::AttributeKey<rdl2::Float>( attribute ), 1.0f );
+			break;
+		case rdl2::TYPE_RGB :
+			object->set( rdl2::AttributeKey<rdl2::Rgb>( attribute ), rdl2::Rgb( 1.0f ) );
+			break;
+		case rdl2::TYPE_VEC2F :
+			object->set( rdl2::AttributeKey<rdl2::Vec2f>( attribute ), rdl2::Vec2f( 1.0f ) );
+			break;
+		default :
+			break;
+	}
+}
+
 using ObjectMap = std::unordered_map<InternedString, rdl2::SceneObject *>;
 
 rdl2::SceneObject *convertWalk( const ShaderNetwork::Parameter &outputParameter, const ShaderNetwork *network, const std::string &namePrefix, rdl2::SceneContext &context, ObjectMap &converted )
@@ -129,6 +152,7 @@ rdl2::SceneObject *convertWalk( const ShaderNetwork::Parameter &outputParameter,
 		else if( attribute->isBindable() )
 		{
 			object->setBinding( *attribute, source );
+			setBoundValue( object, *attribute );
 		}
 		else
 		{

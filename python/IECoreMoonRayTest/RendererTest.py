@@ -130,6 +130,36 @@ class RendererTest( GafferTest.TestCase ) :
 		# 36mm aperture with a 35mm lens, expressed with MoonRay's fixed 50mm focal length.
 		self.assertRegex( rdla, r'\["film_width_aperture"\] = 51\.428' )
 
+	def testConnectedParameterValues( self ) :
+
+		# MoonRay multiplies a bound Float or Rgb by its value, so a
+		# connection must replace the value with one.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		material = IECoreScene.ShaderNetwork(
+			shaders = {
+				"m" : IECoreScene.Shader( "DwaBaseMaterial", "moonray:surface", { "albedo" : imath.Color3f( 0 ), "roughness" : 0.0 } ),
+				"c" : IECoreScene.Shader( "CheckerboardMap", "moonray:shader" ),
+			},
+			connections = [
+				( ( "c", "" ), ( "m", "albedo" ) ),
+				( ( "c", "" ), ( "m", "roughness" ) ),
+			],
+			output = ( "m", "out" )
+		)
+		renderer.object(
+			"/sphere", IECoreScene.SpherePrimitive( 1 ),
+			renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material } ) )
+		)
+		renderer.render()
+		del renderer
+
+		rdla = fileName.read_text()
+		self.assertRegex( rdla, r'\["albedo"\] = bind\(CheckerboardMap\("shader:[0-9a-f]+/c"\), Rgb\(1, 1, 1\)\)' )
+		self.assertRegex( rdla, r'\["roughness"\] = bind\(CheckerboardMap\("shader:[0-9a-f]+/c"\), 1\)' )
+
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
 	def testBatchRender( self ) :
 

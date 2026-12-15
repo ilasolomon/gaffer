@@ -403,42 +403,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
 			std::lock_guard<std::mutex> lock( m_mutex );
 
-			const IECoreScene::Camera *camera = samples[0].get();
-			const bool orthographic = camera->getProjection() == "orthographic";
-			rdl2::SceneObject *object = m_context.createSceneObject( orthographic ? "OrthographicCamera" : "PerspectiveCamera", "camera:" + name );
-
-			{
-				rdl2::SceneObject::UpdateGuard guard( object );
-
-				// MoonRay derives the screen window from the film width and offsets
-				// (in mm) and the focal length, with the vertical extent following
-				// the image aspect ratio. Gaffer's frustum is the screen window at a
-				// distance of 1, already fitted to the resolution.
-				const Box2f frustum = camera->frustum();
-				const float focal = orthographic ? 1.0f : 50.0f;
-				const float filmWidth = ( frustum.max.x - frustum.min.x ) * focal;
-				object->set( "film_width_aperture", filmWidth );
-				object->set( "horizontal_film_offset", 0.5f * ( frustum.max.x + frustum.min.x ) * focal );
-				object->set( "vertical_film_offset", 0.5f * ( frustum.max.y + frustum.min.y ) * focal );
-				if( !orthographic )
-				{
-					object->set( "focal", focal );
-				}
-				const V2f clipping = camera->getClippingPlanes();
-				object->set( "near", clipping[0] );
-				object->set( "far", clipping[1] );
-
-				if( !orthographic && camera->getFStop() > 0.0f )
-				{
-					const BoolData *dof = camera->parametersData()->member<BoolData>( "depthOfField" );
-					if( dof && dof->readable() )
-					{
-						msg( Msg::Warning, g_context, "Depth of field is not supported yet" );
-					}
-				}
-			}
-
-			m_cameras[name] = CameraEntry{ object->asA<rdl2::Camera>(), camera->renderResolution() };
+			rdl2::SceneObject *object = createCamera( name, samples[0].get() );
 			return new MoonRayObject( this, object, nullptr );
 		}
 
@@ -609,6 +574,13 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			{
 				camera = &cameraIt->second;
 			}
+			else if( m_cameraName.empty() )
+			{
+				// No camera chosen : render through a default one, as the other renderers do.
+				IECoreScene::CameraPtr defaultCamera = new IECoreScene::Camera;
+				createCamera( "__default", defaultCamera.get() );
+				camera = &m_cameras["__default"];
+			}
 			else
 			{
 				msg( Msg::Warning, g_context, fmt::format( "Camera \"{}\" does not exist", m_cameraName ) );
@@ -657,6 +629,47 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			{
 				buildOutput( name, output.get(), camera );
 			}
+		}
+
+		// Called with `m_mutex` held.
+		rdl2::SceneObject *createCamera( const std::string &name, const IECoreScene::Camera *camera )
+		{
+			const bool orthographic = camera->getProjection() == "orthographic";
+			rdl2::SceneObject *object = m_context.createSceneObject( orthographic ? "OrthographicCamera" : "PerspectiveCamera", "camera:" + name );
+
+			{
+				rdl2::SceneObject::UpdateGuard guard( object );
+
+				// MoonRay derives the screen window from the film width and offsets
+				// (in mm) and the focal length, with the vertical extent following
+				// the image aspect ratio. Gaffer's frustum is the screen window at a
+				// distance of 1, already fitted to the resolution.
+				const Box2f frustum = camera->frustum();
+				const float focal = orthographic ? 1.0f : 50.0f;
+				const float filmWidth = ( frustum.max.x - frustum.min.x ) * focal;
+				object->set( "film_width_aperture", filmWidth );
+				object->set( "horizontal_film_offset", 0.5f * ( frustum.max.x + frustum.min.x ) * focal );
+				object->set( "vertical_film_offset", 0.5f * ( frustum.max.y + frustum.min.y ) * focal );
+				if( !orthographic )
+				{
+					object->set( "focal", focal );
+				}
+				const V2f clipping = camera->getClippingPlanes();
+				object->set( "near", clipping[0] );
+				object->set( "far", clipping[1] );
+
+				if( !orthographic && camera->getFStop() > 0.0f )
+				{
+					const BoolData *dof = camera->parametersData()->member<BoolData>( "depthOfField" );
+					if( dof && dof->readable() )
+					{
+						msg( Msg::Warning, g_context, "Depth of field is not supported yet" );
+					}
+				}
+			}
+
+			m_cameras[name] = CameraEntry{ object->asA<rdl2::Camera>(), camera->renderResolution() };
+			return object;
 		}
 
 		void addRenderOutput( const string &name, const string &fileName, rdl2::Int result, const string &channelName, const CameraEntry *camera )
