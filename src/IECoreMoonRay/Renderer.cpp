@@ -36,6 +36,7 @@
 
 #include "DataAlgo.h"
 #include "GeometryAlgo.h"
+#include "LightAlgo.h"
 #include "ShaderNetworkAlgo.h"
 
 #include "IECoreMoonRay/ClassAlgo.h"
@@ -93,6 +94,7 @@ const InternedString g_surfaceAttributeName( "moonray:surface" );
 const InternedString g_displacementAttributeName( "moonray:displacement" );
 const InternedString g_lightAttributeName( "moonray:light" );
 const InternedString g_lightMuteAttributeName( "light:mute" );
+const InternedString g_usdLightAttributeName( "light" );
 const InternedString g_doubleSidedAttributeName( "doubleSided" );
 
 // Attributes with the "moonray:" prefix, other than shaders, are set on
@@ -169,6 +171,24 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 			{
 				m_lightShader = n;
 			}
+			else if( auto u = attributes->member<const ShaderNetwork>( g_usdLightAttributeName ) )
+			{
+				// USD lights, converted to MoonRay ones.
+				if( const Shader *usdLight = u->outputShader() )
+				{
+					if( ShaderPtr light = LightAlgo::convertUSDLight( usdLight, m_lightCorrection ) )
+					{
+						if( u->size() > 1 )
+						{
+							msg( Msg::Warning, g_context, "Shaders connected to USD lights are not supported yet" );
+						}
+						ShaderNetworkPtr n = new ShaderNetwork;
+						n->addShader( "light", std::move( light ) );
+						n->setOutput( { "light", "" } );
+						m_lightShader = n;
+					}
+				}
+			}
 			if( auto m = attributes->member<const BoolData>( g_lightMuteAttributeName ) )
 			{
 				m_lightMuted = m->readable();
@@ -195,6 +215,8 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		rdl2::Material *surface() const { return m_surface ? m_surface->asA<rdl2::Material>() : nullptr; }
 		rdl2::Displacement *displacement() const { return m_displacement ? m_displacement->asA<rdl2::Displacement>() : nullptr; }
 		const ShaderNetwork *lightShader() const { return m_lightShader.get(); }
+		/// Applied before the light's transform.
+		const M44f &lightCorrection() const { return m_lightCorrection; }
 		bool lightMuted() const { return m_lightMuted; }
 
 		// Called with the lock held.
@@ -247,6 +269,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		rdl2::SceneObject *m_surface = nullptr;
 		rdl2::SceneObject *m_displacement = nullptr;
 		ConstShaderNetworkPtr m_lightShader;
+		M44f m_lightCorrection;
 		bool m_lightMuted = false;
 		rdl2::Int m_sideType = -1;
 		vector<std::pair<string, ConstDataPtr>> m_geometryAttributes;
@@ -279,8 +302,8 @@ class MoonRayObject : public Renderer::ObjectInterface
 
 	public :
 
-		MoonRayObject( MoonRayRenderer *renderer, rdl2::SceneObject *object, GeometryEntry *entry )
-			:	m_renderer( renderer ), m_object( object ), m_entry( entry )
+		MoonRayObject( MoonRayRenderer *renderer, rdl2::SceneObject *object, GeometryEntry *entry, const M44f &correction = M44f() )
+			:	m_renderer( renderer ), m_object( object ), m_entry( entry ), m_correction( correction )
 		{
 		}
 
@@ -305,6 +328,8 @@ class MoonRayObject : public Renderer::ObjectInterface
 		MoonRayRenderer *m_renderer;
 		rdl2::SceneObject *m_object;
 		GeometryEntry *m_entry;
+		/// Applied before the transform.
+		M44f m_correction;
 
 };
 
@@ -416,7 +441,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			const ShaderNetwork *network = moonRayAttributes->lightShader();
 			if( !network || !network->outputShader() )
 			{
-				// Lights for other renderers, or USD lights (not supported yet).
+				// Lights for other renderers.
 				return nullptr;
 			}
 
@@ -452,7 +477,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 
 			m_lights.push_back( light );
-			return new MoonRayObject( this, object, nullptr );
+			return new MoonRayObject( this, object, nullptr, moonRayAttributes->lightCorrection() );
 		}
 
 		ObjectInterfacePtr lightFilter( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
@@ -829,7 +854,7 @@ void MoonRayObject::transform( const Renderer::TransformSamples &samples, const 
 	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
 	rdl2::SceneObject::UpdateGuard guard( m_object );
 	// Motion blur is not supported yet : use the first sample.
-	m_object->set( "node_xform", DataAlgo::convert( samples[0] ) );
+	m_object->set( "node_xform", DataAlgo::convert( m_correction * samples[0] ) );
 }
 
 bool MoonRayObject::attributes( const Renderer::AttributesInterface *attributes )

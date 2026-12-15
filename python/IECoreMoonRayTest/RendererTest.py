@@ -35,6 +35,7 @@
 ##########################################################################
 
 import os
+import re
 import pathlib
 import unittest
 
@@ -159,6 +160,59 @@ class RendererTest( GafferTest.TestCase ) :
 		rdla = fileName.read_text()
 		self.assertRegex( rdla, r'\["albedo"\] = bind\(CheckerboardMap\("shader:[0-9a-f]+/c"\), Rgb\(1, 1, 1\)\)' )
 		self.assertRegex( rdla, r'\["roughness"\] = bind\(CheckerboardMap\("shader:[0-9a-f]+/c"\), 1\)' )
+
+	def testUSDLights( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		def usdLight( type, **parameters ) :
+			return IECore.CompoundObject( {
+				"light" : IECoreScene.ShaderNetwork(
+					shaders = { "l" : IECoreScene.Shader( type, "light", parameters ) },
+					output = ( "l", "out" )
+				)
+			} )
+
+		renderer.light( "/rect", None, renderer.attributes( usdLight( "RectLight", width = 2.0, height = 3.0, intensity = 4.0, exposure = 1.0 ) ) )
+		renderer.light( "/dome", None, renderer.attributes( usdLight( "DomeLight", **{ "texture:file" : "sky.exr" } ) ) )
+		renderer.light( "/spot", None, renderer.attributes( usdLight( "DiskLight", radius = 0.25, **{ "shaping:cone:angle" : 20.0, "shaping:cone:softness" : 0.5 } ) ) )
+		renderer.light( "/wide", None, renderer.attributes( usdLight( "DiskLight", radius = 0.25, **{ "shaping:cone:angle" : 90.0 } ) ) )
+		renderer.light( "/warm", None, renderer.attributes( usdLight( "SphereLight", enableColorTemperature = True, colorTemperature = 3000.0 ) ) )
+		cylinder = renderer.light( "/cylinder", None, renderer.attributes( usdLight( "CylinderLight", length = 5.0 ) ) )
+		cylinder.transform( imath.M44f().translate( imath.V3f( 1, 2, 3 ) ) )
+
+		renderer.render()
+		del renderer
+		rdla = fileName.read_text()
+
+		def block( name ) :
+			start = rdla.index( name )
+			return rdla[start:rdla.index( "}", start )]
+
+		rect = block( 'RectLight("light:/rect")' )
+		for expected in [ '["width"] = 2', '["height"] = 3', '["intensity"] = 4', '["exposure"] = 1', '["normalized"] = false', '["apply_scene_scale"] = false' ] :
+			self.assertIn( expected, rect )
+
+		self.assertIn( '["texture"] = "sky.exr"', block( 'EnvLight("light:/dome")' ) )
+
+		# Cone angles are full angles in MoonRay; softness 0.5 halves the inner one.
+		spot = block( 'SpotLight("light:/spot")' )
+		for expected in [ '["outer_cone_angle"] = 40', '["inner_cone_angle"] = 20', '["lens_radius"] = 0.25' ] :
+			self.assertIn( expected, spot )
+		self.assertIn( 'DiskLight("light:/wide")', rdla )
+
+		# Warm, with the luminance of white.
+		warm = block( 'SphereLight("light:/warm")' )
+		r, g, b = [ float( x ) for x in re.search( r'\["color"\] = Rgb\(([^)]*)\)', warm ).group( 1 ).split( "," ) ]
+		self.assertGreater( r, g )
+		self.assertGreater( g, b )
+		self.assertAlmostEqual( 0.2126 * r + 0.7152 * g + 0.0722 * b, 1, places = 4 )
+
+		# USD's cylinder lies along X, MoonRay's along Y.
+		cylinder = block( 'CylinderLight("light:/cylinder")' )
+		self.assertIn( '["height"] = 5', cylinder )
+		self.assertIn( '["node_xform"] = Mat4(0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1)', cylinder )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
 	def testBatchRender( self ) :
