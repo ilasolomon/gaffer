@@ -39,16 +39,24 @@ import GafferUSD
 from GafferMaterialX import _MaterialXUtils
 import collections
 import functools
+import re
 
 def __usdShaderCreator( shaderName, label ) :
 
-	node = GafferUSD.USDShader( name = label )
+	# Named after the label, without the characters Gaffer doesn't allow in names
+	# (eg. the spaces, and the apostrophe in "d'Eon").
+	name = re.sub( r"[^A-Za-z0-9_]", "", label )
+	if not name or name[0].isdigit() :
+		name = "_" + name
+
+	node = GafferUSD.USDShader( name = name )
 	node.loadShader( shaderName )
 	return node
 
-def appendShaders( menuDefinition, prefix="/MaterialX" ) :
+_MenuItem = collections.namedtuple( "_MenuItem", [ "menuPath", "nodeCreator" ] )
 
-	MenuItem = collections.namedtuple( "MenuItem", [ "menuPath", "nodeCreator" ] )
+def _menuItems() :
+
 	menuItems = []
 
 	for role, labels in _MaterialXUtils.menuShaders.items() :
@@ -60,11 +68,15 @@ def appendShaders( menuDefinition, prefix="/MaterialX" ) :
 			shaderName = _MaterialXUtils.nodeDefNameFromBaseName( label )
 			_label = _MaterialXUtils.labelNames["labels"].get( label, label.capitalize() )
 			menuPath = "{}/{}".format( _role, _label )
-			nodeCreator = functools.partial( __usdShaderCreator, shaderName, _label.replace( " ", "" ) )
+			nodeCreator = functools.partial( __usdShaderCreator, shaderName, _label )
 
-			menuItems.append( MenuItem( menuPath, nodeCreator ) )
+			menuItems.append( _MenuItem( menuPath, nodeCreator ) )
 
-	for menuItem in menuItems :
+	return menuItems
+
+def appendShaders( menuDefinition, prefix="/MaterialX" ) :
+
+	for menuItem in _menuItems() :
 		menuDefinition.append(
 			prefix + "/" + menuItem.menuPath,
 			{

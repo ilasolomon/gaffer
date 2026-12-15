@@ -42,3 +42,4 @@ from .EditMaterialsUITest import EditMaterialsUITest
 from .MaterialXLibraryTest import MaterialXLibraryTest
 from .ResolveMaterialBindingsUITest import ResolveMaterialBindingsUITest
 from .MaterialXWriterUITest import MaterialXWriterUITest
+from .MaterialXAssignUITest import MaterialXAssignUITest

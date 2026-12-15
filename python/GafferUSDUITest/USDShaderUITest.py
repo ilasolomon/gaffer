@@ -124,22 +124,31 @@ class USDShaderUITest( GafferUITest.TestCase ) :
 		) :
 			self.assertIn( path, paths )
 
-		# Every entry loads a MaterialX shader with parameters or outputs.
-		# USDShader can't load matrix parameters yet, so nodes with only
-		# matrix parameters load empty.
+		# Every entry creates a node (named after the label, which must make a valid
+		# name : "d'Eon Hair Absorption From Melanin" didn't), loading a MaterialX
+		# shader with parameters or outputs. USDShader can't load matrix parameters
+		# yet, so nodes with only matrix parameters load empty.
 		matrixOnly = { "ND_invertmatrix_matrix33", "ND_transpose_matrix33" }
-		for labels in _MaterialXUtils.menuShaders.values() :
-			for label in labels :
-				shaderName = _MaterialXUtils.nodeDefNameFromBaseName( label )
-				with self.subTest( shader = shaderName ) :
-					node = GafferUSD.USDShader()
-					with IECore.CapturingMessageHandler() as mh :
-						node.loadShader( shaderName )
-					for m in mh.messages :
-						self.assertRegex( m.message, r'Unable to load parameter ".*" of type "matrix[34]d"' )
-					self.assertEqual( node["name"].getValue(), shaderName )
-					if shaderName not in matrixOnly :
-						self.assertTrue( len( node["parameters"] ) or len( node["out"] ) )
+		menuItems = GafferUSDUI.MaterialXShaderMenu._menuItems()
+		self.assertEqual( len( menuItems ), sum( len( labels ) for labels in _MaterialXUtils.menuShaders.values() ) )
+		for menuItem in menuItems :
+			with self.subTest( menuPath = menuItem.menuPath ) :
+				with IECore.CapturingMessageHandler() as mh :
+					node = menuItem.nodeCreator()
+				for m in mh.messages :
+					self.assertRegex( m.message, r'Unable to load parameter ".*" of type "matrix[34]d"' )
+				self.assertIsInstance( node, GafferUSD.USDShader )
+				self.assertEqual( node.getName(), "".join( c for c in menuItem.menuPath.rpartition( "/" )[2] if c.isalnum() or c == "_" ) )
+				shaderName = node["name"].getValue()
+				self.assertTrue( shaderName.startswith( "ND_" ) )
+				if shaderName not in matrixOnly :
+					self.assertTrue( len( node["parameters"] ) or len( node["out"] ) )
+
+		deon = [ m for m in menuItems if m.menuPath.endswith( "/d'Eon Hair Absorption From Melanin" ) ]
+		self.assertEqual( len( deon ), 1 )
+		node = deon[0].nodeCreator()
+		self.assertEqual( node.getName(), "dEonHairAbsorptionFromMelanin" )
+		self.assertEqual( node["name"].getValue(), "ND_deon_hair_absorption_from_melanin" )
 
 	def testMaterialXSignaturePresets( self ) :
 
