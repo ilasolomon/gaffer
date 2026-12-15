@@ -41,6 +41,7 @@ from . import USDLightUI
 from . import USDMeshLightUI
 from . import _PointInstancerAdaptorUI
 from . import PromotePointInstancesUI
+from . import MaterialPathPlugValueWidget
 from . import MaterialXAssignUI
 from . import EditMaterialUI
 from . import EditMaterialsUI
