@@ -257,6 +257,27 @@ if (
 		stacktrace = traceback.format_exc()
 		IECore.msg( IECore.Msg.Level.Error, "startup/gui/menus.py", "Error loading RenderMan module - \"%s\".\n %s" % ( m, stacktrace ) )
 
+# MoonRay nodes
+
+if (
+	moduleSearchPath.find( "GafferMoonRay" ) and
+	os.environ.get( "GAFFERMOONRAY_HIDE_UI", "" ) != "1"
+) :
+	try :
+
+		import GafferMoonRay
+		import GafferMoonRayUI
+
+		GafferMoonRayUI.MoonRayShaderUI.appendShaders( nodeMenu.definition() )
+
+		nodeMenu.append( "/MoonRay/Options", GafferMoonRay.MoonRayOptions, searchText = "MoonRayOptions" )
+		nodeMenu.append( "/MoonRay/Attributes", GafferMoonRay.MoonRayAttributes, searchText = "MoonRayAttributes" )
+
+	except Exception as m :
+
+		stacktrace = traceback.format_exc()
+		IECore.msg( IECore.Msg.Level.Error, "startup/gui/menus.py", "Error loading MoonRay module - \"%s\".\n %s" % ( m, stacktrace ) )
+
 # Scene nodes
 
 nodeMenu.append( "/Scene/File/Reader", GafferScene.SceneReader, searchText = "SceneReader" )

@@ -1,0 +1,835 @@
+//////////////////////////////////////////////////////////////////////////
+//
+//  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+//
+//  Redistribution and use in source and binary forms, with or without
+//  modification, are permitted provided that the following conditions are
+//  met:
+//
+//      * Redistributions of source code must retain the above
+//        copyright notice, this list of conditions and the following
+//        disclaimer.
+//
+//      * Redistributions in binary form must reproduce the above
+//        copyright notice, this list of conditions and the following
+//        disclaimer in the documentation and/or other materials provided with
+//        the distribution.
+//
+//      * Neither the name of John Haddon nor the names of
+//        any other contributors to this software may be used to endorse or
+//        promote products derived from this software without specific prior
+//        written permission.
+//
+//  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+//  IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+//  THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+//  PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+//  CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+//  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+//  PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+//  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+//  LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+//  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+//  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+//////////////////////////////////////////////////////////////////////////
+
+#include "DataAlgo.h"
+#include "GeometryAlgo.h"
+#include "ShaderNetworkAlgo.h"
+
+#include "IECoreMoonRay/ClassAlgo.h"
+
+#include "GafferScene/Private/IECoreScenePreview/Renderer.h"
+
+#include "IECoreScene/Camera.h"
+#include "IECoreScene/Output.h"
+#include "IECoreScene/ShaderNetwork.h"
+
+#include "IECore/MessageHandler.h"
+#include "IECore/SimpleTypedData.h"
+
+#include "scene_rdl2/scene/rdl2/rdl2.h"
+#include "scene_rdl2/scene/rdl2/RenderOutput.h"
+#include "scene_rdl2/scene/rdl2/Utils.h"
+
+#include "fmt/format.h"
+
+#include <atomic>
+#include <cstdio>
+#include <filesystem>
+#include <mutex>
+#include <unordered_map>
+
+#include <sys/wait.h>
+#include <unistd.h>
+
+using namespace std;
+using namespace Imath;
+using namespace IECore;
+using namespace IECoreScene;
+using namespace IECoreScenePreview;
+using namespace IECoreMoonRay;
+namespace rdl2 = scene_rdl2::rdl2;
+
+//////////////////////////////////////////////////////////////////////////
+// Constants
+//////////////////////////////////////////////////////////////////////////
+
+namespace
+{
+
+const char *g_context = "IECoreMoonRay::Renderer";
+
+const string g_moonRayPrefix = "moonray:";
+
+// Options handled by the Renderer itself rather than set on SceneVariables.
+const InternedString g_cameraOptionName( "camera" );
+const InternedString g_frameOptionName( "frame" );
+const InternedString g_execModeOptionName( "moonray:process:execMode" );
+const InternedString g_threadsOptionName( "moonray:process:threads" );
+
+const InternedString g_surfaceAttributeName( "moonray:surface" );
+const InternedString g_displacementAttributeName( "moonray:displacement" );
+const InternedString g_lightAttributeName( "moonray:light" );
+const InternedString g_lightMuteAttributeName( "light:mute" );
+const InternedString g_doubleSidedAttributeName( "doubleSided" );
+
+// Attributes with the "moonray:" prefix, other than shaders, are set on
+// rdl2 Geometry objects.
+bool isGeometryAttribute( const InternedString &name )
+{
+	const string &s = name.string();
+	return
+		s.size() > g_moonRayPrefix.size() &&
+		s.compare( 0, g_moonRayPrefix.size(), g_moonRayPrefix ) == 0 &&
+		name != g_surfaceAttributeName &&
+		name != g_displacementAttributeName &&
+		name != g_lightAttributeName
+	;
+}
+
+template<typename T>
+T *reportedCast( const IECore::RunTimeTyped *v, const char *type, const InternedString &name )
+{
+	T *t = IECore::runTimeCast<T>( v );
+	if( t )
+	{
+		return t;
+	}
+	IECore::msg( IECore::Msg::Warning, g_context, fmt::format( "Expected {} but got {} for {} \"{}\".", T::staticTypeName(), v->typeName(), type, name.c_str() ) );
+	return nullptr;
+}
+
+bool startsWith( const string &s, const string &prefix )
+{
+	return s.size() >= prefix.size() && s.compare( 0, prefix.size(), prefix ) == 0;
+}
+
+string shellQuote( const string &s )
+{
+	string result = "'";
+	for( char c : s )
+	{
+		if( c == '\'' )
+		{
+			result += "'\\''";
+		}
+		else
+		{
+			result += c;
+		}
+	}
+	return result + "'";
+}
+
+} // namespace
+
+//////////////////////////////////////////////////////////////////////////
+// MoonRayAttributes
+//////////////////////////////////////////////////////////////////////////
+
+namespace
+{
+
+using ShaderCache = std::map<IECore::MurmurHash, rdl2::SceneObject *>;
+
+class MoonRayAttributes : public Renderer::AttributesInterface
+{
+
+	public :
+
+		// Called with the renderer's lock held.
+		MoonRayAttributes( const CompoundObject *attributes, rdl2::SceneContext &context, ShaderCache &shaderCache )
+		{
+			m_surface = convertNetwork( attributes, g_surfaceAttributeName, context, shaderCache );
+			m_displacement = convertNetwork( attributes, g_displacementAttributeName, context, shaderCache );
+
+			if( auto n = attributes->member<const ShaderNetwork>( g_lightAttributeName ) )
+			{
+				m_lightShader = n;
+			}
+			if( auto m = attributes->member<const BoolData>( g_lightMuteAttributeName ) )
+			{
+				m_lightMuted = m->readable();
+			}
+
+			for( const auto &[name, value] : attributes->members() )
+			{
+				if( !isGeometryAttribute( name ) )
+				{
+					continue;
+				}
+				if( auto d = runTimeCast<const Data>( value.get() ) )
+				{
+					m_geometryAttributes.push_back( { name.string().substr( g_moonRayPrefix.size() ), d } );
+				}
+			}
+
+			if( auto d = attributes->member<const BoolData>( g_doubleSidedAttributeName ) )
+			{
+				m_sideType = d->readable() ? rdl2::Geometry::TWO_SIDED : rdl2::Geometry::SINGLE_SIDED;
+			}
+		}
+
+		rdl2::Material *surface() const { return m_surface ? m_surface->asA<rdl2::Material>() : nullptr; }
+		rdl2::Displacement *displacement() const { return m_displacement ? m_displacement->asA<rdl2::Displacement>() : nullptr; }
+		const ShaderNetwork *lightShader() const { return m_lightShader.get(); }
+		bool lightMuted() const { return m_lightMuted; }
+
+		// Called with the lock held.
+		void apply( rdl2::Geometry *geometry ) const
+		{
+			rdl2::SceneObject::UpdateGuard guard( geometry );
+			if( m_sideType >= 0 )
+			{
+				geometry->set( rdl2::Geometry::sSideTypeKey, m_sideType );
+			}
+			for( const auto &[name, value] : m_geometryAttributes )
+			{
+				const rdl2::Attribute *attribute = nullptr;
+				try
+				{
+					attribute = geometry->getSceneClass().getAttribute( name );
+				}
+				catch( ... )
+				{
+				}
+				// Attributes are inherited down the hierarchy, so not every one
+				// applies to every geometry type. Ignore those that don't.
+				if( attribute )
+				{
+					DataAlgo::setAttribute( geometry, *attribute, value.get() );
+				}
+			}
+		}
+
+	private :
+
+		static rdl2::SceneObject *convertNetwork( const CompoundObject *attributes, const InternedString &name, rdl2::SceneContext &context, ShaderCache &shaderCache )
+		{
+			auto network = attributes->member<const ShaderNetwork>( name );
+			if( !network || !network->getOutput() )
+			{
+				return nullptr;
+			}
+			const IECore::MurmurHash h = network->Object::hash();
+			auto it = shaderCache.find( h );
+			if( it != shaderCache.end() )
+			{
+				return it->second;
+			}
+			rdl2::SceneObject *result = ShaderNetworkAlgo::convert( network, "shader:" + h.toString(), context );
+			shaderCache[h] = result;
+			return result;
+		}
+
+		rdl2::SceneObject *m_surface = nullptr;
+		rdl2::SceneObject *m_displacement = nullptr;
+		ConstShaderNetworkPtr m_lightShader;
+		bool m_lightMuted = false;
+		rdl2::Int m_sideType = -1;
+		vector<std::pair<string, ConstDataPtr>> m_geometryAttributes;
+
+};
+
+IE_CORE_DECLAREPTR( MoonRayAttributes )
+
+} // namespace
+
+//////////////////////////////////////////////////////////////////////////
+// MoonRayRenderer
+//////////////////////////////////////////////////////////////////////////
+
+namespace
+{
+
+class MoonRayRenderer;
+
+// State shared by a geometry and the renderer. Objects outlive their
+// ObjectInterface in batch renders, so the renderer owns this.
+struct GeometryEntry
+{
+	rdl2::Geometry *geometry = nullptr;
+	ConstMoonRayAttributesPtr attributes;
+};
+
+class MoonRayObject : public Renderer::ObjectInterface
+{
+
+	public :
+
+		MoonRayObject( MoonRayRenderer *renderer, rdl2::SceneObject *object, GeometryEntry *entry )
+			:	m_renderer( renderer ), m_object( object ), m_entry( entry )
+		{
+		}
+
+		void transform( const Renderer::TransformSamples &samples, const Renderer::SampleTimes &times ) override;
+		bool attributes( const Renderer::AttributesInterface *attributes ) override;
+
+		void link( const IECore::InternedString &type, const Renderer::ConstObjectSetPtr &objects ) override
+		{
+			// Light linking is not supported yet : every object sees every light.
+		}
+
+		void assignID( uint32_t id ) override
+		{
+		}
+
+		void assignInstanceID( uint32_t id ) override
+		{
+		}
+
+	private :
+
+		MoonRayRenderer *m_renderer;
+		rdl2::SceneObject *m_object;
+		GeometryEntry *m_entry;
+
+};
+
+class MoonRayRenderer final : public IECoreScenePreview::Renderer
+{
+
+	public :
+
+		struct CameraEntry
+		{
+			rdl2::Camera *camera = nullptr;
+			V2i resolution;
+		};
+
+		MoonRayRenderer( RenderType renderType, const std::string &fileName, const IECore::MessageHandlerPtr &messageHandler )
+			:	m_renderType( renderType ), m_fileName( fileName ), m_messageHandler( messageHandler )
+		{
+			if( renderType == Interactive )
+			{
+				throw IECore::Exception( "MoonRay interactive rendering is not supported yet" );
+			}
+			m_context.setProxyModeEnabled( true );
+			m_context.setDsoPath( ClassAlgo::dsoPath() );
+		}
+
+		~MoonRayRenderer() override
+		{
+		}
+
+		IECore::InternedString name() const override
+		{
+			return "MoonRay";
+		}
+
+		void option( const IECore::InternedString &name, const IECore::Object *value ) override
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			std::lock_guard<std::mutex> lock( m_mutex );
+
+			if( name == g_cameraOptionName )
+			{
+				if( value )
+				{
+					if( auto d = reportedCast<const StringData>( value, "option", name ) )
+					{
+						m_cameraName = d->readable();
+					}
+				}
+				else
+				{
+					m_cameraName.clear();
+				}
+				return;
+			}
+
+			if( name == g_frameOptionName || startsWith( name.string(), g_moonRayPrefix ) )
+			{
+				if( value )
+				{
+					m_options[name] = value;
+				}
+				else
+				{
+					m_options.erase( name );
+				}
+				return;
+			}
+
+			// Options for other renderers, and renderer-agnostic options
+			// we don't support yet, are ignored.
+		}
+
+		void output( const IECore::InternedString &name, const IECoreScene::Output *output ) override
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			std::lock_guard<std::mutex> lock( m_mutex );
+			if( output )
+			{
+				m_outputs[name] = output;
+			}
+			else
+			{
+				m_outputs.erase( name );
+			}
+		}
+
+		Renderer::AttributesInterfacePtr attributes( const IECore::CompoundObject *attributes ) override
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			std::lock_guard<std::mutex> lock( m_mutex );
+			return new MoonRayAttributes( attributes, m_context, m_shaderCache );
+		}
+
+		ObjectInterfacePtr camera( const std::string &name, const CameraSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			std::lock_guard<std::mutex> lock( m_mutex );
+
+			const IECoreScene::Camera *camera = samples[0].get();
+			const bool orthographic = camera->getProjection() == "orthographic";
+			rdl2::SceneObject *object = m_context.createSceneObject( orthographic ? "OrthographicCamera" : "PerspectiveCamera", "camera:" + name );
+
+			{
+				rdl2::SceneObject::UpdateGuard guard( object );
+
+				// MoonRay derives the screen window from the film width and offsets
+				// (in mm) and the focal length, with the vertical extent following
+				// the image aspect ratio. Gaffer's frustum is the screen window at a
+				// distance of 1, already fitted to the resolution.
+				const Box2f frustum = camera->frustum();
+				const float focal = orthographic ? 1.0f : 50.0f;
+				const float filmWidth = ( frustum.max.x - frustum.min.x ) * focal;
+				object->set( "film_width_aperture", filmWidth );
+				object->set( "horizontal_film_offset", 0.5f * ( frustum.max.x + frustum.min.x ) * focal );
+				object->set( "vertical_film_offset", 0.5f * ( frustum.max.y + frustum.min.y ) * focal );
+				if( !orthographic )
+				{
+					object->set( "focal", focal );
+				}
+				const V2f clipping = camera->getClippingPlanes();
+				object->set( "near", clipping[0] );
+				object->set( "far", clipping[1] );
+
+				if( !orthographic && camera->getFStop() > 0.0f )
+				{
+					const BoolData *dof = camera->parametersData()->member<BoolData>( "depthOfField" );
+					if( dof && dof->readable() )
+					{
+						msg( Msg::Warning, g_context, "Depth of field is not supported yet" );
+					}
+				}
+			}
+
+			m_cameras[name] = CameraEntry{ object->asA<rdl2::Camera>(), camera->renderResolution() };
+			return new MoonRayObject( this, object, nullptr );
+		}
+
+		ObjectInterfacePtr light( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			std::lock_guard<std::mutex> lock( m_mutex );
+
+			auto moonRayAttributes = static_cast<const MoonRayAttributes *>( attributes );
+			const ShaderNetwork *network = moonRayAttributes->lightShader();
+			if( !network || !network->outputShader() )
+			{
+				// Lights for other renderers, or USD lights (not supported yet).
+				return nullptr;
+			}
+
+			const Shader *shader = network->outputShader();
+			rdl2::SceneObject *object = nullptr;
+			try
+			{
+				object = m_context.createSceneObject( shader->getName(), "light:" + name );
+			}
+			catch( const std::exception &e )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Can't create light \"{}\" of type \"{}\" : {}", name, shader->getName(), e.what() ) );
+				return nullptr;
+			}
+			rdl2::Light *light = object->asA<rdl2::Light>();
+			if( !light )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "\"{}\" is not a MoonRay light type", shader->getName() ) );
+				return nullptr;
+			}
+
+			{
+				rdl2::SceneObject::UpdateGuard guard( object );
+				ShaderNetworkAlgo::setParameters( object, shader );
+				if( moonRayAttributes->lightMuted() )
+				{
+					object->set( "on", false );
+				}
+			}
+			if( network->size() > 1 )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Light \"{}\" : shaders connected to lights are not supported yet", name ) );
+			}
+
+			m_lights.push_back( light );
+			return new MoonRayObject( this, object, nullptr );
+		}
+
+		ObjectInterfacePtr lightFilter( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
+		{
+			return nullptr;
+		}
+
+		ObjectInterfacePtr object( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			if( !GeometryAlgo::canConvert( samples[0].get() ) )
+			{
+				return nullptr;
+			}
+
+			std::lock_guard<std::mutex> lock( m_mutex );
+			rdl2::Geometry *geometry = GeometryAlgo::convert( samples[0].get(), "geometry:" + name, m_context );
+			if( !geometry )
+			{
+				return nullptr;
+			}
+
+			m_geometry.push_back( std::make_unique<GeometryEntry>() );
+			GeometryEntry *entry = m_geometry.back().get();
+			entry->geometry = geometry;
+			entry->attributes = static_cast<const MoonRayAttributes *>( attributes );
+			entry->attributes->apply( geometry );
+
+			return new MoonRayObject( this, geometry, entry );
+		}
+
+		void render() override
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			std::lock_guard<std::mutex> lock( m_mutex );
+
+			buildScene();
+
+			if( m_renderType == SceneDescription )
+			{
+				rdl2::writeSceneToFile( m_context, m_fileName, /* deltaEncoding = */ false, /* skipDefaults = */ true );
+				return;
+			}
+
+			renderBatch();
+		}
+
+		void pause() override
+		{
+		}
+
+		// Used by MoonRayObject.
+		std::mutex &mutex()
+		{
+			return m_mutex;
+		}
+
+	private :
+
+		rdl2::SceneObject *createOrGet( const string &className, const string &name )
+		{
+			if( m_context.sceneObjectExists( name ) )
+			{
+				return m_context.getSceneObject( name );
+			}
+			return m_context.createSceneObject( className, name );
+		}
+
+		// Called with the lock held.
+		void buildScene()
+		{
+			// Lights and assignments
+			// ======================
+
+			auto lightSet = createOrGet( "LightSet", "__lightSet" )->asA<rdl2::LightSet>();
+			{
+				rdl2::SceneObject::UpdateGuard guard( lightSet );
+				lightSet->clear();
+				for( auto light : m_lights )
+				{
+					lightSet->add( light );
+				}
+			}
+
+			// MoonRay only loads geometry that belongs to a GeometrySet.
+			auto geometrySet = createOrGet( "GeometrySet", "__geometrySet" )->asA<rdl2::GeometrySet>();
+			{
+				rdl2::SceneObject::UpdateGuard guard( geometrySet );
+				geometrySet->clear();
+				for( const auto &entry : m_geometry )
+				{
+					geometrySet->add( entry->geometry );
+				}
+			}
+
+			auto defaultMaterial = createOrGet( "DwaBaseMaterial", "__defaultMaterial" )->asA<rdl2::Material>();
+
+			auto layer = createOrGet( "Layer", "__layer" )->asA<rdl2::Layer>();
+			{
+				rdl2::SceneObject::UpdateGuard guard( layer );
+				layer->clear();
+				for( const auto &entry : m_geometry )
+				{
+					rdl2::LayerAssignment assignment;
+					rdl2::Material *surface = entry->attributes ? entry->attributes->surface() : nullptr;
+					assignment.mMaterial = surface ? surface : defaultMaterial;
+					assignment.mLightSet = lightSet;
+					assignment.mDisplacement = entry->attributes ? entry->attributes->displacement() : nullptr;
+					layer->assign( entry->geometry, "", assignment );
+				}
+			}
+
+			// Camera
+			// ======
+
+			const CameraEntry *camera = nullptr;
+			auto cameraIt = m_cameras.find( m_cameraName );
+			if( cameraIt != m_cameras.end() )
+			{
+				camera = &cameraIt->second;
+			}
+			else
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Camera \"{}\" does not exist", m_cameraName ) );
+			}
+
+			// SceneVariables
+			// ==============
+
+			rdl2::SceneVariables &sceneVariables = m_context.getSceneVariables();
+			{
+				rdl2::SceneObject::UpdateGuard guard( &sceneVariables );
+				sceneVariables.set( "layer", static_cast<rdl2::SceneObject *>( layer ) );
+				if( camera )
+				{
+					sceneVariables.set( "camera", static_cast<rdl2::SceneObject *>( camera->camera ) );
+					sceneVariables.set( "image_width", rdl2::Int( camera->resolution.x ) );
+					sceneVariables.set( "image_height", rdl2::Int( camera->resolution.y ) );
+				}
+
+				for( const auto &[name, value] : m_options )
+				{
+					if( name == g_execModeOptionName || name == g_threadsOptionName )
+					{
+						continue;
+					}
+					auto data = reportedCast<const Data>( value.get(), "option", name );
+					if( !data )
+					{
+						continue;
+					}
+					if( name == g_frameOptionName )
+					{
+						DataAlgo::setAttribute( &sceneVariables, "frame", data );
+					}
+					else
+					{
+						DataAlgo::setAttribute( &sceneVariables, name.string().substr( g_moonRayPrefix.size() ), data );
+					}
+				}
+			}
+
+			// Outputs
+			// =======
+
+			for( const auto &[name, output] : m_outputs )
+			{
+				buildOutput( name, output.get(), camera );
+			}
+		}
+
+		void addRenderOutput( const string &name, const string &fileName, rdl2::Int result, const string &channelName, const CameraEntry *camera )
+		{
+			rdl2::SceneObject *object = createOrGet( "RenderOutput", "output:" + name );
+			rdl2::SceneObject::UpdateGuard guard( object );
+			object->set( "file_name", fileName );
+			object->set( "result", result );
+			object->set( "channel_name", channelName );
+			if( camera )
+			{
+				object->set( "camera", static_cast<rdl2::SceneObject *>( camera->camera ) );
+			}
+		}
+
+		void buildOutput( const InternedString &name, const IECoreScene::Output *output, const CameraEntry *camera )
+		{
+			if( output->getType() == "ieDisplay" )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Output \"{}\" : rendering to Gaffer's viewer is not supported yet, only to files", name.string() ) );
+				return;
+			}
+
+			const string &data = output->getData();
+			const string fileName = output->getName();
+			if( data == "rgba" )
+			{
+				addRenderOutput( name.string() + ":beauty", fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera );
+				addRenderOutput( name.string() + ":alpha", fileName, rdl2::RenderOutput::RESULT_ALPHA, "A", camera );
+			}
+			else if( data == "rgb" )
+			{
+				addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera );
+			}
+			else if( data == "z" || data == "float Z" )
+			{
+				addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_DEPTH, "Z", camera );
+			}
+			else
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Output \"{}\" : data \"{}\" is not supported yet", name.string(), data ) );
+			}
+		}
+
+		// Called with the lock held.
+		void renderBatch()
+		{
+			static std::atomic<int> g_count( 0 );
+			const std::filesystem::path scenePath =
+				std::filesystem::temp_directory_path() /
+				fmt::format( "gaffermoonray-{}-{}.rdlb", getpid(), g_count++ )
+			;
+			rdl2::writeSceneToFile( m_context, scenePath.string(), false, true );
+
+			string command = "moonray";
+			if( const char *c = getenv( "GAFFERMOONRAY_MOONRAY" ) )
+			{
+				if( *c )
+				{
+					command = c;
+				}
+			}
+			// MoonRay always writes the beauty to `-out` (default "scene.exr" in the
+			// working directory) as well as to the RenderOutputs : send it to a
+			// temporary file instead.
+			std::filesystem::path defaultOutputPath = scenePath;
+			defaultOutputPath.replace_extension( ".exr" );
+			command = shellQuote( command ) + " -in " + shellQuote( scenePath.string() ) + " -out " + shellQuote( defaultOutputPath.string() ) + " -info";
+
+			auto execMode = m_options.find( g_execModeOptionName );
+			if( execMode != m_options.end() )
+			{
+				if( auto d = runTimeCast<const StringData>( execMode->second.get() ) )
+				{
+					if( !d->readable().empty() )
+					{
+						command += " -exec_mode " + shellQuote( d->readable() );
+					}
+				}
+			}
+			auto threads = m_options.find( g_threadsOptionName );
+			if( threads != m_options.end() )
+			{
+				if( auto d = runTimeCast<const IntData>( threads->second.get() ) )
+				{
+					if( d->readable() > 0 )
+					{
+						command += fmt::format( " -threads {}", d->readable() );
+					}
+				}
+			}
+			command += " 2>&1";
+
+			msg( Msg::Info, g_context, "Running : " + command );
+
+			FILE *pipe = popen( command.c_str(), "r" );
+			if( !pipe )
+			{
+				throw IECore::Exception( "Failed to run MoonRay : " + command );
+			}
+			char buffer[4096];
+			string line;
+			while( fgets( buffer, sizeof( buffer ), pipe ) )
+			{
+				line = buffer;
+				while( !line.empty() && ( line.back() == '\n' || line.back() == '\r' ) )
+				{
+					line.pop_back();
+				}
+				if( !line.empty() )
+				{
+					msg( Msg::Info, "MoonRay", line );
+				}
+			}
+			const int status = pclose( pipe );
+
+			std::error_code ec;
+			std::filesystem::remove( defaultOutputPath, ec );
+			if( !getenv( "GAFFERMOONRAY_KEEP_SCENE" ) )
+			{
+				std::filesystem::remove( scenePath, ec );
+			}
+			else
+			{
+				msg( Msg::Info, g_context, "Kept scene : " + scenePath.string() );
+			}
+
+			if( status == -1 || !WIFEXITED( status ) || WEXITSTATUS( status ) != 0 )
+			{
+				throw IECore::Exception( fmt::format( "MoonRay failed (status {}) : {}", status, command ) );
+			}
+		}
+
+		const RenderType m_renderType;
+		const std::string m_fileName;
+		IECore::MessageHandlerPtr m_messageHandler;
+
+		std::mutex m_mutex;
+		rdl2::SceneContext m_context;
+
+		std::string m_cameraName;
+		std::map<InternedString, ConstObjectPtr> m_options;
+		std::map<InternedString, ConstOutputPtr> m_outputs;
+		std::unordered_map<string, CameraEntry> m_cameras;
+		vector<rdl2::Light *> m_lights;
+		vector<std::unique_ptr<GeometryEntry>> m_geometry;
+		ShaderCache m_shaderCache;
+
+		static Renderer::TypeDescription<MoonRayRenderer> g_typeDescription;
+
+};
+
+Renderer::TypeDescription<MoonRayRenderer> MoonRayRenderer::g_typeDescription( "MoonRay" );
+
+void MoonRayObject::transform( const Renderer::TransformSamples &samples, const Renderer::SampleTimes &times )
+{
+	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
+	rdl2::SceneObject::UpdateGuard guard( m_object );
+	// Motion blur is not supported yet : use the first sample.
+	m_object->set( "node_xform", DataAlgo::convert( samples[0] ) );
+}
+
+bool MoonRayObject::attributes( const Renderer::AttributesInterface *attributes )
+{
+	if( !m_entry )
+	{
+		// Cameras and lights : edits need a new object.
+		return false;
+	}
+	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
+	m_entry->attributes = static_cast<const MoonRayAttributes *>( attributes );
+	m_entry->attributes->apply( m_entry->geometry );
+	return true;
+}
+
+} // namespace
