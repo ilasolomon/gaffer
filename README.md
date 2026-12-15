@@ -116,7 +116,7 @@ conflict resolutions), and the later commits build on it.
   specification defines. NVIDIA's Lion renders like Cycles (object mean within 2%; its gold alone is
   about 13% darker). Differences : Lama's sheen model differs from both of MaterialX's; anisotropic roughness and `thinfilm_thickness` are ignored with
   a warning; constant colour weights (`multiply` by a `color3`) are averaged, connected ones ignored. Other BSDFs
-  (`burley_diffuse_bsdf`, `chiang_hair_bsdf`, ...) are left out with a warning.
+  (`burley_diffuse_bsdf`, ...) are left out with a warning.
 - `mtlx:displacement` is used as displacement in Cycles and Arnold. It was a surface shader fallback in
   Cycles and ignored in Arnold. `displacement` nodes are converted to each renderer's own : Cycles'
   `displacement` (float, along the normal) and `vector_displacement` (vector3, in tangent space, with
@@ -133,6 +133,20 @@ conflict resolutions), and the later commits build on it.
   `mix_closure`. MaterialX 1.39.4 has no OSL implementation of `volume` and `absorption_vdf`, and
   implements `anisotropic_vdf` with an OSL closure Cycles doesn't provide. EDFs such as `uniform_edf`
   stay MaterialX OSL shaders and emit in volumes. `multiply_vdf` isn't supported.
+- MaterialX hair (`chiang_hair_bsdf`) renders in Cycles and RenderMan, converted at render time to the
+  same model in each : Cycles' `principled_hair_bsdf` (Chiang, absorption coefficient) and Lama's
+  `LamaHairChiang`. It rendered black in Cycles (whose OSL lacks the `chiang_hair_bsdf` closure) and was
+  left out in RenderMan. MaterialX gives each lobe's roughness as the variance and scale that
+  `chiang_hair_roughness` computes; both renderers take the roughness itself, so the mapping is inverted.
+  Lama takes the hair colour instead of the absorption (converted with the inverse of
+  `chiang_hair_absorption_from_color`, by MaterialX nodes when connected), tilts the cuticle the other way
+  and limits it to 10 degrees. Not supported, with a warning : lobe tints and TT/TRT roughness other than
+  `chiang_hair_roughness`'s default scales in Cycles, a `tint_TRT` other than `tint_TT` in RenderMan, and
+  roughness inputs other than a `chiang_hair_roughness` with constant inputs in both. Rendered with Cycles,
+  the MaterialX network matches the equivalent native `principled_hair_bsdf`.
+- The MaterialX hair helpers `deon_hair_absorption_from_melanin`, `chiang_hair_absorption_from_color` and
+  `chiang_hair_roughness` work in OSL (every renderer). MaterialX 1.39.4's OSL versions are stubs returning
+  a constant or zeros; Gaffer's (`materialX/gaffer/genosl`) port the GLSL ones.
 - MaterialX volumes render in Arnold, and MaterialX `uniform_edf` emission works there. Arnold doesn't
   provide the `anisotropic_vdf()` and `uniform_edf()` OSL closures that the MaterialX OSL shaders call
   (its own `stdosl.h` defines them as functions), and OSL's `getattribute()` doesn't see volume grids.

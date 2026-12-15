@@ -2336,6 +2336,138 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertLess( render( 0.0 ).r, 0.1 )
 		self.assertGreater( render( 1.0 ).r, 0.7 )
 
+	def testMaterialXHair( self ) :
+
+		# Cycles' OSL doesn't provide the `chiang_hair_bsdf` closure, so the node is
+		# converted to Cycles' `principled_hair_bsdf` (Chiang model), and should render
+		# as that does with the equivalent parameters.
+
+		def render( attributeName, network ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 16, 16 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "hair.exr"
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			# A sheet of overlapping vertical strands, covering the frame.
+			numCurves = 100
+			curves = IECoreScene.CurvesPrimitive(
+				IECore.IntVectorData( [ 2 ] * numCurves ), IECore.CubicBasisf.linear(), False,
+				IECore.V3fVectorData( [ imath.V3f( -1 + 2 * i / ( numCurves - 1 ), y, 0 ) for i in range( numCurves ) for y in ( -1, 1 ) ] )
+			)
+			curves["width"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.Constant, IECore.FloatData( 0.04 ) )
+
+			with IECore.CapturingMessageHandler() as mh :
+				hair = renderer.object( "/hair", curves, renderer.attributes( IECore.CompoundObject( { attributeName : network } ) ) )
+			hair.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+			# Lit from above, so that the cuticle tilt changes the result.
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "light" : IECoreScene.Shader( "distant_light", "cycles:light", { "exposure" : 2.0 } ) },
+						output = "light"
+					)
+				} ) )
+			)
+			light.transform( imath.M44f().rotate( imath.V3f( -math.pi / 3, 0, 0 ) ) )
+
+			renderer.render()
+			del hair, light, renderer
+
+			image = OpenImageIO.ImageBuf( str( fileName ) )
+			average = OpenImageIO.ImageBufAlgo.computePixelStats( image ).avg
+			return imath.Color3f( *average[:3] ), [ m for m in mh.messages if m.level <= IECore.Msg.Level.Warning ]
+
+		def mtlxHair( absorption, cuticleAngle = 0.5, roughness = True, tint = None ) :
+
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_surface", "mtlx:surface" ),
+				"hair" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "mtlx:shader", { "cuticle_angle" : cuticleAngle, "ior" : 1.55 } ),
+			}
+			connections = [ ( ( "hair", "out" ), ( "surface", "bsdf" ) ) ]
+			if isinstance( absorption, IECoreScene.Shader ) :
+				shaders["absorption"] = absorption
+				connections.append( ( ( "absorption", "absorption" ), ( "hair", "absorption_coefficient" ) ) )
+			else :
+				shaders["hair"].parameters["absorption_coefficient"] = IECore.V3fData( absorption )
+			if roughness :
+				shaders["roughness"] = IECoreScene.Shader( "ND_chiang_hair_roughness", "mtlx:shader", { "longitudinal" : 0.2, "azimuthal" : 0.3 } )
+				for lobe in ( "R", "TT", "TRT" ) :
+					connections.append( ( ( "roughness", "roughness_" + lobe ), ( "hair", "roughness_" + lobe ) ) )
+			if tint is not None :
+				shaders["hair"].parameters["tint_R"] = IECore.Color3fData( tint )
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = ( "surface", "out" ) )
+
+		def cyclesHair( absorption, offset = 0.0 ) :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"hair" : IECoreScene.Shader(
+						"principled_hair_bsdf", "cycles:surface",
+						{
+							"model" : "Chiang", "parametrization" : "Absorption coefficient",
+							"absorption_coefficient" : absorption, "roughness" : 0.2, "radial_roughness" : 0.3,
+							"offset" : offset, "ior" : 1.55,
+						}
+					),
+				},
+				output = "hair",
+			)
+
+		# Constant absorption, and roughness from `chiang_hair_roughness`, which
+		# Cycles applies the same way.
+
+		absorption = imath.V3f( 0.5, 1.0, 2.0 )
+		mtlx, messages = render( "mtlx:surface", mtlxHair( absorption ) )
+		self.assertEqual( [ m.message for m in messages ], [] )
+		cycles, messages = render( "cycles:surface", cyclesHair( absorption ) )
+		self.assertGreater( mtlx.r, mtlx.g )
+		self.assertGreater( mtlx.g, mtlx.b )
+		for i in range( 3 ) :
+			self.assertAlmostEqual( mtlx[i], cycles[i], delta = 0.01 )
+
+		# `cuticle_angle` maps [0, 1] to a tilt of [-pi/2, pi/2] radians, which
+		# is Cycles' `offset`.
+
+		mtlx, messages = render( "mtlx:surface", mtlxHair( absorption, cuticleAngle = 0.55 ) )
+		cycles, messages = render( "cycles:surface", cyclesHair( absorption, offset = 0.05 * math.pi ) )
+		for i in range( 3 ) :
+			self.assertAlmostEqual( mtlx[i], cycles[i], delta = 0.01 )
+
+		# Absorption from `deon_hair_absorption_from_melanin`, whose OSL implementation
+		# in MaterialX 1.39.4 ignores its inputs.
+
+		melanin = -math.log( 1 - 0.6 )
+		eumelanin, pheomelanin = melanin * 0.5, melanin * 0.5
+		absorption = imath.V3f( *[ eumelanin * e + pheomelanin * p for e, p in zip( ( 0.419, 0.697, 1.37 ), ( 0.187, 0.4, 1.05 ) ) ] )
+		mtlx, messages = render(
+			"mtlx:surface",
+			mtlxHair( IECoreScene.Shader( "ND_deon_hair_absorption_from_melanin", "mtlx:shader", { "melanin_concentration" : 0.6, "melanin_redness" : 0.5 } ) )
+		)
+		cycles, messages = render( "cycles:surface", cyclesHair( absorption ) )
+		for i in range( 3 ) :
+			self.assertAlmostEqual( mtlx[i], cycles[i], delta = 0.01 )
+
+		# What Cycles can't represent is reported.
+
+		mtlx, messages = render( "mtlx:surface", mtlxHair( absorption, roughness = False, tint = imath.Color3f( 1, 0, 0 ) ) )
+		self.assertEqual( len( messages ), 2 )
+		self.assertIn( "Separate TT and TRT roughness", messages[0].message )
+		self.assertIn( "Tinting", messages[1].message )
+
 	def testMaterialXDisplacement( self ) :
 
 		# `mtlx:displacement` is converted to Cycles' own `displacement` and

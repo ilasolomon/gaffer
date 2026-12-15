@@ -1,0 +1,19 @@
+// Gaffer implementation of the MaterialX `deon_hair_absorption_from_melanin` node.
+// MaterialX 1.39.4 implements it for OSL as `vector(1.0)`, ignoring its inputs.
+// Ported from MaterialX's GLSL implementation (`pbrlib/genglsl/mx_chiang_hair_bsdf.glsl`,
+// Apache License 2.0). See d'Eon et al. 2011, https://eugenedeon.com/pdfs/egsrhair.pdf.
+
+void mx_deon_hair_absorption_from_melanin(
+    float melanin_concentration,
+    float melanin_redness,
+    color eumelanin_color,
+    color pheomelanin_color,
+    output vector absorption
+)
+{
+    float melanin = -log( max( 1.0 - melanin_concentration, 0.0001 ) );
+    float eumelanin = melanin * ( 1.0 - melanin_redness );
+    float pheomelanin = melanin * melanin_redness;
+    color sigma = eumelanin * -log( eumelanin_color ) + pheomelanin * -log( pheomelanin_color );
+    absorption = max( vector( sigma[0], sigma[1], sigma[2] ), vector( 0.0 ) );
+}

@@ -695,6 +695,10 @@ const std::vector<std::pair<std::string, std::string>> g_gafferOSLImplementation
 	{ "IM_subsurface_bsdf_genosl", "gaffer/genosl/mx_subsurface_bsdf.osl" },
 	// Implemented inline by MaterialX with the renderer's `I`, which renderers define differently.
 	{ "IM_viewdirection_vector3_genosl", "gaffer/genosl/mx_viewdirection_vector3.osl" },
+	// MaterialX 1.39.4 has only stubs for these in OSL (constant or zero outputs).
+	{ "IM_deon_hair_absorption_from_melanin_genosl", "gaffer/genosl/mx_deon_hair_absorption_from_melanin.osl" },
+	{ "IM_chiang_hair_absorption_from_color_genosl", "gaffer/genosl/mx_chiang_hair_absorption_from_color.osl" },
+	{ "IM_chiang_hair_roughness_genosl", "gaffer/genosl/mx_chiang_hair_roughness.osl" },
 };
 
 const InternedString g_fileColorspaceParameterName( "file_colorspace" );

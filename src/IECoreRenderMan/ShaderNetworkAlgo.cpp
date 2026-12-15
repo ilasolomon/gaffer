@@ -50,6 +50,8 @@
 
 #include "OSL/oslquery.h"
 
+#include "Imath/ImathFun.h"
+
 #include "boost/algorithm/string.hpp"
 #include "boost/algorithm/string/predicate.hpp"
 #include "boost/container/flat_map.hpp"
@@ -2326,6 +2328,82 @@ const InternedString g_transmissionTint( "transmissionTint" );
 const InternedString g_weight1( "weight1" );
 const InternedString g_weight2( "weight2" );
 
+// `chiang_hair_bsdf` and `LamaHairChiang`.
+const InternedString g_absorptionCoefficient( "absorption_coefficient" );
+const InternedString g_azimuthal( "azimuthal" );
+const InternedString g_azRoughness( "azRoughness" );
+const InternedString g_colorR( "colorR" );
+const InternedString g_colorTT( "colorTT" );
+const InternedString g_colorTintTT( "colorTintTT" );
+const InternedString g_curveDirection( "curve_direction" );
+const InternedString g_cuticleAngle( "cuticle_angle" );
+const InternedString g_hairIOR( "IOR" );
+const InternedString g_longitudinal( "longitudinal" );
+const InternedString g_ltRoughnessR( "ltRoughnessR" );
+const InternedString g_ltRoughnessTT( "ltRoughnessTT" );
+const InternedString g_ltRoughnessTRT( "ltRoughnessTRT" );
+const InternedString g_offset( "offset" );
+const InternedString g_remapColorTT( "remapColorTT" );
+const InternedString g_scaleTT( "scale_TT" );
+const InternedString g_scaleTRT( "scale_TRT" );
+const InternedString g_textureNormal( "textureNormal" );
+const InternedString g_textureTangent( "textureTangent" );
+const InternedString g_tintR( "tint_R" );
+const InternedString g_tintTT( "tint_TT" );
+const InternedString g_tintTRT( "tint_TRT" );
+const InternedString g_hairRoughness[3] = { "roughness_R", "roughness_TT", "roughness_TRT" };
+const V2f g_hairRoughnessDefaults[3] = { V2f( 0.1f ), V2f( 0.05f ), V2f( 0.2f ) };
+
+// MaterialX's `chiang_hair_bsdf` takes, for each lobe, the longitudinal variance and the
+// azimuthal scale, which `chiang_hair_roughness` computes from the artist-facing
+// roughnesses with these functions (Chiang et al. 2016, equations 7 and 8). Lama takes
+// the artist-facing roughnesses.
+
+float hairLongitudinalVariance( float roughness )
+{
+	roughness = std::clamp( roughness, 0.001f, 1.0f );
+	const float x = 0.726f * roughness + 0.812f * roughness * roughness + 3.7f * std::pow( roughness, 20.0f );
+	return x * x;
+}
+
+float hairAzimuthalScale( float roughness )
+{
+	roughness = std::clamp( roughness, 0.001f, 1.0f );
+	return 0.265f * roughness + 1.194f * roughness * roughness + 5.372f * std::pow( roughness, 22.0f );
+}
+
+// Inverts one of the two functions above, which increase monotonically over [0.001, 1].
+template<typename F>
+float hairRoughnessFrom( F mapping, float value )
+{
+	float low = 0.001f;
+	float high = 1.0f;
+	if( value <= mapping( low ) )
+	{
+		return low;
+	}
+	if( value >= mapping( high ) )
+	{
+		return high;
+	}
+	for( int i = 0; i < 40; ++i )
+	{
+		const float middle = 0.5f * ( low + high );
+		( mapping( middle ) < value ? low : high ) = middle;
+	}
+	return 0.5f * ( low + high );
+}
+
+// The factor in `chiang_hair_absorption_from_color` (Chiang et al. 2016, equation 9),
+// which gives the absorption for a colour C as ( log( C ) / factor )².
+float hairColorFactor( float azimuthalRoughness )
+{
+	const float b = azimuthalRoughness;
+	const float b2 = b * b;
+	const float b4 = b2 * b2;
+	return 5.969f - 0.215f * b + 2.532f * b2 - 10.73f * b2 * b + 5.574f * b4 + 0.245f * b4 * b;
+}
+
 // The MaterialX nodes converted to Lama.
 const std::unordered_set<std::string> g_closureNodes = {
 	"ND_oren_nayar_diffuse_bsdf",
@@ -2335,6 +2413,7 @@ const std::unordered_set<std::string> g_closureNodes = {
 	"ND_generalized_schlick_bsdf",
 	"ND_subsurface_bsdf",
 	"ND_translucent_bsdf",
+	"ND_chiang_hair_bsdf",
 	"ND_uniform_edf",
 	"ND_layer_bsdf",
 	"ND_mix_bsdf",
@@ -2579,6 +2658,82 @@ class Converter
 			}
 		}
 
+		// Converts `chiang_hair_bsdf` to `LamaHairChiang`, the same model (Chiang et al. 2016)
+		// with artist-facing parameters.
+		void transferHair()
+		{
+			// Lama takes a longitudinal roughness per lobe, and one azimuthal roughness.
+			const std::array<V2f, 3> roughness = hairRoughness();
+			const InternedString longitudinal[3] = { g_ltRoughnessR, g_ltRoughnessTT, g_ltRoughnessTRT };
+			for( int i = 0; i < 3; ++i )
+			{
+				value( longitudinal[i], hairRoughnessFrom( hairLongitudinalVariance, roughness[i].x ) );
+			}
+			const float azimuthal = hairRoughnessFrom( hairAzimuthalScale, roughness[0].y );
+			value( g_azRoughness, azimuthal );
+			if( !equalWithRelError( roughness[1].y, roughness[0].y, 1e-3f ) || !equalWithRelError( roughness[2].y, roughness[0].y, 1e-3f ) )
+			{
+				warning( "Separate azimuthal roughness for the TT and TRT lobes" );
+			}
+
+			// Lama has one tint for the TT, TRT and TRRT lobes, which MaterialX gives as
+			// `tint_TT` (TT) and `tint_TRT` (TRT and TRRT).
+			transfer( g_tintR, g_colorR, Color3f( 1.0f ) );
+			transfer( g_tintTT, g_colorTintTT, Color3f( 1.0f ) );
+			if(
+				input( g_tintTRT ) != input( g_tintTT ) ||
+				parameterValue( m_mtlx.get(), g_tintTRT, Color3f( 1.0f ) ) != parameterValue( m_mtlx.get(), g_tintTT, Color3f( 1.0f ) )
+			)
+			{
+				warning( "`tint_TRT` other than `tint_TT`" );
+			}
+
+			// Lama takes the hair colour instead of the absorption, and remaps it to the absorption
+			// as `chiang_hair_absorption_from_color` does. The colour giving an absorption is
+			// exp( -sqrt( absorption ) * factor ).
+			value( g_remapColorTT, 1 );
+			const float factor = hairColorFactor( azimuthal );
+			const V3f absorption = parameterValue( m_mtlx.get(), g_absorptionCoefficient, V3f( 0.0f ) );
+			Color3f color;
+			for( int i = 0; i < 3; ++i )
+			{
+				color[i] = std::exp( -std::sqrt( std::max( absorption[i], 0.0f ) ) * factor );
+			}
+			value( g_colorTT, color );
+			if( const ShaderNetwork::Parameter source = input( g_absorptionCoefficient ) )
+			{
+				const InternedString sqrt = addNode( "AbsorptionSqrt", "ND_sqrt_vector3" );
+				m_network->addConnection( { source, { sqrt, g_in } } );
+				const InternedString multiply = addNode( "AbsorptionMultiply", "ND_multiply_vector3FA", { { g_in2, new FloatData( -factor ) } } );
+				m_network->addConnection( { { sqrt, g_out }, { multiply, g_in1 } } );
+				const InternedString exp = addNode( "AbsorptionExp", "ND_exp_vector3" );
+				m_network->addConnection( { { multiply, g_out }, { exp, g_in } } );
+				const InternedString convert = addNode( "AbsorptionColor", "ND_convert_vector3_color3" );
+				m_network->addConnection( { { exp, g_out }, { convert, g_in } } );
+				m_network->addConnection( { { convert, g_out }, { m_handle, g_colorTT } } );
+			}
+
+			transfer( g_ior, g_hairIOR, 1.55f );
+
+			// MaterialX maps `cuticle_angle` from [0, 1] to a tilt of [-90, 90] degrees.
+			// Lama tilts the other way : its default of -3 degrees is the physical tilt
+			// that Cycles, following Chiang et al. as MaterialX does, gives as +2. Lama
+			// limits the tilt to 10 degrees either way.
+			const float offset = 90.0f - parameterValue( m_mtlx.get(), g_cuticleAngle, 0.5f ) * 180.0f;
+			value( g_offset, std::clamp( offset, -10.0f, 10.0f ) );
+			if( std::abs( offset ) > 10.0f )
+			{
+				warning( "A `cuticle_angle` outside [0.444, 0.556] (a tilt over 10 degrees)" );
+			}
+			if( input( g_cuticleAngle ) )
+			{
+				warning( "An input to `cuticle_angle`" );
+			}
+
+			connect( g_normal, g_textureNormal );
+			connect( g_curveDirection, g_textureTangent );
+		}
+
 		void warnUnsupported( InternedString mtlxName, float defaultValue )
 		{
 			if( input( mtlxName ) || parameterValue( m_mtlx.get(), mtlxName, defaultValue ) != defaultValue )
@@ -2657,6 +2812,54 @@ class Converter
 		}
 
 	private :
+
+		void warning( const std::string &what ) const
+		{
+			IECore::msg(
+				IECore::Msg::Warning, "IECoreRenderMan",
+				fmt::format( "{} of MaterialX node `{}` is not supported in RenderMan", what, m_handle.string() )
+			);
+		}
+
+		// Returns the ( variance, scale ) roughness of each lobe of a `chiang_hair_bsdf`. An
+		// input is supported from a `chiang_hair_roughness` with constant inputs, which is
+		// evaluated here. Other inputs are left out with a warning.
+		std::array<V2f, 3> hairRoughness() const
+		{
+			std::array<V2f, 3> result;
+			for( int i = 0; i < 3; ++i )
+			{
+				result[i] = parameterValue( m_mtlx.get(), g_hairRoughness[i], g_hairRoughnessDefaults[i] );
+				const ShaderNetwork::Parameter source = input( g_hairRoughness[i] );
+				if( !source )
+				{
+					continue;
+				}
+
+				const Shader *sourceShader = m_network->getShader( source.shader );
+				const ShaderNetwork::ConnectionRange sourceInputs = m_network->inputConnections( source.shader );
+				if( sourceShader->getName() != "ND_chiang_hair_roughness" || sourceInputs.begin() != sourceInputs.end() )
+				{
+					warning( fmt::format( "An input to `{}` other than `chiang_hair_roughness` with constant inputs", g_hairRoughness[i].string() ) );
+					continue;
+				}
+
+				float scale = 1.0f;
+				if( source.name == g_hairRoughness[1] )
+				{
+					scale = parameterValue( sourceShader, g_scaleTT, 0.5f );
+				}
+				else if( source.name == g_hairRoughness[2] )
+				{
+					scale = parameterValue( sourceShader, g_scaleTRT, 2.0f );
+				}
+				result[i] = V2f(
+					hairLongitudinalVariance( parameterValue( sourceShader, g_longitudinal, 0.1f ) ) * scale * scale,
+					hairAzimuthalScale( parameterValue( sourceShader, g_azimuthal, 0.2f ) )
+				);
+			}
+			return result;
+		}
 
 		InternedString addNode( const std::string &suffix, const std::string &name, const CompoundDataMap &parameters = {} )
 		{
@@ -2800,6 +3003,12 @@ void convertClosure( ShaderNetwork *network, InternedString handle, bool inLayer
 		c.transfer( g_color, g_translucentColor, Color3f( 1.0f ) );
 		c.transferNormal( g_translucentNormal );
 		c.finish( inLayerTop );
+	}
+	else if( name == "ND_chiang_hair_bsdf" )
+	{
+		Converter c( network, handle, "LamaHairChiang" );
+		c.transferHair();
+		c.finish( inLayerTop, /* hasWeight = */ false );
 	}
 	else if( name == "ND_uniform_edf" )
 	{

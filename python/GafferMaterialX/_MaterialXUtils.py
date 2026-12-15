@@ -1240,7 +1240,11 @@ def generateOSLCode( buildDir ) :
 	# MaterialX implements these inline. `translucent_bsdf` uses a closure that Cycles
 	# doesn't provide, and Cycles crashes on a `layer()` with an empty base.
 	# `viewdirection` uses the renderer's `I`, which renderers define differently.
-	for name in ( "translucent_bsdf", "layer_bsdf", "layer_vdf", "viewdirection_vector3" ) :
+	# MaterialX 1.39.4 has only stubs for the hair helpers in OSL (constant or zero outputs).
+	for name in (
+		"translucent_bsdf", "layer_bsdf", "layer_vdf", "viewdirection_vector3",
+		"deon_hair_absorption_from_melanin", "chiang_hair_absorption_from_color", "chiang_hair_roughness",
+	) :
 		implementation = mxDoc.getImplementation( "IM_{}_genosl".format( name ) )
 		if implementation is not None :
 			implementation.removeAttribute( "sourcecode" )

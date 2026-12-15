@@ -34,6 +34,7 @@
 #
 ##########################################################################
 
+import math
 import unittest
 
 import imath
@@ -513,15 +514,109 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 				self.assertEqual( dielectric.parameters["transmissionTint"].value, transmissionTint )
 				self.assertAlmostEqual( dielectric.parameters["roughness"].value, 0.3, places = 5 )
 
+	def testConvertMaterialXHairToLama( self ) :
+
+		# Chiang et al. 2016, equations 7 and 9, which `chiang_hair_roughness` and
+		# `chiang_hair_absorption_from_color` use.
+		def variance( roughness ) :
+			return ( 0.726 * roughness + 0.812 * roughness ** 2 + 3.7 * roughness ** 20 ) ** 2
+		def colorFactor( b ) :
+			return 5.969 - 0.215 * b + 2.532 * b ** 2 - 10.73 * b ** 3 + 5.574 * b ** 4 + 0.245 * b ** 5
+
+		def network( absorption, cuticleAngle = 0.511, tintTRT = imath.Color3f( 0.5, 0.5, 1 ) ) :
+
+			result = IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+					"hair" : IECoreScene.Shader(
+						"ND_chiang_hair_bsdf", "shader",
+						{
+							"tint_R" : imath.Color3f( 1, 0.5, 0.5 ), "tint_TT" : imath.Color3f( 0.5, 0.5, 1 ), "tint_TRT" : tintTRT,
+							"ior" : 1.6, "cuticle_angle" : cuticleAngle,
+						}
+					),
+					"roughness" : IECoreScene.Shader( "ND_chiang_hair_roughness", "shader", { "longitudinal" : 0.2, "azimuthal" : 0.3 } ),
+				},
+				connections = [ ( ( "hair", "out" ), ( "surface", "bsdf" ) ) ] + [
+					( ( "roughness", "roughness_" + lobe ), ( "hair", "roughness_" + lobe ) ) for lobe in ( "R", "TT", "TRT" )
+				],
+				output = ( "surface", "out" ),
+			)
+			if isinstance( absorption, IECoreScene.Shader ) :
+				result.addShader( "absorption", absorption )
+				result.addConnection( ( ( "absorption", "absorption" ), ( "hair", "absorption_coefficient" ) ) )
+			else :
+				hair = result.getShader( "hair" ).copy()
+				hair.parameters["absorption_coefficient"] = IECore.V3fData( absorption )
+				result.setShader( "hair", hair )
+			return result
+
+		absorption = imath.V3f( 0.5, 1.0, 2.0 )
+		n = network( absorption )
+		with IECore.CapturingMessageHandler() as mh :
+			IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( n )
+		self.assertEqual( [ m.message for m in mh.messages ], [] )
+
+		self.assertEqual( n.input( ( "surface", "materialFront" ) ), ( "hair", "out" ) )
+		hair = n.getShader( "hair" )
+		self.assertEqual( hair.name, "LamaHairChiang" )
+
+		# Lama takes the roughnesses `chiang_hair_roughness` maps to variances, per lobe
+		# with its scales of 0.5 (TT) and 2 (TRT).
+		self.assertAlmostEqual( hair.parameters["ltRoughnessR"].value, 0.2, places = 4 )
+		self.assertAlmostEqual( variance( hair.parameters["ltRoughnessTT"].value ), variance( 0.2 ) * 0.25, places = 5 )
+		self.assertAlmostEqual( variance( hair.parameters["ltRoughnessTRT"].value ), variance( 0.2 ) * 4, places = 5 )
+		self.assertAlmostEqual( hair.parameters["azRoughness"].value, 0.3, places = 4 )
+		self.assertNotIn( "roughness", n.shaders() )
+
+		self.assertEqual( hair.parameters["colorR"].value, imath.Color3f( 1, 0.5, 0.5 ) )
+		self.assertEqual( hair.parameters["colorTintTT"].value, imath.Color3f( 0.5, 0.5, 1 ) )
+		self.assertAlmostEqual( hair.parameters["IOR"].value, 1.6, places = 5 )
+		# A tilt of 0.011 * 180 = 1.98 degrees, which Lama gives the other way.
+		self.assertAlmostEqual( hair.parameters["offset"].value, -1.98, places = 4 )
+
+		# Lama remaps the colour to absorption, as `chiang_hair_absorption_from_color` does.
+		self.assertEqual( hair.parameters["remapColorTT"].value, 1 )
+		for i in range( 3 ) :
+			self.assertAlmostEqual(
+				hair.parameters["colorTT"].value[i], math.exp( -math.sqrt( absorption[i] ) * colorFactor( 0.3 ) ), places = 5
+			)
+
+		# A connected absorption is converted to the colour by MaterialX nodes.
+
+		n = network( IECoreScene.Shader( "ND_deon_hair_absorption_from_melanin", "shader", { "melanin_concentration" : 0.6 } ) )
+		IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( n )
+		convert = n.input( ( "hair", "colorTT" ) )
+		self.assertEqual( n.getShader( convert.shader ).name, "ND_convert_vector3_color3" )
+		exp = n.input( ( convert.shader, "in" ) )
+		self.assertEqual( n.getShader( exp.shader ).name, "ND_exp_vector3" )
+		multiply = n.input( ( exp.shader, "in" ) )
+		self.assertEqual( n.getShader( multiply.shader ).name, "ND_multiply_vector3FA" )
+		self.assertAlmostEqual( n.getShader( multiply.shader ).parameters["in2"].value, -colorFactor( 0.3 ), places = 4 )
+		sqrt = n.input( ( multiply.shader, "in1" ) )
+		self.assertEqual( n.getShader( sqrt.shader ).name, "ND_sqrt_vector3" )
+		self.assertEqual( n.input( ( sqrt.shader, "in" ) ), ( "absorption", "absorption" ) )
+
+		# What Lama can't represent is reported : a tilt over its limit of 10 degrees
+		# (which is clamped), and a TRT tint other than the TT one.
+
+		n = network( absorption, cuticleAngle = 0.7, tintTRT = imath.Color3f( 1 ) )
+		with IECore.CapturingMessageHandler() as mh :
+			IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( n )
+		self.assertEqual( len( mh.messages ), 2, [ m.message for m in mh.messages ] )
+		self.assertIn( "`tint_TRT` other than `tint_TT`", mh.messages[0].message )
+		self.assertIn( "`cuticle_angle` outside", mh.messages[1].message )
+		self.assertEqual( n.getShader( "hair" ).parameters["offset"].value, -10.0 )
+
 	def testConvertMaterialXUnsupportedBSDF( self ) :
 
 		network = IECoreScene.ShaderNetwork(
 			shaders = {
 				"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
-				"hair" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "shader" ),
+				"burley" : IECoreScene.Shader( "ND_burley_diffuse_bsdf", "shader" ),
 			},
 			connections = [
-				( ( "hair", "out" ), ( "surface", "bsdf" ) ),
+				( ( "burley", "out" ), ( "surface", "bsdf" ) ),
 			],
 			output = ( "surface", "out" ),
 		)

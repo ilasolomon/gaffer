@@ -75,3 +75,14 @@ current ray's direction. The override computes the direction from the camera's
 position (`P - point( "camera", 0, 0, 0 )`), or, for an orthographic camera
 (detected because it projects points at two depths on one camera space line to
 the same screen position), the camera's viewing axis.
+
+Hair helpers
+------------
+
+`mx_deon_hair_absorption_from_melanin.osl`, `mx_chiang_hair_absorption_from_color.osl` and
+`mx_chiang_hair_roughness.osl` port MaterialX's GLSL implementations
+(`pbrlib/genglsl/mx_chiang_hair_bsdf.glsl`) to OSL. In MaterialX 1.39.4 the first two are
+implemented inline in OSL as `vector(1.0)`, ignoring their inputs, and the OSL
+`mx_chiang_hair_roughness` returns zeros ("TODO: Write OSL implementation"). So hair coloured
+by melanin, or with roughness from `chiang_hair_roughness`, rendered wrongly in every OSL
+renderer. Remove them once a MaterialX release implements these in OSL.

@@ -54,6 +54,8 @@
 #include "IECore/RampData.h"
 #include "IECore/VectorTypedData.h"
 
+#include "Imath/ImathFun.h"
+
 #include "boost/algorithm/string.hpp"
 #include "boost/algorithm/string/predicate.hpp"
 #include "boost/lexical_cast.hpp"
@@ -76,6 +78,7 @@ IECORE_POP_DEFAULT_VISIBILITY
 #include "tbb/blocked_range.h"
 #include "tbb/parallel_for.h"
 
+#include <array>
 #include <filesystem>
 #include <set>
 #include <unordered_map>
@@ -1522,9 +1525,10 @@ const std::unordered_map<std::string, InternedString> g_resultParameterMap = {
 	{ "ND_normalmap_vector2", g_normalParameter },
 };
 
-// MaterialX volume nodes, and the output of the Cycles shader that replaces each
+// MaterialX closure nodes, and the output of the Cycles shader that replaces each
 // (see `convertMtlxShaders()`).
-const std::unordered_map<std::string, InternedString> g_mtlxVolumeOutputMap = {
+const std::unordered_map<std::string, InternedString> g_mtlxClosureOutputMap = {
+	{ "ND_chiang_hair_bsdf", "BSDF" },
 	{ "ND_volume", "closure" },
 	{ "ND_anisotropic_vdf", "volume" },
 	{ "ND_absorption_vdf", "volume" },
@@ -1534,7 +1538,7 @@ const std::unordered_map<std::string, InternedString> g_mtlxVolumeOutputMap = {
 
 const InternedString remapOutputParameterName( const InternedString name, const InternedString shaderName )
 {
-	if( auto it = g_mtlxVolumeOutputMap.find( shaderName ); it != g_mtlxVolumeOutputMap.end() )
+	if( auto it = g_mtlxClosureOutputMap.find( shaderName ); it != g_mtlxClosureOutputMap.end() )
 	{
 		return it->second;
 	}
@@ -1585,6 +1589,186 @@ void removeInput( ShaderNetwork *network, const ShaderNetwork::Parameter &parame
 	{
 		network->removeConnection( { i, parameter } );
 	}
+}
+
+// MaterialX `chiang_hair_bsdf`
+// ============================
+//
+// The node takes, for each of its R, TT and TRT lobes, a `vector2` of the longitudinal
+// variance and the azimuthal scale, which `chiang_hair_roughness` computes from the
+// artist-facing roughnesses (Chiang et al. 2016, equations 7 and 8). Cycles'
+// `principled_hair_bsdf` takes the artist-facing roughnesses and applies the same
+// mapping itself, so the conversion inverts it.
+
+const InternedString g_hairRoughnessParameters[3] = { "roughness_R", "roughness_TT", "roughness_TRT" };
+const V2f g_hairRoughnessDefaults[3] = { V2f( 0.1f ), V2f( 0.05f ), V2f( 0.2f ) };
+const InternedString g_hairTintParameters[3] = { "tint_R", "tint_TT", "tint_TRT" };
+const InternedString g_absorptionCoefficientParameter( "absorption_coefficient" );
+const InternedString g_azimuthalParameter( "azimuthal" );
+const InternedString g_curveDirectionParameter( "curve_direction" );
+const InternedString g_cuticleAngleParameter( "cuticle_angle" );
+const InternedString g_longitudinalParameter( "longitudinal" );
+const InternedString g_modelParameter( "model" );
+const InternedString g_offsetParameter( "offset" );
+const InternedString g_parametrizationParameter( "parametrization" );
+const InternedString g_radialRoughnessParameter( "radial_roughness" );
+const InternedString g_scaleTTParameter( "scale_TT" );
+const InternedString g_scaleTRTParameter( "scale_TRT" );
+
+float hairLongitudinalVariance( float roughness )
+{
+	roughness = std::clamp( roughness, 0.001f, 1.0f );
+	const float x = 0.726f * roughness + 0.812f * roughness * roughness + 3.7f * std::pow( roughness, 20.0f );
+	return x * x;
+}
+
+float hairAzimuthalScale( float roughness )
+{
+	roughness = std::clamp( roughness, 0.001f, 1.0f );
+	return 0.265f * roughness + 1.194f * roughness * roughness + 5.372f * std::pow( roughness, 22.0f );
+}
+
+// Inverts one of the two functions above, which increase monotonically over [0.001, 1].
+template<typename F>
+float hairRoughnessFrom( F mapping, float value )
+{
+	float low = 0.001f;
+	float high = 1.0f;
+	if( value <= mapping( low ) )
+	{
+		return low;
+	}
+	if( value >= mapping( high ) )
+	{
+		return high;
+	}
+	for( int i = 0; i < 40; ++i )
+	{
+		const float middle = 0.5f * ( low + high );
+		( mapping( middle ) < value ? low : high ) = middle;
+	}
+	return 0.5f * ( low + high );
+}
+
+// Returns the ( variance, scale ) roughness of each lobe of the `chiang_hair_bsdf` at
+// `handle`, and removes their input connections. A connection is supported from a
+// `chiang_hair_roughness` with constant inputs, which is evaluated here. Other
+// connections are ignored with a warning.
+std::array<V2f, 3> hairRoughness( ShaderNetwork *network, InternedString handle )
+{
+	const Shader *shader = network->getShader( handle );
+	std::array<V2f, 3> result;
+	for( int i = 0; i < 3; ++i )
+	{
+		const InternedString name = g_hairRoughnessParameters[i];
+		result[i] = parameterValue( shader, name, g_hairRoughnessDefaults[i] );
+		const ShaderNetwork::Parameter source = network->input( { handle, name } );
+		if( !source )
+		{
+			continue;
+		}
+		network->removeConnection( { source, { handle, name } } );
+
+		const Shader *sourceShader = network->getShader( source.shader );
+		const ShaderNetwork::ConnectionRange sourceInputs = network->inputConnections( source.shader );
+		if( sourceShader->getName() != "ND_chiang_hair_roughness" || sourceInputs.begin() != sourceInputs.end() )
+		{
+			msg(
+				Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+				fmt::format(
+					"Input to \"{}.{}\" is not supported in Cycles, which only supports a `chiang_hair_roughness` node with constant inputs there. Using the value instead.",
+					handle.string(), name.string()
+				)
+			);
+			continue;
+		}
+
+		float scale = 1.0f;
+		if( source.name == g_hairRoughnessParameters[1] )
+		{
+			scale = parameterValue( sourceShader, g_scaleTTParameter, 0.5f );
+		}
+		else if( source.name == g_hairRoughnessParameters[2] )
+		{
+			scale = parameterValue( sourceShader, g_scaleTRTParameter, 2.0f );
+		}
+		result[i] = V2f(
+			hairLongitudinalVariance( parameterValue( sourceShader, g_longitudinalParameter, 0.1f ) ) * scale * scale,
+			hairAzimuthalScale( parameterValue( sourceShader, g_azimuthalParameter, 0.2f ) )
+		);
+	}
+	return result;
+}
+
+// Converts a MaterialX `chiang_hair_bsdf` to Cycles' `principled_hair_bsdf`, which
+// implements the same model. Cycles' OSL doesn't provide the `chiang_hair_bsdf`
+// closure that MaterialX's OSL implementation uses.
+ShaderPtr convertMtlxHair( ShaderNetwork *network, InternedString handle, const Shader *shader )
+{
+	auto warning = [&] ( const std::string &what ) {
+		msg(
+			Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+			fmt::format( "{} of MaterialX node \"{}\" is not supported in Cycles", what, handle.string() )
+		);
+	};
+
+	ShaderPtr result = new Shader( "principled_hair_bsdf", "cycles:shader" );
+	result->parameters()[g_modelParameter] = new StringData( "Chiang" );
+	result->parameters()[g_parametrizationParameter] = new StringData( "Absorption coefficient" );
+	transferUSDParameter( network, handle, shader, g_absorptionCoefficientParameter, result.get(), g_absorptionCoefficientParameter, V3f( 0.0f ) );
+	transferUSDParameter( network, handle, shader, g_iorParameter, result.get(), g_iorParameter, 1.55f );
+
+	// MaterialX maps `cuticle_angle` from [0, 1] to a tilt of [-pi/2, pi/2] radians, applied
+	// as Cycles applies `offset` (both follow Chiang et al.).
+	result->parameters()[g_offsetParameter] = new FloatData(
+		parameterValue( shader, g_cuticleAngleParameter, 0.5f ) * float( M_PI ) - float( M_PI_2 )
+	);
+	if( network->input( { handle, g_cuticleAngleParameter } ) )
+	{
+		warning( "An input to `cuticle_angle`" );
+		removeInput( network, { handle, g_cuticleAngleParameter } );
+	}
+
+	// Cycles derives the TT and TRT roughness from the R roughness, as
+	// `chiang_hair_roughness` does with its default scales.
+	const std::array<V2f, 3> roughness = hairRoughness( network, handle );
+	result->parameters()[g_roughnessParameter] = new FloatData( hairRoughnessFrom( hairLongitudinalVariance, roughness[0].x ) );
+	result->parameters()[g_radialRoughnessParameter] = new FloatData( hairRoughnessFrom( hairAzimuthalScale, roughness[0].y ) );
+	if(
+		!equalWithRelError( roughness[1].x, 0.25f * roughness[0].x, 1e-3f ) ||
+		!equalWithRelError( roughness[2].x, 4.0f * roughness[0].x, 1e-3f ) ||
+		!equalWithRelError( roughness[1].y, roughness[0].y, 1e-3f ) ||
+		!equalWithRelError( roughness[2].y, roughness[0].y, 1e-3f )
+	)
+	{
+		warning( "Separate TT and TRT roughness (other than `chiang_hair_roughness` with its default scales)" );
+	}
+
+	bool tinted = false;
+	for( const auto &tint : g_hairTintParameters )
+	{
+		if( network->input( { handle, tint } ) || parameterValue( shader, tint, Color3f( 1.0f ) ) != Color3f( 1.0f ) )
+		{
+			tinted = true;
+		}
+		removeInput( network, { handle, tint } );
+	}
+	if( tinted )
+	{
+		warning( "Tinting" );
+	}
+
+	// Cycles shades hair in the frame of the curve.
+	for( const auto &name : { g_normalParameter, g_curveDirectionParameter } )
+	{
+		if( network->input( { handle, name } ) )
+		{
+			warning( fmt::format( "An input to `{}`", name.string() ) );
+			removeInput( network, { handle, name } );
+		}
+	}
+
+	return result;
 }
 
 void replaceUSDShader( ShaderNetwork *network, InternedString handle, ShaderPtr &&newShader )
@@ -2720,6 +2904,10 @@ void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderN
 			}
 			newShader->parameters()[g_emissionCoeffsParameter] = new V3fData( V3f( 0.0f ) );
 			newShader->parameters()[g_phaseParameter] = new StringData( "Henyey-Greenstein" );
+		}
+		else if( shader->getName() == "ND_chiang_hair_bsdf" )
+		{
+			newShader = convertMtlxHair( shaderNetwork, handle, shader.get() );
 		}
 		else if( shader->getName() == "ND_volume" || shader->getName() == "ND_add_vdf" )
 		{
