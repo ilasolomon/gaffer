@@ -8,8 +8,8 @@
 
 ## About this branch ##
 
-Based on upstream Gaffer tag `1.7.8.0`. The work started on `1.7.6.0` (branch
-`materialx-1.7.6.0`) and was rebased onto 1.7.8.0, which uses the same dependencies (Cycles 5.1.0).
+Based on upstream Gaffer tag `1.7.8.0`. The work started on `1.7.6.0` (kept as the tag
+`archive/materialx-1.7.6.0`) and was rebased onto 1.7.8.0, which uses the same dependencies (Cycles 5.1.0).
 
 ### Credit ###
 
