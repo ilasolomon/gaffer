@@ -48,6 +48,8 @@
 #include "fmt/format.h"
 
 #include <map>
+#include <memory>
+#include <set>
 
 using namespace std;
 using namespace Imath;
@@ -670,6 +672,643 @@ class SurfaceConverter
 
 };
 
+//////////////////////////////////////////////////////////////////////////
+// BSDF graphs
+//////////////////////////////////////////////////////////////////////////
+
+// A DwaBaseMaterial input : a value, or the output it is connected to.
+struct Input
+{
+	ConstDataPtr value;
+	ShaderNetwork::Parameter source;
+};
+
+// A BSDF graph, flattened : a null closure, a set of DwaBaseMaterial inputs, or
+// a blend of two of them, as DwaLayerMaterial does.
+struct Closure;
+using ClosurePtr = std::shared_ptr<const Closure>;
+
+struct Closure
+{
+	enum class Type { Null, Leaf, Blend };
+	Type type = Type::Null;
+
+	// Leaf : the DwaBaseMaterial inputs, and the lobes they use.
+	std::map<string, Input> params;
+	bool diffuse = false;
+	bool specular = false;
+	bool metal = false;
+	bool transmission = false;
+	bool coat = false;
+	bool fuzz = false;
+
+	// Blend : `a` weighted by `mask`, `b` by one minus `mask`.
+	ClosurePtr a;
+	ClosurePtr b;
+	Input mask;
+
+	bool opaque() const { return diffuse || metal || transmission; }
+};
+
+const ClosurePtr g_nullClosure = std::make_shared<Closure>();
+
+const char *g_specularInputs[] = { "specular", "roughness", "refractive_index" };
+const char *g_coatInputs[] = { "clearcoat", "clearcoat_roughness", "clearcoat_refractive_index" };
+const char *g_fuzzInputs[] = { "show_fuzz", "fuzz", "fuzz_albedo", "fuzz_roughness" };
+
+// Translates a MaterialX BSDF graph (`ND_surface`) to Dwa materials. MoonRay's
+// Dwa materials blend their inputs rather than their lobes, so this is an
+// approximation : a `mix_bsdf` becomes a DwaLayerMaterial, a dielectric layered
+// over a diffuse or a conductor becomes the specular or the clearcoat of one
+// DwaBaseMaterial, and a sheen layer becomes its fuzz. A mix in a layer's top
+// is moved above the layer : layer( mix( a, b ), base ) is
+// mix( layer( a, base ), layer( b, base ) ).
+class BSDFConverter
+{
+
+	public :
+
+		BSDFConverter( ShaderNetwork *network )
+			:	m_network( network ), m_surfaceHandle( network->getOutput().shader ),
+				m_type( network->outputShader()->getType() )
+		{
+		}
+
+		void convert()
+		{
+			ClosurePtr root = closure( m_network->input( { m_surfaceHandle, "bsdf" } ) );
+
+			m_presence = input( m_surfaceHandle, "opacity", new FloatData( 1.0f ) );
+			if( const ShaderNetwork::Parameter edf = m_network->input( { m_surfaceHandle, "edf" } ) )
+			{
+				const Shader *edfShader = m_network->getShader( edf.shader );
+				if( edfShader->getName() == "ND_uniform_edf" )
+				{
+					m_emission = input( edf.shader, "color", new Color3fData( Color3f( 1.0f ) ) );
+				}
+				else
+				{
+					m_unsupported.insert( edfShader->getName() );
+				}
+			}
+
+			// DwaLayerMaterial blends `specular` as well as `metallic`, so a metal
+			// mixed with a material that has no specular lobe would be scaled
+			// twice. Those materials keep `specular` on, with a refractive index of
+			// one, which reflects nothing.
+			m_specularOn = root->type == Closure::Type::Blend && hasMetal( *root );
+			m_network->setOutput( emit( root ) );
+
+			if( m_unsupported.size() )
+			{
+				msg(
+					Msg::Warning, g_context,
+					fmt::format(
+						"\"{}\" : MoonRay renders MaterialX BSDF graphs with Dwa materials, which have no equivalent for {}, ignoring them",
+						m_surfaceHandle.string(), boost::algorithm::join( m_unsupported, ", " )
+					)
+				);
+			}
+		}
+
+	private :
+
+		//////////////////////////////////////////////////////////////////////
+		// Inputs
+		//////////////////////////////////////////////////////////////////////
+
+		const Data *value( const InternedString &handle, const char *name, const Data *fallback ) const
+		{
+			const Data *d = m_network->getShader( handle )->parametersData()->member<Data>( name );
+			return d ? d : fallback;
+		}
+
+		// The input `name` of the shader `handle`, as a value or a connection.
+		// Constant nodes are replaced by their value.
+		Input input( const InternedString &handle, const char *name, const ConstDataPtr &fallback ) const
+		{
+			ShaderNetwork::Parameter source = m_network->input( { handle, name } );
+			while( source && boost::starts_with( m_network->getShader( source.shader )->getName(), "ND_constant_" ) )
+			{
+				const ShaderNetwork::Parameter upstream = m_network->input( { source.shader, "value" } );
+				if( !upstream )
+				{
+					return { value( source.shader, "value", fallback.get() ), {} };
+				}
+				source = upstream;
+			}
+			if( source )
+			{
+				return { nullptr, source };
+			}
+			return { value( handle, name, fallback.get() ), {} };
+		}
+
+		// For DwaBaseMaterial inputs that can't be bound.
+		float uniformFloat( const Input &input, float fallback, const string &what )
+		{
+			if( input.source )
+			{
+				m_unsupported.insert( what + " connected" );
+				return fallback;
+			}
+			return floatValue( input.value.get(), fallback );
+		}
+
+		InternedString addShader( const string &name, const string &handleSuffix )
+		{
+			const InternedString handle = uniqueHandle( m_network, fmt::format( "{}.{}", m_surfaceHandle.string(), handleSuffix ) );
+			m_network->addShader( handle, new Shader( name, m_type ) );
+			return handle;
+		}
+
+		void setInput( const InternedString &handle, const string &name, const Input &input )
+		{
+			if( input.source )
+			{
+				m_network->addConnection( { input.source, { handle, name } } );
+			}
+			else if( input.value )
+			{
+				ShaderPtr shader = m_network->getShader( handle )->copy();
+				shader->parameters()[name] = input.value->copy();
+				m_network->setShader( handle, std::move( shader ) );
+			}
+		}
+
+		// `weight` * `color`, as a colour.
+		Input product( const Input &weight, const Input &color, const string &handleSuffix )
+		{
+			const float w = floatValue( weight.value.get(), 1.0f );
+			if( !weight.source && !color.source )
+			{
+				return { new Color3fData( colorValue( color.value.get() ) * w ), {} };
+			}
+			if( !weight.source && w == 1.0f )
+			{
+				return color;
+			}
+			const InternedString handle = addShader( "ND_multiply_color3FA", handleSuffix );
+			setInput( handle, "in1", color.source ? color : Input{ new Color3fData( colorValue( color.value.get() ) ), {} } );
+			setInput( handle, "in2", weight.source ? weight : Input{ new FloatData( w ), {} } );
+			return { nullptr, { handle, InternedString() } };
+		}
+
+		// MaterialX microfacet roughness is the `vector2` alpha; Dwa's roughness is
+		// its square root, as `standard_surface`'s `specular_roughness`.
+		Input roughness( const InternedString &handle )
+		{
+			const ShaderNetwork::Parameter source = m_network->input( { handle, "roughness" } );
+			if( !source )
+			{
+				static ConstDataPtr g_default = new V2fData( V2f( 0.05f ) );
+				const V2fData *alpha = runTimeCast<const V2fData>( value( handle, "roughness", g_default.get() ) );
+				const V2f a = alpha ? alpha->readable() : V2f( 0.05f );
+				if( a.x != a.y )
+				{
+					m_unsupported.insert( "anisotropic roughness" );
+				}
+				return { new FloatData( sqrt( 0.5f * ( a.x + a.y ) ) ), {} };
+			}
+
+			const string &sourceName = m_network->getShader( source.shader )->getName();
+			if( sourceName == "ND_roughness_anisotropy" )
+			{
+				const Input anisotropy = input( source.shader, "anisotropy", new FloatData( 0.0f ) );
+				if( anisotropy.source || floatValue( anisotropy.value.get() ) != 0.0f )
+				{
+					m_unsupported.insert( "anisotropic roughness" );
+				}
+				return input( source.shader, "roughness", new FloatData( 0.0f ) );
+			}
+
+			Input alpha;
+			if( sourceName == "ND_convert_float_vector2" )
+			{
+				alpha = input( source.shader, "in", new FloatData( 0.0f ) );
+			}
+			else
+			{
+				const InternedString extract = addShader( "ND_extract_vector2", "roughness" );
+				setInput( extract, "in", { nullptr, source } );
+				setInput( extract, "index", { new IntData( 0 ), {} } );
+				alpha = { nullptr, { extract, InternedString() } };
+			}
+			if( !alpha.source )
+			{
+				return { new FloatData( sqrt( std::max( floatValue( alpha.value.get() ), 0.0f ) ) ), {} };
+			}
+			const InternedString sqrtHandle = addShader( "ND_sqrt_float", "roughness" );
+			setInput( sqrtHandle, "in", alpha );
+			return { nullptr, { sqrtHandle, InternedString() } };
+		}
+
+		//////////////////////////////////////////////////////////////////////
+		// Closures
+		//////////////////////////////////////////////////////////////////////
+
+		ClosurePtr closure( const ShaderNetwork::Parameter &source )
+		{
+			if( !source )
+			{
+				return g_nullClosure;
+			}
+			const InternedString &h = source.shader;
+			const string &name = m_network->getShader( h )->getName();
+
+			if( name == "ND_mix_bsdf" )
+			{
+				return blend(
+					closure( m_network->input( { h, "fg" } ) ), closure( m_network->input( { h, "bg" } ) ),
+					input( h, "mix", new FloatData( 0.0f ) )
+				);
+			}
+			if( name == "ND_layer_bsdf" )
+			{
+				return layer( closure( m_network->input( { h, "top" } ) ), closure( m_network->input( { h, "base" } ) ) );
+			}
+			if( name == "ND_add_bsdf" )
+			{
+				m_unsupported.insert( "add_bsdf (rendered as a layer)" );
+				return layer( closure( m_network->input( { h, "in1" } ) ), closure( m_network->input( { h, "in2" } ) ) );
+			}
+
+			const Input weight = input( h, "weight", new FloatData( 1.0f ) );
+			if( !weight.source && floatValue( weight.value.get() ) == 0.0f )
+			{
+				return g_nullClosure;
+			}
+
+			auto leaf = std::make_shared<Closure>();
+			leaf->type = Closure::Type::Leaf;
+			auto &params = leaf->params;
+
+			if( name == "ND_oren_nayar_diffuse_bsdf" || name == "ND_subsurface_bsdf" )
+			{
+				if( name == "ND_subsurface_bsdf" )
+				{
+					m_unsupported.insert( "subsurface_bsdf (rendered as a diffuse)" );
+				}
+				leaf->diffuse = true;
+				params["albedo"] = product( weight, input( h, "color", new Color3fData( Color3f( 0.18f ) ) ), "albedo" );
+				if( name == "ND_oren_nayar_diffuse_bsdf" )
+				{
+					params["diffuse_roughness"] = input( h, "roughness", new FloatData( 0.0f ) );
+				}
+			}
+			else if( name == "ND_dielectric_bsdf" )
+			{
+				static ConstDataPtr g_reflect = new StringData( "R" );
+				const string mode = stringValue( value( h, "scatter_mode", g_reflect.get() ) );
+				const Input tint = input( h, "tint", new Color3fData( Color3f( 1.0f ) ) );
+				params["roughness"] = roughness( h );
+				params["refractive_index"] = { new FloatData( uniformFloat( input( h, "ior", new FloatData( 1.5f ) ), 1.5f, "dielectric_bsdf ior" ) ), {} };
+				if( mode == "R" )
+				{
+					leaf->specular = true;
+					params["specular"] = weight;
+					if( tint.source || colorValue( tint.value.get() ) != Color3f( 1.0f ) )
+					{
+						m_unsupported.insert( "dielectric_bsdf tint in reflection" );
+					}
+				}
+				else
+				{
+					leaf->transmission = true;
+					params["transmission"] = weight;
+					params["transmission_color"] = tint;
+					params["specular"] = { new FloatData( mode == "RT" ? 1.0f : 0.0f ), {} };
+				}
+				thinFilm( h );
+			}
+			else if( name == "ND_conductor_bsdf" )
+			{
+				leaf->metal = true;
+				params["metallic"] = { new FloatData( 1.0f ), {} };
+				// Dwa's `specular` turns the metal lobe on too.
+				params["specular"] = { new FloatData( 1.0f ), {} };
+				Input reflectivity, edgeColor;
+				conductorColors( h, reflectivity, edgeColor );
+				params["metallic_color"] = product( weight, reflectivity, "metallic_color" );
+				params["metallic_edge_color"] = edgeColor;
+				params["roughness"] = roughness( h );
+				thinFilm( h );
+			}
+			else if( name == "ND_sheen_bsdf" )
+			{
+				leaf->fuzz = true;
+				params["show_fuzz"] = { new BoolData( true ), {} };
+				params["fuzz"] = weight;
+				params["fuzz_albedo"] = input( h, "color", new Color3fData( Color3f( 1.0f ) ) );
+				params["fuzz_roughness"] = input( h, "roughness", new FloatData( 0.3f ) );
+			}
+			else
+			{
+				m_unsupported.insert( name );
+				return g_nullClosure;
+			}
+
+			if( !leaf->fuzz )
+			{
+				if( const ShaderNetwork::Parameter normal = m_network->input( { h, "normal" } ) )
+				{
+					params["input_normal"] = { nullptr, normal };
+				}
+			}
+			return leaf;
+		}
+
+		void thinFilm( const InternedString &handle )
+		{
+			const Input thickness = input( handle, "thinfilm_thickness", new FloatData( 0.0f ) );
+			if( thickness.source || floatValue( thickness.value.get() ) != 0.0f )
+			{
+				m_unsupported.insert( "thin film" );
+			}
+		}
+
+		// Dwa's metals take the reflectivity and edge colours of MaterialX's
+		// `artistic_ior` (Gulbrandsen 2014). An `artistic_ior` node is skipped;
+		// constant `ior` and `extinction` values are converted back.
+		void conductorColors( const InternedString &handle, Input &reflectivity, Input &edgeColor )
+		{
+			const ShaderNetwork::Parameter iorSource = m_network->input( { handle, "ior" } );
+			const ShaderNetwork::Parameter extinctionSource = m_network->input( { handle, "extinction" } );
+			if( iorSource && m_network->getShader( iorSource.shader )->getName() == "ND_artistic_ior" )
+			{
+				if( extinctionSource.shader != iorSource.shader )
+				{
+					m_unsupported.insert( "conductor_bsdf extinction from another node than its ior" );
+				}
+				reflectivity = input( iorSource.shader, "reflectivity", new Color3fData( Color3f( 0.944f, 0.776f, 0.373f ) ) );
+				edgeColor = input( iorSource.shader, "edge_color", new Color3fData( Color3f( 0.998f, 0.981f, 0.751f ) ) );
+				return;
+			}
+
+			static ConstDataPtr g_ior = new Color3fData( Color3f( 0.183f, 0.421f, 1.373f ) );
+			static ConstDataPtr g_extinction = new Color3fData( Color3f( 3.424f, 2.346f, 1.770f ) );
+			Input ior = input( handle, "ior", g_ior );
+			Input extinction = input( handle, "extinction", g_extinction );
+			if( ior.source || extinction.source )
+			{
+				m_unsupported.insert( "conductor_bsdf ior or extinction connected (other than to artistic_ior)" );
+				ior = { g_ior, {} };
+				extinction = { g_extinction, {} };
+			}
+			const Color3f n = colorValue( ior.value.get() );
+			const Color3f k = colorValue( extinction.value.get() );
+			Color3f r, g;
+			for( int i = 0; i < 3; ++i )
+			{
+				r[i] = ( ( n[i] - 1 ) * ( n[i] - 1 ) + k[i] * k[i] ) / ( ( n[i] + 1 ) * ( n[i] + 1 ) + k[i] * k[i] );
+				const float rr = std::min( std::max( r[i], 0.0f ), 0.9999f );
+				const float nMin = ( 1 - rr ) / ( 1 + rr );
+				const float nMax = ( 1 + sqrt( rr ) ) / ( 1 - sqrt( rr ) );
+				g[i] = std::min( std::max( ( nMax - n[i] ) / ( nMax - nMin ), 0.0f ), 1.0f );
+			}
+			reflectivity = { new Color3fData( r ), {} };
+			edgeColor = { new Color3fData( g ), {} };
+		}
+
+		ClosurePtr blend( const ClosurePtr &a, const ClosurePtr &b, const Input &mask )
+		{
+			if( !mask.source )
+			{
+				const float m = floatValue( mask.value.get() );
+				if( m >= 1.0f )
+				{
+					return a;
+				}
+				if( m <= 0.0f )
+				{
+					return b;
+				}
+			}
+			if( a->type == Closure::Type::Null && b->type == Closure::Type::Null )
+			{
+				return g_nullClosure;
+			}
+			auto result = std::make_shared<Closure>();
+			result->type = Closure::Type::Blend;
+			result->a = a;
+			result->b = b;
+			result->mask = mask;
+			return result;
+		}
+
+		ClosurePtr layer( const ClosurePtr &top, const ClosurePtr &base )
+		{
+			if( top->type == Closure::Type::Null )
+			{
+				return base;
+			}
+			if( base->type == Closure::Type::Null )
+			{
+				return top;
+			}
+			if( top->type == Closure::Type::Blend )
+			{
+				return blend( layer( top->a, base ), layer( top->b, base ), top->mask );
+			}
+			if( base->type == Closure::Type::Blend )
+			{
+				return blend( layer( top, base->a ), layer( top, base->b ), base->mask );
+			}
+			return merge( *top, *base );
+		}
+
+		// Two leaves : the top's lobes are added to the base's.
+		ClosurePtr merge( const Closure &top, const Closure &base )
+		{
+			if( top.opaque() )
+			{
+				// Nothing passes through a diffuse, a conductor or a
+				// transmission we can't layer.
+				return std::make_shared<Closure>( top );
+			}
+
+			auto result = std::make_shared<Closure>( base );
+			auto &params = result->params;
+			auto copy = [&]( const char *from, const char *to ) {
+				auto it = top.params.find( from );
+				if( it != top.params.end() )
+				{
+					params[to] = it->second;
+				}
+			};
+
+			if( top.coat )
+			{
+				addCoat( *result, top, true );
+			}
+			if( top.specular )
+			{
+				auto topNormal = top.params.find( "input_normal" );
+				auto baseNormal = params.find( "input_normal" );
+				const bool sameNormal =
+					topNormal == top.params.end() ||
+					( baseNormal != params.end() && baseNormal->second.source == topNormal->second.source )
+				;
+				if( !result->specular && !result->metal && sameNormal )
+				{
+					for( const char *name : g_specularInputs )
+					{
+						copy( name, name );
+					}
+					result->specular = true;
+				}
+				else
+				{
+					addCoat( *result, top, false );
+				}
+			}
+			if( top.fuzz )
+			{
+				if( result->fuzz )
+				{
+					m_unsupported.insert( "more than one sheen layer" );
+				}
+				for( const char *name : g_fuzzInputs )
+				{
+					copy( name, name );
+				}
+				result->fuzz = true;
+			}
+			return result;
+		}
+
+		// Adds the top's specular (or clearcoat, if `fromCoat`) as the result's clearcoat.
+		void addCoat( Closure &result, const Closure &top, bool fromCoat )
+		{
+			if( result.coat )
+			{
+				m_unsupported.insert( "more than two dielectric layers" );
+				return;
+			}
+			const char **from = fromCoat ? g_coatInputs : g_specularInputs;
+			for( int i = 0; i < 3; ++i )
+			{
+				auto it = top.params.find( from[i] );
+				if( it != top.params.end() )
+				{
+					result.params[g_coatInputs[i]] = it->second;
+				}
+			}
+			result.params["show_clearcoat"] = { new BoolData( true ), {} };
+			auto normal = top.params.find( fromCoat ? "independent_clearcoat_normal" : "input_normal" );
+			if( normal != top.params.end() )
+			{
+				result.params["independent_clearcoat_normal"] = normal->second;
+				result.params["use_independent_clearcoat_normal"] = { new BoolData( true ), {} };
+			}
+			result.coat = true;
+		}
+
+		//////////////////////////////////////////////////////////////////////
+		// Materials
+		//////////////////////////////////////////////////////////////////////
+
+		static bool hasMetal( const Closure &closure )
+		{
+			switch( closure.type )
+			{
+				case Closure::Type::Leaf : return closure.metal;
+				case Closure::Type::Blend : return hasMetal( *closure.a ) || hasMetal( *closure.b );
+				default : return false;
+			}
+		}
+
+		// Note : Dwa's `metallic` blends Fresnel terms over a diffuse, so a
+		// metal mixed with a diffuse by a mask between 0 and 1 is darker than
+		// MaterialX's linear mix (about 25% at 0.5).
+		ShaderNetwork::Parameter emit( const ClosurePtr &closure )
+		{
+			switch( closure->type )
+			{
+				case Closure::Type::Null :
+					if( m_nullMaterial.string().empty() )
+					{
+						m_nullMaterial = leafMaterial( Closure() );
+					}
+					return { m_nullMaterial, InternedString() };
+				case Closure::Type::Leaf :
+					return { leafMaterial( *closure ), InternedString() };
+				case Closure::Type::Blend :
+				default : {
+					const ShaderNetwork::Parameter a = emit( closure->a );
+					const ShaderNetwork::Parameter b = emit( closure->b );
+					const InternedString handle = addShader( "DwaLayerMaterial", "layer" );
+					m_network->addConnection( { a, { handle, "material_A" } } );
+					m_network->addConnection( { b, { handle, "material_B" } } );
+					setInput( handle, "mask", closure->mask );
+					return { handle, InternedString() };
+				}
+			}
+		}
+
+		InternedString leafMaterial( const Closure &leaf )
+		{
+			const InternedString handle = addShader( "DwaBaseMaterial", "material" );
+			{
+				// Every lobe the leaf doesn't use is off.
+				ShaderPtr material = m_network->getShader( handle )->copy();
+				material->parameters()["albedo"] = new Color3fData( Color3f( 0.0f ) );
+				material->parameters()["specular"] = new FloatData( 0.0f );
+				material->parameters()["metallic"] = new FloatData( 0.0f );
+				material->parameters()["transmission"] = new FloatData( 0.0f );
+				if( m_specularOn && !leaf.specular && !leaf.metal )
+				{
+					material->parameters()["specular"] = new FloatData( 1.0f );
+					material->parameters()["refractive_index"] = new FloatData( 1.0f );
+				}
+				m_network->setShader( handle, std::move( material ) );
+			}
+			for( const auto &[name, input] : leaf.params )
+			{
+				if( name == "input_normal" || name == "independent_clearcoat_normal" )
+				{
+					m_network->addConnection( { normalMap( input.source ), { handle, name } } );
+				}
+				else
+				{
+					setInput( handle, name, input );
+				}
+			}
+			setInput( handle, "presence", m_presence );
+			if( m_emission.source || m_emission.value )
+			{
+				setInput( handle, "show_emission", { new BoolData( true ), {} } );
+				setInput( handle, "emission", m_emission );
+			}
+			return handle;
+		}
+
+		// MaterialX normals are vectors, but Dwa materials take a NormalMap
+		// object. RgbToNormalMap passes a vector through as the normal.
+		ShaderNetwork::Parameter normalMap( const ShaderNetwork::Parameter &source )
+		{
+			auto it = m_normalMaps.find( source );
+			if( it == m_normalMaps.end() )
+			{
+				const InternedString handle = addShader( "RgbToNormalMap", "normal" );
+				m_network->addConnection( { source, { handle, "input" } } );
+				it = m_normalMaps.insert( { source, handle } ).first;
+			}
+			return { it->second, InternedString() };
+		}
+
+		ShaderNetwork *m_network;
+		const InternedString m_surfaceHandle;
+		const string m_type;
+		Input m_presence;
+		Input m_emission;
+		InternedString m_nullMaterial;
+		bool m_specularOn = false;
+		std::map<ShaderNetwork::Parameter, InternedString> m_normalMaps;
+		std::set<string> m_unsupported;
+
+};
+
 } // namespace
 
 ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
@@ -681,16 +1320,10 @@ ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
 	}
 
 	const SurfaceModel *model = surfaceModel( output->getName() );
-	if( !model )
+	const bool bsdfGraph = output->getName() == "ND_surface";
+	if( !model && !bsdfGraph )
 	{
-		if( output->getName() == "ND_surface" )
-		{
-			msg( Msg::Warning, g_context, "MaterialX BSDF graphs (\"ND_surface\") aren't supported by MoonRay yet, ignoring the network" );
-		}
-		else
-		{
-			msg( Msg::Warning, g_context, fmt::format( "MaterialX surface \"{}\" isn't supported by MoonRay, ignoring the network", output->getName() ) );
-		}
+		msg( Msg::Warning, g_context, fmt::format( "MaterialX surface \"{}\" isn't supported by MoonRay, ignoring the network", output->getName() ) );
 		return nullptr;
 	}
 
@@ -701,7 +1334,14 @@ ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
 	convertSeparates( result.get() );
 	convertDots( result.get() );
 	convertImages( result.get() );
-	SurfaceConverter( result.get(), result->getOutput().shader, *model ).convert();
+	if( bsdfGraph )
+	{
+		BSDFConverter( result.get() ).convert();
+	}
+	else
+	{
+		SurfaceConverter( result.get(), result->getOutput().shader, *model ).convert();
+	}
 
 	return result;
 }

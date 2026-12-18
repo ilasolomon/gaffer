@@ -243,6 +243,135 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( rdla, r'ND_extract_color3\("shader:[0-9a-f]+/separate.outr"\) \{[^}]*\["in"\] = Rgb\(0.1000.*, 0.2000.*, 0.3000.*\)' )
 		self.assertNotIn( "separate3", rdla )
 
+	def __bsdfGraphRDLA( self, shaders, connections ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		shaders["surface"] = IECoreScene.Shader( "ND_surface", "surface" )
+		material = IECoreScene.ShaderNetwork(
+			shaders = shaders,
+			connections = connections + [ ( ( "bsdf", "out" ), ( "surface", "bsdf" ) ) ],
+			output = ( "surface", "out" )
+		)
+		with IECore.CapturingMessageHandler() as mh :
+			renderer.object(
+				"/sphere", IECoreScene.SpherePrimitive( 1 ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : material } ) )
+			)
+			renderer.render()
+			del renderer
+
+		return fileName.read_text(), mh.messages
+
+	def testMaterialXBSDFLayer( self ) :
+
+		# A dielectric over a diffuse is one DwaBaseMaterial.
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_layer_bsdf", "surface" ),
+				"top" : IECoreScene.Shader( "ND_dielectric_bsdf", "surface", { "ior" : 1.4, "roughness" : imath.V2f( 0.04 ) } ),
+				"base" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "surface", { "color" : imath.Color3f( 0.8, 0.3, 0.1 ), "roughness" : 0.5 } ),
+			},
+			[
+				( ( "top", "out" ), ( "bsdf", "top" ) ),
+				( ( "base", "out" ), ( "bsdf", "base" ) ),
+			]
+		)
+		self.assertEqual( messages, [] )
+		self.assertNotIn( "DwaLayerMaterial", rdla )
+		self.assertEqual( rdla.count( "DwaBaseMaterial(\"shader:" ), 2 ) # The assignment and the definition.
+		material = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface.material"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( material, r'\["albedo"\] = Rgb\(0.8000.*, 0.3000.*, 0.1000.*\)' )
+		self.assertRegex( material, r'\["diffuse_roughness"\] = 0.5' )
+		self.assertRegex( material, r'\["refractive_index"\] = 1.39999' )
+		self.assertRegex( material, r'\["roughness"\] = 0.2000' )
+		self.assertNotRegex( material, r'\["specular"\]' ) # On, its default.
+
+	def testMaterialXBSDFMix( self ) :
+
+		# A mix is a DwaLayerMaterial, whose mask can be bound. A conductor takes
+		# the colours of its `artistic_ior`.
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_mix_bsdf", "surface" ),
+				"mask" : IECoreScene.Shader( "ND_image_float", "shader", { "file" : "mask.png" } ),
+				"metal" : IECoreScene.Shader( "ND_conductor_bsdf", "surface", { "roughness" : imath.V2f( 0.09 ) } ),
+				"ior" : IECoreScene.Shader( "ND_artistic_ior", "shader", { "reflectivity" : imath.Color3f( 0.9, 0.6, 0.2 ), "edge_color" : imath.Color3f( 1, 0.9, 0.5 ) } ),
+				"diffuse" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "surface", { "color" : imath.Color3f( 0.5 ) } ),
+			},
+			[
+				( ( "metal", "out" ), ( "bsdf", "fg" ) ),
+				( ( "diffuse", "out" ), ( "bsdf", "bg" ) ),
+				( ( "mask", "out" ), ( "bsdf", "mix" ) ),
+				( ( "ior", "ior" ), ( "metal", "ior" ) ),
+				( ( "ior", "extinction" ), ( "metal", "extinction" ) ),
+			]
+		)
+		self.assertEqual( messages, [] )
+		layer = re.search( r'DwaLayerMaterial\("shader:[0-9a-f]+/surface.layer"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( layer, r'\["material_A"\] = DwaBaseMaterial\("shader:[0-9a-f]+/surface.material"\)' )
+		self.assertRegex( layer, r'\["material_B"\] = DwaBaseMaterial\("shader:[0-9a-f]+/surface.material1"\)' )
+		self.assertRegex( layer, r'\["mask"\] = bind\(ND_image_float\("shader:[0-9a-f]+/mask"\)' )
+
+		metal = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface.material"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( metal, r'\["metallic"\] = 1' )
+		self.assertRegex( metal, r'\["metallic_color"\] = Rgb\(0.8999.*, 0.6000.*, 0.2000.*\)' )
+		self.assertRegex( metal, r'\["metallic_edge_color"\] = Rgb\(1, 0.8999.*, 0.5\)' )
+		self.assertRegex( metal, r'\["roughness"\] = 0.3000' )
+		self.assertNotIn( "artistic_ior", rdla )
+
+		# Mixed with a metal, the diffuse keeps `specular` on, with an index of one.
+		diffuse = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface.material1"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( diffuse, r'\["albedo"\] = Rgb\(0.5, 0.5, 0.5\)' )
+		self.assertRegex( diffuse, r'\["refractive_index"\] = 1\b' )
+		self.assertNotRegex( diffuse, r'\["specular"\]' )
+
+	def testMaterialXBSDFLayerOverMix( self ) :
+
+		# A sheen masked by a mix with nothing (a dielectric of weight 0), over
+		# a diffuse : the mask moves above the layer.
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_layer_bsdf", "surface" ),
+				"topMix" : IECoreScene.Shader( "ND_mix_bsdf", "surface", { "mix" : 0.25 } ),
+				"sheen" : IECoreScene.Shader( "ND_sheen_bsdf", "surface", { "color" : imath.Color3f( 1, 0, 0 ) } ),
+				"nothing" : IECoreScene.Shader( "ND_dielectric_bsdf", "surface", { "weight" : 0.0, "ior" : 1.0 } ),
+				"base" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "surface" ),
+			},
+			[
+				( ( "sheen", "out" ), ( "topMix", "fg" ) ),
+				( ( "nothing", "out" ), ( "topMix", "bg" ) ),
+				( ( "topMix", "out" ), ( "bsdf", "top" ) ),
+				( ( "base", "out" ), ( "bsdf", "base" ) ),
+			]
+		)
+		self.assertEqual( messages, [] )
+		layer = re.search( r'DwaLayerMaterial\("shader:[0-9a-f]+/surface.layer"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( layer, r'\["mask"\] = 0.25' )
+		withSheen = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface.material"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( withSheen, r'\["show_fuzz"\] = true' )
+		self.assertRegex( withSheen, r'\["fuzz_albedo"\] = Rgb\(1, 0, 0\)' )
+		self.assertRegex( withSheen, r'\["albedo"\] = Rgb\(0.1800.*, 0.1800.*, 0.1800.*\)' )
+		without = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface.material1"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertNotIn( "fuzz", without )
+		self.assertRegex( without, r'\["albedo"\] = Rgb\(0.1800.*, 0.1800.*, 0.1800.*\)' )
+
+	def testMaterialXBSDFUnsupported( self ) :
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_generalized_schlick_bsdf", "surface" ),
+			},
+			[]
+		)
+		self.assertEqual( len( messages ), 1 )
+		self.assertEqual( messages[0].level, IECore.Msg.Level.Warning )
+		self.assertIn( "no equivalent for ND_generalized_schlick_bsdf", messages[0].message )
+
 	def testUSDPreviewSurface( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"
@@ -292,7 +421,7 @@ class RendererTest( GafferTest.TestCase ) :
 
 		moonray = network( "DwaMetalMaterial" )
 		mtlx = network( "ND_open_pbr_surface_surfaceshader" )
-		bsdfGraph = network( "ND_surface" )
+		unsupported = network( "ND_surface_unlit" )
 		usd = network( "UsdPreviewSurface" )
 
 		with IECore.CapturingMessageHandler() as mh :
@@ -300,8 +429,8 @@ class RendererTest( GafferTest.TestCase ) :
 				"moonray" : { "moonray:surface" : moonray, "mtlx:surface" : mtlx, "surface" : usd },
 				"mtlx" : { "mtlx:surface" : mtlx, "surface" : usd },
 				# A MaterialX network MoonRay can't render gives way to the next one.
-				"fallback" : { "mtlx:surface" : bsdfGraph, "surface" : usd },
-				"none" : { "mtlx:surface" : bsdfGraph },
+				"fallback" : { "mtlx:surface" : unsupported, "surface" : usd },
+				"none" : { "mtlx:surface" : unsupported },
 			}.items() :
 				renderer.object( "/" + name, IECoreScene.SpherePrimitive( 1 ), renderer.attributes( IECore.CompoundObject( attributes ) ) )
 			renderer.render()
@@ -312,7 +441,7 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( rdla, r'SphereGeometry\("geometry:/mtlx"\), "", DwaBaseMaterial\(' )
 		self.assertRegex( rdla, r'SphereGeometry\("geometry:/fallback"\), "", UsdPreviewSurface\(' )
 		self.assertRegex( rdla, r'SphereGeometry\("geometry:/none"\), "", DwaBaseMaterial\("__defaultMaterial"\)' )
-		self.assertIn( "BSDF graphs", " ".join( m.message for m in mh.messages ) )
+		self.assertIn( "\"ND_surface_unlit\" isn't supported by MoonRay", " ".join( m.message for m in mh.messages ) )
 
 	def testUSDLights( self ) :
 
