@@ -178,8 +178,10 @@ bool convert( const fs::path &source, const fs::path &destination )
 	fs::rename( temporary, destination, ec );
 	if( ec )
 	{
+		// Before `remove()` reuses `ec`.
+		const string error = ec.message();
 		fs::remove( temporary, ec );
-		IECore::msg( IECore::Msg::Warning, "IECoreCycles", fmt::format( "Unable to write texture \"{}\" : {}", destination.string(), ec.message() ) );
+		IECore::msg( IECore::Msg::Warning, "IECoreCycles", fmt::format( "Unable to write texture \"{}\" : {}", destination.string(), error ) );
 		return false;
 	}
 
