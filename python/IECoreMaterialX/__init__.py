@@ -37,9 +37,14 @@
 import os
 import pathlib
 
-if hasattr( os, "add_dll_directory" ) :
+# Gaffer ships MaterialX in its own `bin` folder, which IECore adds to the DLL
+# search path on Windows (from `IECORE_DLL_DIRECTORIES`), so import it first.
+# `MATERIALX_ROOT` is only needed for a MaterialX installed elsewhere.
+if hasattr( os, "add_dll_directory" ) and "MATERIALX_ROOT" in os.environ :
 	os.add_dll_directory( ( pathlib.Path( os.environ["MATERIALX_ROOT"] ) / "bin" ).resolve() )
 del os, pathlib # Don't pollute the namespace
+
+__import__( "IECoreScene" )
 
 from ._IECoreMaterialX import *
 
