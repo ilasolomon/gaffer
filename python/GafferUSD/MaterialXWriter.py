@@ -388,13 +388,18 @@ def __nodeGraphOutput( nodeGraph, sourceNode, outputName, mxType ) :
 def __texturePath( path, directory, absolute ) :
 
 	if absolute :
-		return os.path.abspath( os.path.join( directory, path ) ) if directory and not os.path.isabs( path ) else path
-	if os.path.isabs( path ) and directory :
+		result = os.path.abspath( os.path.join( directory, path ) ) if directory and not os.path.isabs( path ) else path
+	elif os.path.isabs( path ) and directory :
 		try :
-			return os.path.relpath( path, os.path.abspath( directory ) )
+			result = os.path.relpath( path, os.path.abspath( directory ) )
 		except ValueError :
-			return path
-	return path
+			# On another drive, on Windows.
+			result = path
+	else :
+		result = path
+
+	# MaterialX documents use "/" separators on every platform.
+	return result.replace( os.sep, "/" ) if os.sep != "/" else result
 
 def __writeLooks( scene, written ) :
 

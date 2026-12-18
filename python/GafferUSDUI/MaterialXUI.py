@@ -42,6 +42,7 @@
 
 import functools
 import os
+import pathlib
 
 import imath
 
@@ -66,8 +67,9 @@ __helpPageKey = "materialX:helpPage"
 # or "" if it isn't installed.
 def helpURL( page ) :
 
-	fileName = os.path.join( os.path.dirname( __file__ ), "help", page + ".html" )
-	return "file://" + fileName if os.path.isfile( fileName ) else ""
+	fileName = pathlib.Path( __file__ ).parent / "help" / ( page + ".html" )
+	# `as_uri()` rather than "file://" + fileName, which isn't a URL on Windows.
+	return fileName.as_uri() if fileName.is_file() else ""
 
 ## Gives `box` the MaterialX icon and colour, `page` of the help as its
 # documentation, and `typeLabel` as the type the Node Editor shows for it in

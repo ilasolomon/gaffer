@@ -36,6 +36,8 @@
 
 import os
 import unittest
+import urllib.parse
+import urllib.request
 
 import imath
 
@@ -242,7 +244,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 				look = '<look name="default"><materialassign name="ma1" material="{}" geom="/a" /></look>'.format( names[0] ) if look else ""
 			) )
 
-		return str( fileName )
+		return fileName.as_posix()
 
 	def __network( self, scene, path ) :
 
@@ -424,7 +426,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		) :
 			url = Gaffer.Metadata.value( node, "documentation:url" )
 			self.assertTrue( url.endswith( "/help/{}.html".format( page ) ), url )
-			self.assertTrue( os.path.isfile( url[len( "file://" ):] ), url )
+			self.assertTrue( os.path.isfile( urllib.request.url2pathname( urllib.parse.urlparse( url ).path ) ), url )
 			self.assertEqual( Gaffer.Metadata.value( node, "typeLabel" ), label )
 			self.assertEqual( Gaffer.Metadata.value( node, "icon" ), GafferUSDUI.MaterialXUI.icon )
 			self.assertEqual( Gaffer.Metadata.value( node, "nodeGadget:color" ), GafferUSDUI.MaterialXUI.color )
@@ -571,7 +573,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		( self.temporaryDirectory() / "files" / "texture.png" ).touch()
 		GafferUSDUI.MaterialXLibrary.addFiles( library, [ mtlxFile ] )
 
-		fileName = str( self.temporaryDirectory() / "export" / "library.mtlx" )
+		fileName = ( self.temporaryDirectory() / "export" / "library.mtlx" ).as_posix()
 		with IECore.CapturingMessageHandler() as mh :
 			written = GafferUSDUI.MaterialXLibrary.exportMaterials( library, fileName )
 		self.assertEqual( [ m.message for m in mh.messages ], [] )
@@ -583,7 +585,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		self.assertEqual( sorted( m.getName() for m in document.getMaterialNodes() ), [ "gold", "green", "red" ] )
 		# The texture of the loaded file, relative to the exported file.
 		image = document.getNodeGraph( "NG_red" ).getNode( "tex" )
-		self.assertEqual( image.getInput( "file" ).getValueString(), os.path.join( "..", "files", "texture.png" ) )
+		self.assertEqual( image.getInput( "file" ).getValueString(), "../files/texture.png" )
 
 		# A file per material.
 		written = GafferUSDUI.MaterialXLibrary.exportMaterials( library, str( self.temporaryDirectory() / "perMaterial" / "${material}.mtlx" ) )
