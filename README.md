@@ -56,6 +56,10 @@ conflict resolutions), and the later commits build on it.
   transmission, a closure Cycles doesn't provide, so the surface rendered nothing. Gaffer's
   `anisotropic_vdf` leaves the medium out for Cycles (Arnold keeps it), and Cycles warns when
   `transmission_depth` or `thickness` asks for one.
+- Arnold : MaterialX OpenPBR emission matches the other renderers. Arnold's native
+  `openpbr_surface` takes 1000 nits as 1 where MaterialX takes 1 nit, so emission was 1000 times
+  too dark. MaterialX `boolean` inputs on OSL shaders (eg. `thin_walled` on `surface`) are no
+  longer dropped with an "Unsupported value type BoolData" warning.
 - MaterialX `subsurface_bsdf` in Cycles backports Cycles 5.2's fix to the OSL `subsurface_bssrdf`
   closure: the albedo is part of the weight (it rendered near-white), and `radius` is the mean free
   path, without Cycles 5.1's legacy 1/(4π) scaling. It now matches Cycles' native random walk

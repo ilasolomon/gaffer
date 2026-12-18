@@ -710,6 +710,9 @@ const InternedString g_edfParameter( "edf" );
 const InternedString g_emissionParameter( "emission" );
 const InternedString g_emissiveColorParameter( "emissiveColor" );
 const InternedString g_emissionColorParameter( "emission_color" );
+const InternedString g_emissionLuminanceParameter( "emission_luminance" );
+// Nits of OpenPBR `emission_luminance` that Arnold renders as a radiance of 1.
+const float g_arnoldNitsPerUnit = 1000.0f;
 const InternedString g_emittanceParameter( "emittance" );
 const InternedString g_enableColorTemperatureParameter( "enableColorTemperature" );
 const InternedString g_exposureParameter( "exposure" );
@@ -742,6 +745,7 @@ const InternedString g_normalizeParameter( "normalize" );
 const InternedString g_normalParameter( "normal" );
 const InternedString g_offsetParameter( "offset" );
 const InternedString g_opacityParameter( "opacity" );
+const InternedString g_outParameter( "out" );
 const InternedString g_opacityThresholdParameter( "opacityThreshold" );
 const InternedString g_penumbraAngleParameter( "penumbra_angle" );
 const InternedString g_rParameter( "r" );
@@ -1252,6 +1256,24 @@ void IECoreArnold::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 			for( const auto &[name, value] : shader->parameters() )
 			{
 				newShader->parameters()[name] = value;
+			}
+			// Arnold's `openpbr_surface` emits a radiance of 1 for 1000 nits of
+			// `emission_luminance`, while MaterialX's implementation (which Cycles and
+			// RenderMan render) emits 1 for 1 nit. Scale it to match MaterialX.
+			if( const ShaderNetwork::Parameter luminanceInput = shaderNetwork->input( { handle, g_emissionLuminanceParameter } ) )
+			{
+				ShaderPtr multiplyShader = new Shader( "ND_multiply_float", "shader" );
+				multiplyShader->parameters()[g_in2Parameter] = new FloatData( g_arnoldNitsPerUnit );
+				const InternedString multiplyHandle = shaderNetwork->addShader( handle.string() + "EmissionLuminance", std::move( multiplyShader ) );
+				shaderNetwork->addConnection( ShaderNetwork::Connection( luminanceInput, { multiplyHandle, g_in1Parameter } ) );
+				shaderNetwork->removeConnection( ShaderNetwork::Connection( luminanceInput, { handle, g_emissionLuminanceParameter } ) );
+				shaderNetwork->addConnection( ShaderNetwork::Connection( { multiplyHandle, g_outParameter }, { handle, g_emissionLuminanceParameter } ) );
+			}
+			else
+			{
+				newShader->parameters()[g_emissionLuminanceParameter] = new FloatData(
+					parameterValue( shader.get(), g_emissionLuminanceParameter, 0.0f ) * g_arnoldNitsPerUnit
+				);
 			}
 		}
 		else if( shader->getName() == "UsdTransform2d" )

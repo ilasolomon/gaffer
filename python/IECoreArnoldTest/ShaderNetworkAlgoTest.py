@@ -419,7 +419,8 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 	def testConvertMaterialXOpenPBR( self ) :
 
 		# MaterialX `open_pbr_surface` becomes Arnold's native `openpbr_surface`, whose
-		# parameters have the same names, types and defaults.
+		# parameters have the same names, types and defaults. Only `emission_luminance`
+		# is scaled, as Arnold takes 1000 nits as a radiance of 1.
 
 		network = IECoreScene.ShaderNetwork(
 			shaders = {
@@ -431,6 +432,7 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 						"transmission_depth" : 0.5,
 						"geometry_thin_walled" : True,
 						"geometry_coat_normal" : imath.V3f( 0, 1, 0 ),
+						"emission_luminance" : 2.0,
 					}
 				),
 				"color" : IECoreScene.Shader( "ND_constant_color3", "shader", { "value" : imath.Color3f( 0.1, 0.2, 0.3 ) } ),
@@ -464,6 +466,26 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 			v = arnold.AiNodeGetVec( surface, "geometry_coat_normal" )
 			self.assertEqual( ( v.x, v.y, v.z ), ( 0, 1, 0 ) )
 			self.assertTrue( arnold.AiNodeIsLinked( surface, "base_color" ) )
+			self.assertAlmostEqual( arnold.AiNodeGetFlt( surface, "emission_luminance" ), 2000.0 )
+
+		# A connected `emission_luminance` goes through a multiply.
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface" ),
+				"luminance" : IECoreScene.Shader( "ND_constant_float", "shader", { "value" : 3.0 } ),
+			},
+			connections = [
+				( ( "luminance", "out" ), ( "surface", "emission_luminance" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		IECoreArnold.ShaderNetworkAlgo.convertUSDShaders( network )
+		multiply = network.input( ( "surface", "emission_luminance" ) )
+		self.assertEqual( network.getShader( multiply.shader ).name, "ND_multiply_float" )
+		self.assertEqual( network.getShader( multiply.shader ).parameters["in2"].value, 1000.0 )
+		self.assertEqual( network.input( ( multiply.shader, "in1" ) ), ( "luminance", "out" ) )
 
 	def testConvertUSDPreviewSurfaceNormalMap( self ) :
 
