@@ -102,6 +102,12 @@ void setParameterInternal( AtNode *node, AtString name, int parameterType, bool 
 						msg( Msg::Warning, "setParameter", fmt::format( "Int64Data value {} is out of range for parameter \"{}\"", data->readable(), name ) );
 					}
 				}
+				// Accept a bool as an alternate, since OSL has no boolean type : MaterialX
+				// `boolean` inputs (eg. `thin_walled`) are `int` parameters on OSL shaders.
+				else if( const BoolData *data = runTimeCast<const BoolData>( value ) )
+				{
+					AiNodeSetInt( node, name, data->readable() ? 1 : 0 );
+				}
 				else if( const IntData *data = dataCast<IntData>( name, value, messageContext ) )
 				{
 					AiNodeSetInt( node, name, data->readable() );
