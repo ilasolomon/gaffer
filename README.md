@@ -52,6 +52,10 @@ conflict resolutions), and the later commits build on it.
   plain binding, in Cycles, Arnold and RenderMan. Bindings without a purpose take precedence.
 - MaterialX `translucent_bsdf` (used by `standard_surface` for `thin_walled` subsurface) is
   implemented with Cycles' `translucent` closure. Before, it rendered black.
+- OpenPBR and glTF glass render in Cycles. Both put an `anisotropic_vdf` medium under the
+  transmission, a closure Cycles doesn't provide, so the surface rendered nothing. Gaffer's
+  `anisotropic_vdf` leaves the medium out for Cycles (Arnold keeps it), and Cycles warns when
+  `transmission_depth` or `thickness` asks for one.
 - MaterialX `subsurface_bsdf` in Cycles backports Cycles 5.2's fix to the OSL `subsurface_bssrdf`
   closure: the albedo is part of the weight (it rendered near-white), and `radius` is the mean free
   path, without Cycles 5.1's legacy 1/(4π) scaling. It now matches Cycles' native random walk

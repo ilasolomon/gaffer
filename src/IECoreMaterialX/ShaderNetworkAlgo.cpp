@@ -255,7 +255,10 @@ ShaderSearchPathCache g_shaderSearchPathCache( shaderCacheGetter, 10000 );
 // - Arnold's builtin `conductor_bsdf()` ignores `ior` and `extinction` (every metal is
 //   grey), so calls to it are redirected to Arnold's `metal()` closure, as Arnold's own
 //   MaterialX implementation does. The thin film is ignored.
+// - `__GAFFER_ARNOLD__` is defined, for Gaffer's OSL implementations that differ for
+//   Arnold (`mx_anisotropic_vdf.osl`).
 const std::string g_arnoldCompatibilityCode = R"(
+#define __GAFFER_ARNOLD__
 closure color subsurface_bssrdf( normal N, color albedo, color radius, float anisotropy )
 {
 	return randomwalk_bssrdf( vector( radius ), albedo, anisotropy );
@@ -691,6 +694,8 @@ const std::vector<std::pair<std::string, std::string>> g_gafferOSLImplementation
 	// Implemented inline by MaterialX. Cycles crashes on a `layer()` with an empty base.
 	{ "IM_layer_bsdf_genosl", "gaffer/genosl/mx_layer_bsdf.osl" },
 	{ "IM_layer_vdf_genosl", "gaffer/genosl/mx_layer_vdf.osl" },
+	// Uses a closure that Cycles doesn't provide, for the medium of transmissive surfaces.
+	{ "IM_anisotropic_vdf_genosl", "gaffer/genosl/mx_anisotropic_vdf.osl" },
 	// Backports Cycles 5.2's fix to the `subsurface_bssrdf` closure. Remove with Cycles 5.2.
 	{ "IM_subsurface_bsdf_genosl", "gaffer/genosl/mx_subsurface_bsdf.osl" },
 	// Implemented inline by MaterialX with the renderer's `I`, which renderers define differently.

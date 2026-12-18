@@ -1157,6 +1157,9 @@ void transferUSDParameter( ShaderNetwork *network, InternedString shaderHandle, 
 const InternedString g_absorptionCoeffsParameter( "absorption_coeffs" );
 const InternedString g_absorptionParameter( "absorption" );
 const InternedString g_anisotropyParameter( "anisotropy" );
+const InternedString g_transmissionParameter( "transmission" );
+const InternedString g_transmissionDepthParameter( "transmission_depth" );
+const InternedString g_thicknessParameter( "thickness" );
 const InternedString g_aParameter( "a" );
 const InternedString g_alphaParameter( "alpha" );
 const InternedString g_angleParameter( "angle" );
@@ -2908,6 +2911,29 @@ void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderN
 		else if( shader->getName() == "ND_chiang_hair_bsdf" )
 		{
 			newShader = convertMtlxHair( shaderNetwork, handle, shader.get() );
+		}
+		else if( shader->getName() == "ND_open_pbr_surface_surfaceshader" || shader->getName() == "ND_gltf_pbr_surfaceshader" )
+		{
+			// These put a medium inside transmissive surfaces, as an `anisotropic_vdf`
+			// under the transmission. Cycles only takes volumes from a volume shader, so
+			// Gaffer's OSL implementation of `anisotropic_vdf` leaves the medium out (see
+			// `materialX/gaffer/genosl/mx_anisotropic_vdf.osl`).
+			const bool openPBR = shader->getName() == "ND_open_pbr_surface_surfaceshader";
+			const InternedString weight = openPBR ? g_transmissionWeightParameter : g_transmissionParameter;
+			const InternedString depth = openPBR ? g_transmissionDepthParameter : g_thicknessParameter;
+			auto used = [&] ( InternedString name ) {
+				return shaderNetwork->input( { handle, name } ) || parameterValue<float>( shader.get(), name, 0.0f ) > 0.0f;
+			};
+			if( used( weight ) && used( depth ) )
+			{
+				msg(
+					Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+					fmt::format(
+						"The transmission medium (`{}`) of MaterialX node \"{}\" is not supported in Cycles, so its absorption and scattering are ignored",
+						depth.string(), handle.string()
+					)
+				);
+			}
 		}
 		else if( shader->getName() == "ND_volume" || shader->getName() == "ND_add_vdf" )
 		{
