@@ -102,6 +102,11 @@ conflict resolutions), and the later commits build on it.
   inputs of the Lama nodes are passed as the native names (`diffuseColor`, `diffuseNormal`, ...), and
   the dielectric's `direction` and `rotation` as `anisotropyDirection` and `anisotropyRotation` :
   RenderMan 27.3 lists the MaterialX names as hidden parameters, but ignores them.
+- RenderMan renders `open_pbr_surface`, which used to render grey : at render time, MaterialX's own
+  `open_pbr_surface_to_standard_surface` translation node computes Standard Surface inputs from the
+  OpenPBR ones, and the result renders as `standard_surface` (`PxrSurface`). It is an approximation : on
+  `checks/renderman_openpbr.py` most cases are within 4% of Cycles, but fuzz is darker (PxrSurface's
+  sheen), and dispersion and the coat tangent are dropped.
 - RenderMan renders MaterialX's standard BSDF and EDF nodes, by converting them to native Lama shaders
   at render time (RenderMan has no OSL closures, so they couldn't render, and materials made from them
   rendered grey). `oren_nayar_diffuse_bsdf`, `dielectric_bsdf`, `conductor_bsdf`, `sheen_bsdf`,
