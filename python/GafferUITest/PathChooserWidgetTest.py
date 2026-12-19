@@ -229,6 +229,30 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 		self.assertFalse( widget._PathChooserWidget__fileTypeRow.getVisible() )
 		self.assertEqual( self.__listedNames( widget ), [ "a" ] )
 
+	def testFolderIcons( self ) :
+
+		directory = self.temporaryDirectory()
+		( directory / "folder" ).mkdir()
+		( directory / "file.exr" ).write_bytes( b"x" )
+
+		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( directory ) )
+		column = widget.pathListingWidget().getColumns()[0]
+		self.assertIs( column, GafferUI.PathListingWidget.defaultFileSystemNameColumn )
+		self.assertEqual( column.headerData( widget.pathListingWidget().getPath() ).value, "Name" )
+
+		children = { c[-1] : c for c in widget.pathListingWidget().getPath().children() }
+		folder = column.cellData( children["folder"] )
+		self.assertEqual( folder.value, "folder" )
+		self.assertEqual( folder.icon, "pathChooserFolder.png" )
+		self.assertIsNotNone( GafferUI.Image._qtPixmapFromFile( "pathChooserFolder.png" ) )
+
+		file = column.cellData( children["file.exr"] )
+		self.assertEqual( file.value, "file.exr" )
+		self.assertIsNone( file.icon )
+
+		# Only file system paths get folder icons.
+		self.assertIsNone( column.cellData( Gaffer.DictPath( { "a" : { "b" : 1 } }, "/a" ) ).icon )
+
 	def testListingSplitContainer( self ) :
 
 		# Clients such as the BrowserEditor resize the listing and preview by
