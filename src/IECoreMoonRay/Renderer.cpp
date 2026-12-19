@@ -61,6 +61,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
+#include <regex>
 #include <unordered_map>
 
 #include <sys/wait.h>
@@ -134,6 +135,49 @@ T *reportedCast( const IECore::RunTimeTyped *v, const char *type, const Interned
 bool startsWith( const string &s, const string &prefix )
 {
 	return s.size() >= prefix.size() && s.compare( 0, prefix.size(), prefix ) == 0;
+}
+
+// Passes a line of `moonray` output on as a message. MoonRay colours its
+// errors and warnings with escape sequences and prefixes them with their
+// level; with `-info` it also prints statistics after a time and memory
+// prefix. Those, and other lines, are debug messages, except the progress
+// and the images written (but not `hiddenOutput`).
+void moonrayMessage( const string &output, const string &hiddenOutput )
+{
+	static const std::regex g_escape( "\x1b\\[[0-9;]*[A-Za-z]" );
+	static const std::regex g_level( "^\\s*(Fatal|Error|Warning|Info|Debug): ?(.*)$" );
+	static const std::regex g_info( "^[0-9]+:[0-9]{2}:[0-9]{2} +[0-9.]+ [KMGT]?B \\| ?(.*)$" );
+
+	string line = std::regex_replace( output, g_escape, "" );
+	while( !line.empty() && isspace( (unsigned char)line.back() ) )
+	{
+		line.pop_back();
+	}
+	if( line.empty() )
+	{
+		return;
+	}
+
+	std::smatch match;
+	if( std::regex_match( line, match, g_level ) )
+	{
+		const string level = match[1];
+		const Msg::Level msgLevel =
+			level == "Fatal" || level == "Error" ? Msg::Error :
+			level == "Warning" ? Msg::Warning :
+			level == "Info" ? Msg::Info : Msg::Debug
+		;
+		msg( msgLevel, "MoonRay", match.str( 2 ) );
+		return;
+	}
+
+	string text = line;
+	if( std::regex_match( line, match, g_info ) )
+	{
+		text = match.str( 1 );
+	}
+	const bool info = startsWith( text, "Rendering [" ) || ( startsWith( text, "Wrote " ) && text != "Wrote " + hiddenOutput );
+	msg( info ? Msg::Info : Msg::Debug, "MoonRay", text );
 }
 
 string shellQuote( const string &s )
@@ -821,18 +865,9 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				throw IECore::Exception( "Failed to run MoonRay : " + command );
 			}
 			char buffer[4096];
-			string line;
 			while( fgets( buffer, sizeof( buffer ), pipe ) )
 			{
-				line = buffer;
-				while( !line.empty() && ( line.back() == '\n' || line.back() == '\r' ) )
-				{
-					line.pop_back();
-				}
-				if( !line.empty() )
-				{
-					msg( Msg::Info, "MoonRay", line );
-				}
+				moonrayMessage( buffer, defaultOutputPath.string() );
 			}
 			const int status = pclose( pipe );
 
