@@ -169,6 +169,29 @@ __menuSections = {
 	"moonray:light" : "Light",
 }
 
+# Submenus for the map classes, in order : the first match wins, the rest go
+# in "Utility".
+__mapSubmenus = [
+	( "USD", lambda c : c.startswith( "Usd" ) ),
+	( "Normal", lambda c : "Normal" in c ),
+	( "Image and Projection", lambda c : c in ( "ImageMap", "UVTransformMap" ) or c.startswith( "Project" ) ),
+	( "Color", lambda c : c.startswith( "ColorCorrect" ) or c in (
+		"HsvToRgbMap", "RgbToHsvMap", "RgbToLabMap", "FloatToRgbMap", "RgbToFloatMap", "MultiChannelToFloatMap", "ConstantColorMap"
+	) ),
+	( "Noise and Procedural", lambda c : c.startswith( "Noise" ) or c in (
+		"RampMap", "GradientMap", "CheckerboardMap", "RandomMap", "WireframeMap", "CurvatureMap", "DirectionalMap"
+	) ),
+	( "Hair", lambda c : c.startswith( "Hair" ) ),
+	( "Volume", lambda c : c.startswith( "OpenVdb" ) ),
+]
+
+def __mapSubmenu( className ) :
+
+	for submenu, match in __mapSubmenus :
+		if match( className ) :
+			return submenu
+	return "Utility"
+
 ## Appends a menu item for each MoonRay shader and light class to the node menu.
 def appendShaders( menuDefinition, prefix = "/MoonRay" ) :
 
@@ -176,6 +199,11 @@ def appendShaders( menuDefinition, prefix = "/MoonRay" ) :
 
 		if className.startswith( "Test" ) :
 			# MoonRay's unit test classes.
+			continue
+
+		if className.startswith( "ND_" ) :
+			# MoonRay's implementations of MaterialX nodes. Those are authored with
+			# the MaterialX menu and converted to these at render time.
 			continue
 
 		try :
@@ -186,6 +214,9 @@ def appendShaders( menuDefinition, prefix = "/MoonRay" ) :
 		section = __menuSections.get( shaderType )
 		if section is None :
 			continue
+
+		if shaderType == "moonray:shader" :
+			section += "/" + __mapSubmenu( className )
 
 		menuDefinition.append(
 			"{}/{}/{}".format( prefix, section, className ),
