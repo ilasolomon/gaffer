@@ -195,13 +195,16 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 		for tile in ( 1001, 1002, 1011 ) :
 			( directory / "albedo_{}.png".format( tile ) ).write_bytes( b"x" )
 		( directory / "metal_1021.exr" ).write_bytes( b"x" )
-		# Not UDIMs : the tile number must follow an underscore, and be in the UDIM range.
-		( directory / "color.1001.png" ).write_bytes( b"x" )
+		for tile in ( 1001, 1002 ) :
+			( directory / "color.{}.png".format( tile ) ).write_bytes( b"x" )
+		# Not UDIMs : the tile number must follow a `.` or `_`, and be in the UDIM range.
 		( directory / "frame_0999.exr" ).write_bytes( b"x" )
+		( directory / "tex1001.exr" ).write_bytes( b"x" )
 		( directory / "notes.txt" ).write_bytes( b"x" )
 		( directory / "v1001" ).mkdir()
 
-		notUDIMs = [ "color.1001.png", "frame_0999.exr", "notes.txt", "v1001" ]
+		notUDIMs = [ "frame_0999.exr", "notes.txt", "tex1001.exr", "v1001" ]
+		udims = [ "albedo_<UDIM>.png", "color.<UDIM>.png", "metal_<UDIM>.exr" ]
 
 		for includeSequences in ( False, True ) :
 
@@ -213,12 +216,12 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 
 				self.__setGrouping( widget, True, False )
 				names = self.__listedNames( widget )
-				for name in [ "albedo_<UDIM>.png", "metal_<UDIM>.exr", "notes.txt", "v1001" ] :
+				for name in udims + [ "notes.txt", "v1001" ] :
 					self.assertIn( name, names )
-				for name in [ "albedo_1001.png", "metal_1021.exr", "color.<UDIM>.png", "frame_<UDIM>.exr" ] :
+				for name in [ "albedo_1001.png", "color.1001.png", "metal_1021.exr", "frame_<UDIM>.exr", "tex<UDIM>.exr" ] :
 					self.assertNotIn( name, names )
 				if not includeSequences :
-					self.assertEqual( names, sorted( [ "albedo_<UDIM>.png", "metal_<UDIM>.exr" ] + notUDIMs ) )
+					self.assertEqual( names, sorted( udims + notUDIMs ) )
 
 				udimPath = [ c for c in widget.pathListingWidget().getPath().children() if c[-1] == "albedo_<UDIM>.png" ][0]
 				self.assertTrue( udimPath.isValid() )
