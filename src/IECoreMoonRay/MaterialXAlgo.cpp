@@ -306,6 +306,57 @@ void convertImages( ShaderNetwork *network )
 	}
 }
 
+// Inputs MaterialX added that MoonRay's classes don't have, with the default
+// they behave as.
+struct MissingInput
+{
+	const char *shaderPrefix;
+	const char *name;
+	int defaultValue;
+};
+
+const MissingInput g_missingInputs[] = {
+	// MaterialX 1.39's worley noise `style` : MoonRay's is always "Distance".
+	{ "ND_worleynoise", "style", 0 },
+};
+
+void removeMissingInputs( ShaderNetwork *network )
+{
+	vector<InternedString> handles;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		handles.push_back( handle );
+	}
+	for( const auto &handle : handles )
+	{
+		for( const auto &missing : g_missingInputs )
+		{
+			const Shader *shader = network->getShader( handle );
+			if( !boost::starts_with( shader->getName(), missing.shaderPrefix ) )
+			{
+				continue;
+			}
+			const Data *value = shader->parametersData()->member<Data>( missing.name );
+			const bool connected = (bool)network->input( { handle, missing.name } );
+			if( !value && !connected )
+			{
+				continue;
+			}
+			if( connected || (int)floatValue( value, missing.defaultValue ) != missing.defaultValue )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "\"{}\" : MoonRay's {} has no \"{}\" input, ignoring it", handle.string(), shader->getName(), missing.name ) );
+			}
+			if( connected )
+			{
+				network->removeConnection( { network->input( { handle, missing.name } ), { handle, missing.name } } );
+			}
+			ShaderPtr copy = shader->copy();
+			copy->parameters().erase( missing.name );
+			network->setShader( handle, std::move( copy ) );
+		}
+	}
+}
+
 //////////////////////////////////////////////////////////////////////////
 // Surfaces
 //////////////////////////////////////////////////////////////////////////
@@ -1334,6 +1385,7 @@ ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
 	convertSeparates( result.get() );
 	convertDots( result.get() );
 	convertImages( result.get() );
+	removeMissingInputs( result.get() );
 	if( bsdfGraph )
 	{
 		BSDFConverter( result.get() ).convert();

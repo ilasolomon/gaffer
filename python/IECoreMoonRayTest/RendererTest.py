@@ -372,6 +372,37 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertEqual( messages[0].level, IECore.Msg.Level.Warning )
 		self.assertIn( "no equivalent for ND_generalized_schlick_bsdf", messages[0].message )
 
+	def testMaterialXMissingInputs( self ) :
+
+		# MoonRay's worley noise has no `style` : the default is dropped silently,
+		# another value with a warning.
+
+		for style, warnings in [ ( 0, 0 ), ( 1, 1 ) ] :
+			fileName = self.temporaryDirectory() / "test{}.rdla".format( style )
+			renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+			material = IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface" ),
+					"worley" : IECoreScene.Shader( "ND_worleynoise3d_float", "shader", { "style" : style, "jitter" : 0.5 } ),
+				},
+				connections = [ ( ( "worley", "out" ), ( "surface", "base_weight" ) ) ],
+				output = ( "surface", "out" )
+			)
+			with IECore.CapturingMessageHandler() as mh :
+				renderer.object(
+					"/sphere", IECoreScene.SpherePrimitive( 1 ),
+					renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : material } ) )
+				)
+				renderer.render()
+				del renderer
+
+			self.assertEqual( len( mh.messages ), warnings )
+			if warnings :
+				self.assertIn( "has no \"style\" input", mh.messages[0].message )
+			rdla = fileName.read_text()
+			self.assertRegex( rdla, r'ND_worleynoise3d_float\("shader:[0-9a-f]+/worley"\) \{[^}]*\["jitter"\] = 0.5' )
+			self.assertNotIn( "style", rdla )
+
 	def testUSDPreviewSurface( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"
