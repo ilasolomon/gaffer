@@ -40,3 +40,4 @@ from .RGBAChannelsPlugValueWidgetTest import RGBAChannelsPlugValueWidgetTest
 from .DocumentationTest import DocumentationTest
 from .ImageGadgetTest import ImageGadgetTest
 from .NodeUITest import NodeUITest
+from .ImageThumbnailPathPreviewTest import ImageThumbnailPathPreviewTest

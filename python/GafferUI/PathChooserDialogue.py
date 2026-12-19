@@ -67,7 +67,7 @@ class PathChooserDialogue( GafferUI.Dialogue ) :
 		# Files get a details panel, and images a preview, beside the listing.
 		previewTypes = []
 		if isinstance( path, Gaffer.FileSystemPath ) :
-			previewTypes = [ t for t in ( "Details", "Image" ) if t in GafferUI.PathPreviewWidget.types() ]
+			previewTypes = [ t for t in ( "Details", "Thumbnail", "UDIMs" ) if t in GafferUI.PathPreviewWidget.types() ]
 
 		self.__pathChooserWidget = GafferUI.PathChooserWidget( path, previewTypes=previewTypes, allowMultipleSelection=allowMultipleSelection, bookmarks=bookmarks )
 		self._setWidget( self.__pathChooserWidget )
