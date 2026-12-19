@@ -55,6 +55,26 @@ from Qt import QtCore
 from Qt import QtGui
 from Qt import QtWidgets
 
+## A name column that shows a folder icon beside directories, so they
+# can be told apart from files at a glance.
+class _FileSystemNameColumn( _GafferUI.PathColumn ) :
+
+	def __init__( self ) :
+
+		_GafferUI.PathColumn.__init__( self, GafferUI.PathColumn.SizeMode.Stretch )
+
+	def cellData( self, path, canceller = None ) :
+
+		isDirectory = isinstance( path, Gaffer.FileSystemPath ) and not path.isLeaf( canceller )
+		return GafferUI.PathColumn.CellData(
+			value = path.property( "name", canceller ),
+			icon = "pathChooserFolder.png" if isDirectory else None,
+		)
+
+	def headerData( self, rootPath, canceller = None ) :
+
+		return GafferUI.PathColumn.CellData( value = "Name" )
+
 ## The PathListingWidget displays the contents of a Path, updating the Path to represent the
 # current directory as the user navigates around. It supports both a list and a tree view,
 # allows customisable column listings, and supports both single and multiple selection.
@@ -69,9 +89,10 @@ class PathListingWidget( GafferUI.Widget ) :
 	defaultFileSystemOwnerColumn = StandardColumn( "Owner", "fileSystem:owner" )
 	defaultFileSystemModificationTimeColumn = StandardColumn( "Modified", "fileSystem:modificationTime" )
 	defaultFileSystemIconColumn = GafferUI.FileIconPathColumn()
+	defaultFileSystemNameColumn = _FileSystemNameColumn()
 
 	defaultFileSystemColumns = (
-		defaultNameColumn,
+		defaultFileSystemNameColumn,
 		defaultFileSystemOwnerColumn,
 		defaultFileSystemModificationTimeColumn,
 		defaultFileSystemIconColumn,

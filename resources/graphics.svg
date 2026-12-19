@@ -2865,6 +2865,14 @@
          x="118"
          y="1850"
          inkscape:label="bookmarks" />
+      <rect
+         style="display:inline;opacity:1;fill:none;fill-opacity:0.992157;stroke:none;stroke-width:0.917663;stroke-linejoin:bevel;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:1.10173;stroke-opacity:1;paint-order:markers stroke fill"
+         id="pathChooserFolder"
+         width="14"
+         height="14"
+         x="136"
+         y="1850"
+         inkscape:label="pathChooserFolder" />
     </g>
     <g
        id="g2008"
@@ -8093,6 +8101,19 @@
     <g
        id="g3406"
        inkscape:label="browserIcons">
+      <g
+         id="pathChooserFolderIcon"
+         inkscape:label="pathChooserFolder"
+         transform="translate(136,1902.362183)">
+        <path
+           id="pathChooserFolderBody"
+           style="fill:url(#backgroundLighter);fill-opacity:1;stroke:#3c3c3c;stroke-width:1;stroke-linejoin:round;stroke-opacity:1"
+           d="M 1.5,2.5 H 5.5 L 7,4 H 12.5 V 11.5 H 1.5 Z" />
+        <path
+           id="pathChooserFolderFlap"
+           style="fill:none;stroke:#3c3c3c;stroke-width:1;stroke-linecap:butt;stroke-opacity:1"
+           d="M 1.5,5.5 H 12.5" />
+      </g>
       <path
          inkscape:connector-curvature="0"
          inkscape:label="pathChooser"

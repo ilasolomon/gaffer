@@ -226,6 +226,7 @@
 				'bookmarks',
 				'pathChooser',
 				'pathListingList',
+				'pathChooserFolder',
 				'pathListingTree',
 				'pathUpArrow',
 				'refresh'
