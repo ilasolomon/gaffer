@@ -300,5 +300,29 @@ def __shaderDocumentationURL( node ) :
 	return __specURL.format( "StandardNodes" )
 
 Gaffer.Metadata.registerValue( GafferUSD.USDShader, "nodeGadget:color", __shaderColor )
+
+# A node gadget reads its colour when it is made, and again only when the node's
+# metadata changes. `__shaderColor()` depends on the shader's name, which a pasted
+# or duplicated node gets after its gadget is made, so its gadget stayed grey. So
+# the node tells its gadget the colour may have changed whenever its name or type
+# is set. The connection is made once per node, and holds no gadget, so gadgets
+# are freed as usual.
+def __shaderPlugSet( plug ) :
+
+	node = plug.node()
+	if plug.parent() == node and plug.getName() in ( "name", "type" ) :
+		Gaffer.Metadata.nodeValueChangedSignal( node )(
+			node, "nodeGadget:color", Gaffer.Metadata.ValueChangedReason.StaticRegistration
+		)
+
+def __shaderNodeGadget( node ) :
+
+	if not Gaffer.Metadata.value( node, "materialXUI:colorUpdates" ) :
+		Gaffer.Metadata.registerValue( node, "materialXUI:colorUpdates", True, persistent = False )
+		node.plugSetSignal().connect( __shaderPlugSet, scoped = False )
+
+	return GafferUI.StandardNodeGadget( node )
+
+GafferUI.NodeGadget.registerNodeGadget( GafferUSD.USDShader, __shaderNodeGadget )
 Gaffer.Metadata.registerValue( GafferUSD.USDShader, "description", __shaderDescription )
 Gaffer.Metadata.registerValue( GafferUSD.USDShader, "documentation:url", __shaderDocumentationURL )

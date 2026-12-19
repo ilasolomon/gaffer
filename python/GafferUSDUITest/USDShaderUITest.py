@@ -41,6 +41,7 @@ import IECore
 import Gaffer
 import GafferUSD
 import GafferUSDUI
+import GafferUI
 import GafferUITest
 
 class USDShaderUITest( GafferUITest.TestCase ) :
@@ -149,6 +150,47 @@ class USDShaderUITest( GafferUITest.TestCase ) :
 		node = deon[0].nodeCreator()
 		self.assertEqual( node.getName(), "dEonHairAbsorptionFromMelanin" )
 		self.assertEqual( node["name"].getValue(), "ND_deon_hair_absorption_from_melanin" )
+
+	def testColorUpdatesWhenNameIsSet( self ) :
+
+		# A duplicated node gets its shader name after its gadget is made, so the
+		# gadget must hear that its colour may have changed.
+
+		script = Gaffer.ScriptNode()
+		script["shader"] = GafferUSD.USDShader()
+		script["shader"].loadShader( "ND_image_color3" )
+
+		graphGadget = GafferUI.GraphGadget( script )
+		self.assertIsNotNone( Gaffer.Metadata.value( script["shader"], "nodeGadget:color" ) )
+
+		script.execute( script.serialise( filter = Gaffer.StandardSet( [ script["shader"] ] ) ) )
+		duplicate = script["shader1"]
+		self.assertIsNotNone( graphGadget.nodeGadget( duplicate ) )
+		self.assertEqual(
+			Gaffer.Metadata.value( duplicate, "nodeGadget:color" ),
+			Gaffer.Metadata.value( script["shader"], "nodeGadget:color" )
+		)
+
+		changes = []
+		connection = Gaffer.Metadata.nodeValueChangedSignal( duplicate ).connect(
+			lambda node, key, reason : changes.append( key ), scoped = True
+		)
+		duplicate.loadShader( "UsdPreviewSurface" )
+		count = changes.count( "nodeGadget:color" )
+		self.assertGreater( count, 0 )
+
+		# Making the gadget again doesn't connect the node twice, and the flag
+		# that says so isn't saved.
+		GafferUI.NodeGadget.create( duplicate )
+		del changes[:]
+		duplicate.loadShader( "ND_image_color3" )
+		self.assertEqual( changes.count( "nodeGadget:color" ), count )
+		self.assertNotIn( "materialXUI:colorUpdates", script.serialise() )
+
+		# Other plugs don't count.
+		del changes[:]
+		duplicate["parameters"]["file"].setValue( "x.png" )
+		self.assertNotIn( "nodeGadget:color", changes )
 
 	def testMaterialXSignaturePresets( self ) :
 
