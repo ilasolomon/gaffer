@@ -361,6 +361,30 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 		self.assertEqual( len( splitContainer ), 2 )
 		self.assertIs( splitContainer[0], widget.pathListingWidget() )
 
+	def testPreviewTabsStayParented( self ) :
+
+		# Removing and re-adding the preview tabs on each path change unparents
+		# their widgets, which leaves GL previews black until the window is resized.
+
+		directory = self.temporaryDirectory()
+		for name in ( "a.txt", "b.txt" ) :
+			( directory / name ).write_text( name )
+
+		path = Gaffer.FileSystemPath( directory / "a.txt" )
+		preview = GafferUI.CompoundPathPreview( path, childTypes = [ "Details" ] )
+		tabbedContainer = preview._CompoundPathPreview__tabbedContainer
+		self.assertEqual( len( tabbedContainer ), 1 )
+		details = tabbedContainer[0]
+		qtParent = details._qtWidget().parent()
+		self.assertTrue( tabbedContainer.getTabVisible( details ) )
+
+		for p, valid in ( ( "b.txt", True ), ( "", False ), ( "a.txt", True ) ) :
+			path.setFromString( ( directory / p ).as_posix() if p else "/nonexistent/path" )
+			self.assertEqual( details.isValid(), valid )
+			self.assertEqual( tabbedContainer.getTabVisible( details ), valid )
+			self.assertEqual( list( tabbedContainer ), [ details ] )
+			self.assertTrue( details._qtWidget().parent() is qtParent )
+
 	def testDialogueHasPreviews( self ) :
 
 		dialogue = GafferUI.PathChooserDialogue( Gaffer.FileSystemPath( self.temporaryDirectory() ) )

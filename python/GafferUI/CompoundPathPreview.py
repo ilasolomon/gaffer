@@ -70,17 +70,30 @@ class CompoundPathPreview( GafferUI.PathPreviewWidget ) :
 
 		with Gaffer.Signals.BlockedConnection( self.__currentTabChangedConnection ) :
 
-			del self.__tabbedContainer[:]
+			# We show and hide the tabs rather than removing and re-adding them.
+			# Removing a tab unparents its widget, and a GL widget such as the
+			# Viewer in the Image preview can then stay black until the window
+			# is resized.
+			if not len( self.__tabbedContainer ) :
+				for label, tab in self.__labelsAndTabs :
+					self.__tabbedContainer.append( tab, label=label )
+
+			validTabs = []
+			preferredTab = None
 			for label, tab in self.__labelsAndTabs :
 				tab.setPath( self.getPath() )
-				if tab.isValid() :
-					self.__tabbedContainer.append( tab, label=label )
+				valid = tab.isValid()
+				self.__tabbedContainer.setTabVisible( tab, valid )
+				if valid :
+					validTabs.append( tab )
 					if label == self.__preferredTab :
-						self.__tabbedContainer.setCurrent( tab )
+						preferredTab = tab
 
-			# There may be no tabs, if none of the previews can show the path.
-			if self.__preferredTab is None and len( self.__tabbedContainer ) :
-				self.__tabbedContainer.setCurrent( self.__tabbedContainer[-1] )
+			# There may be no valid tabs, if none of the previews can show the path.
+			if preferredTab is not None :
+				self.__tabbedContainer.setCurrent( preferredTab )
+			elif validTabs and ( self.__preferredTab is None or self.__tabbedContainer.getCurrent() not in validTabs ) :
+				self.__tabbedContainer.setCurrent( validTabs[-1] )
 
 	def __currentTabChanged( self, tabbedContainer, current ) :
 
