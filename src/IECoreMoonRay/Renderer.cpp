@@ -57,15 +57,26 @@
 
 #include "fmt/format.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <regex>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern char **environ;
 
 using namespace std;
 using namespace Imath;
@@ -145,7 +156,7 @@ bool startsWith( const string &s, const string &prefix )
 void moonrayMessage( const string &output, const string &hiddenOutput )
 {
 	static const std::regex g_escape( "\x1b\\[[0-9;]*[A-Za-z]" );
-	static const std::regex g_level( "^\\s*(Fatal|Error|Warning|Info|Debug): ?(.*)$" );
+	static const std::regex g_level( "^\\s*(Fatal|Error|ERROR|Warning|Info|Debug): ?(.*)$" );
 	static const std::regex g_info( "^[0-9]+:[0-9]{2}:[0-9]{2} +[0-9.]+ [KMGT]?B \\| ?(.*)$" );
 
 	string line = std::regex_replace( output, g_escape, "" );
@@ -163,7 +174,7 @@ void moonrayMessage( const string &output, const string &hiddenOutput )
 	{
 		const string level = match[1];
 		const Msg::Level msgLevel =
-			level == "Fatal" || level == "Error" ? Msg::Error :
+			level == "Fatal" || level == "Error" || level == "ERROR" ? Msg::Error :
 			level == "Warning" ? Msg::Warning :
 			level == "Info" ? Msg::Info : Msg::Debug
 		;
@@ -270,6 +281,26 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 			}
 		}
 
+		// True if `apply()` would set the same values as `other`'s.
+		bool sameGeometryAttributes( const MoonRayAttributes &other ) const
+		{
+			if( m_sideType != other.m_sideType || m_geometryAttributes.size() != other.m_geometryAttributes.size() )
+			{
+				return false;
+			}
+			for( size_t i = 0; i < m_geometryAttributes.size(); ++i )
+			{
+				if(
+					m_geometryAttributes[i].first != other.m_geometryAttributes[i].first ||
+					!m_geometryAttributes[i].second->isEqualTo( other.m_geometryAttributes[i].second.get() )
+				)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
 		rdl2::Material *surface() const { return m_surface ? m_surface->asA<rdl2::Material>() : nullptr; }
 		rdl2::Displacement *displacement() const { return m_displacement ? m_displacement->asA<rdl2::Displacement>() : nullptr; }
 		const ShaderNetwork *lightShader() const { return m_lightShader.get(); }
@@ -358,12 +389,22 @@ namespace
 
 class MoonRayRenderer;
 
-// State shared by a geometry and the renderer. Objects outlive their
-// ObjectInterface in batch renders, so the renderer owns this.
+// State shared by a geometry or light and the renderer. Objects outlive their
+// ObjectInterface in batch renders, so the renderer owns this. In interactive
+// renders, destroying the ObjectInterface removes the object from the scene :
+// rdl2 can't delete objects from a running render, so it is left out of the
+// sets and layer instead.
 struct GeometryEntry
 {
 	rdl2::Geometry *geometry = nullptr;
 	ConstMoonRayAttributesPtr attributes;
+	bool removed = false;
+};
+
+struct LightEntry
+{
+	rdl2::Light *light = nullptr;
+	bool removed = false;
 };
 
 class MoonRayObject : public Renderer::ObjectInterface
@@ -371,10 +412,12 @@ class MoonRayObject : public Renderer::ObjectInterface
 
 	public :
 
-		MoonRayObject( MoonRayRenderer *renderer, rdl2::SceneObject *object, GeometryEntry *entry, const M44f &correction = M44f() )
-			:	m_renderer( renderer ), m_object( object ), m_entry( entry ), m_correction( correction )
+		MoonRayObject( MoonRayRenderer *renderer, rdl2::SceneObject *object, GeometryEntry *entry, LightEntry *lightEntry = nullptr, const M44f &correction = M44f() )
+			:	m_renderer( renderer ), m_object( object ), m_entry( entry ), m_lightEntry( lightEntry ), m_correction( correction )
 		{
 		}
+
+		~MoonRayObject() override;
 
 		void transform( const Renderer::TransformSamples &samples, const Renderer::SampleTimes &times ) override;
 		bool attributes( const Renderer::AttributesInterface *attributes ) override;
@@ -397,6 +440,7 @@ class MoonRayObject : public Renderer::ObjectInterface
 		MoonRayRenderer *m_renderer;
 		rdl2::SceneObject *m_object;
 		GeometryEntry *m_entry;
+		LightEntry *m_lightEntry;
 		/// Applied before the transform.
 		M44f m_correction;
 
@@ -416,16 +460,19 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		MoonRayRenderer( RenderType renderType, const std::string &fileName, const IECore::MessageHandlerPtr &messageHandler )
 			:	m_renderType( renderType ), m_fileName( fileName ), m_messageHandler( messageHandler )
 		{
-			if( renderType == Interactive )
-			{
-				throw IECore::Exception( "MoonRay interactive rendering is not supported yet" );
-			}
 			m_context.setProxyModeEnabled( true );
 			m_context.setDsoPath( ClassAlgo::dsoPath() );
 		}
 
 		~MoonRayRenderer() override
 		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			stopViewer();
+			if( !m_sessionDirectory.empty() && !getenv( "GAFFERMOONRAY_KEEP_SCENE" ) )
+			{
+				std::error_code ec;
+				std::filesystem::remove_all( m_sessionDirectory, ec );
+			}
 		}
 
 		IECore::InternedString name() const override
@@ -518,7 +565,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			rdl2::SceneObject *object = nullptr;
 			try
 			{
-				object = m_context.createSceneObject( shader->getName(), "light:" + name );
+				object = createOrReset( shader->getName(), "light:" + name );
 			}
 			catch( const std::exception &e )
 			{
@@ -545,8 +592,10 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				msg( Msg::Warning, g_context, fmt::format( "Light \"{}\" : shaders connected to lights are not supported yet", name ) );
 			}
 
-			m_lights.push_back( light );
-			return new MoonRayObject( this, object, nullptr, moonRayAttributes->lightCorrection() );
+			m_lights.push_back( std::make_unique<LightEntry>() );
+			m_lights.back()->light = light;
+			m_membershipChanged = true;
+			return new MoonRayObject( this, object, nullptr, m_lights.back().get(), moonRayAttributes->lightCorrection() );
 		}
 
 		ObjectInterfacePtr lightFilter( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
@@ -563,6 +612,13 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 
 			std::lock_guard<std::mutex> lock( m_mutex );
+			if( m_context.sceneObjectExists( "geometry:" + name ) )
+			{
+				// Replaced in an interactive render : start from the defaults.
+				rdl2::SceneObject *existing = m_context.getSceneObject( "geometry:" + name );
+				rdl2::SceneObject::UpdateGuard guard( existing );
+				existing->resetAllToDefault();
+			}
 			rdl2::Geometry *geometry = GeometryAlgo::convert( samples[0].get(), "geometry:" + name, m_context );
 			if( !geometry )
 			{
@@ -574,6 +630,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			entry->geometry = geometry;
 			entry->attributes = static_cast<const MoonRayAttributes *>( attributes );
 			entry->attributes->apply( geometry );
+			m_membershipChanged = true;
 
 			return new MoonRayObject( this, geometry, entry );
 		}
@@ -590,6 +647,11 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				rdl2::writeSceneToFile( m_context, m_fileName, /* deltaEncoding = */ false, /* skipDefaults = */ true );
 				return;
 			}
+			else if( m_renderType == Interactive )
+			{
+				renderInteractive();
+				return;
+			}
 
 			renderBatch();
 		}
@@ -604,6 +666,31 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			return m_mutex;
 		}
 
+		// Called by MoonRayObject with the lock held.
+		void membershipChanged()
+		{
+			m_membershipChanged = true;
+		}
+
+		// Called by ~MoonRayObject.
+		void removed( GeometryEntry *entry, LightEntry *lightEntry )
+		{
+			if( m_renderType != Interactive )
+			{
+				return;
+			}
+			std::lock_guard<std::mutex> lock( m_mutex );
+			if( entry )
+			{
+				entry->removed = true;
+			}
+			if( lightEntry )
+			{
+				lightEntry->removed = true;
+			}
+			m_membershipChanged = true;
+		}
+
 	private :
 
 		rdl2::SceneObject *createOrGet( const string &className, const string &name )
@@ -615,6 +702,26 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			return m_context.createSceneObject( className, name );
 		}
 
+		// For objects that interactive renders replace by name : an existing object is
+		// reset to its defaults. One of another class (a light whose type was changed)
+		// can't be replaced, so a new name is used.
+		rdl2::SceneObject *createOrReset( const string &className, const string &name )
+		{
+			string objectName = name;
+			for( int i = 2; m_context.sceneObjectExists( objectName ); ++i )
+			{
+				rdl2::SceneObject *existing = m_context.getSceneObject( objectName );
+				if( existing->getSceneClass().getName() == className )
+				{
+					rdl2::SceneObject::UpdateGuard guard( existing );
+					existing->resetAllToDefault();
+					return existing;
+				}
+				objectName = name + "#" + std::to_string( i );
+			}
+			return m_context.createSceneObject( className, objectName );
+		}
+
 		// Called with the lock held.
 		void buildScene()
 		{
@@ -622,40 +729,104 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			// ======================
 
 			auto lightSet = createOrGet( "LightSet", "__lightSet" )->asA<rdl2::LightSet>();
-			{
-				rdl2::SceneObject::UpdateGuard guard( lightSet );
-				lightSet->clear();
-				for( auto light : m_lights )
-				{
-					lightSet->add( light );
-				}
-			}
-
 			// MoonRay only loads geometry that belongs to a GeometrySet.
 			auto geometrySet = createOrGet( "GeometrySet", "__geometrySet" )->asA<rdl2::GeometrySet>();
-			{
-				rdl2::SceneObject::UpdateGuard guard( geometrySet );
-				geometrySet->clear();
-				for( const auto &entry : m_geometry )
-				{
-					geometrySet->add( entry->geometry );
-				}
-			}
-
 			auto defaultMaterial = createOrGet( "DwaBaseMaterial", "__defaultMaterial" )->asA<rdl2::Material>();
-
 			auto layer = createOrGet( "Layer", "__layer" )->asA<rdl2::Layer>();
+
+			// Rebuilt only when needed, so interactive edits to lights and shaders
+			// don't send the layer again.
+			if( m_membershipChanged )
 			{
-				rdl2::SceneObject::UpdateGuard guard( layer );
-				layer->clear();
+				m_membershipChanged = false;
+
+				m_lights.erase(
+					std::remove_if( m_lights.begin(), m_lights.end(), [] ( const auto &e ) { return e->removed; } ),
+					m_lights.end()
+				);
+				m_geometry.erase(
+					std::remove_if( m_geometry.begin(), m_geometry.end(), [] ( const auto &e ) { return e->removed; } ),
+					m_geometry.end()
+				);
+
+				// Each set is only written if it differs from the last one, so
+				// replacing a light by an edited one doesn't resend them.
+				vector<rdl2::Light *> lights;
+				std::unordered_set<rdl2::Light *> added;
+				for( const auto &entry : m_lights )
+				{
+					if( added.insert( entry->light ).second )
+					{
+						lights.push_back( entry->light );
+					}
+				}
+				if( lights != m_lightSetContents )
+				{
+					rdl2::SceneObject::UpdateGuard guard( lightSet );
+					lightSet->clear();
+					for( auto light : lights )
+					{
+						lightSet->add( light );
+					}
+					m_lightSetContents = lights;
+				}
+
+				// An interactive render can have two entries for one object for a
+				// moment (a replacement made before the old one is removed) : the
+				// latest one wins.
+				std::unordered_map<rdl2::Geometry *, const GeometryEntry *> latest;
 				for( const auto &entry : m_geometry )
 				{
-					rdl2::LayerAssignment assignment;
+					latest[entry->geometry] = entry.get();
+				}
+
+				vector<LayerEntry> layerContents;
+				for( const auto &entry : m_geometry )
+				{
+					if( latest[entry->geometry] != entry.get() )
+					{
+						continue;
+					}
 					rdl2::Material *surface = entry->attributes ? entry->attributes->surface() : nullptr;
-					assignment.mMaterial = surface ? surface : defaultMaterial;
-					assignment.mLightSet = lightSet;
-					assignment.mDisplacement = entry->attributes ? entry->attributes->displacement() : nullptr;
-					layer->assign( entry->geometry, "", assignment );
+					layerContents.push_back( {
+						entry->geometry, surface ? surface : defaultMaterial,
+						entry->attributes ? entry->attributes->displacement() : nullptr
+					} );
+				}
+
+				if( layerContents != m_layerContents )
+				{
+					vector<rdl2::Geometry *> geometry;
+					for( const auto &e : layerContents )
+					{
+						geometry.push_back( e.geometry );
+					}
+					vector<rdl2::Geometry *> previousGeometry;
+					for( const auto &e : m_layerContents )
+					{
+						previousGeometry.push_back( e.geometry );
+					}
+					if( geometry != previousGeometry )
+					{
+						rdl2::SceneObject::UpdateGuard guard( geometrySet );
+						geometrySet->clear();
+						for( auto g : geometry )
+						{
+							geometrySet->add( g );
+						}
+					}
+
+					rdl2::SceneObject::UpdateGuard guard( layer );
+					layer->clear();
+					for( const auto &e : layerContents )
+					{
+						rdl2::LayerAssignment assignment;
+						assignment.mMaterial = e.material;
+						assignment.mLightSet = lightSet;
+						assignment.mDisplacement = e.displacement;
+						layer->assign( e.geometry, "", assignment );
+					}
+					m_layerContents = std::move( layerContents );
 				}
 			}
 
@@ -671,8 +842,11 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			else if( m_cameraName.empty() )
 			{
 				// No camera chosen : render through a default one, as the other renderers do.
-				IECoreScene::CameraPtr defaultCamera = new IECoreScene::Camera;
-				createCamera( "__default", defaultCamera.get() );
+				if( !m_cameras.count( "__default" ) )
+				{
+					IECoreScene::CameraPtr defaultCamera = new IECoreScene::Camera;
+					createCamera( "__default", defaultCamera.get() );
+				}
 				camera = &m_cameras["__default"];
 			}
 			else
@@ -719,6 +893,18 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			// Outputs
 			// =======
 
+			if( m_renderType == Interactive )
+			{
+				// The image shows in MoonRay's viewer, which would also write the
+				// outputs' files every time the render converges.
+				if( !m_outputs.empty() && !m_outputsReported )
+				{
+					msg( Msg::Info, g_context, "Interactive renders show in MoonRay's viewer : outputs are not written" );
+					m_outputsReported = true;
+				}
+				return;
+			}
+
 			for( const auto &[name, output] : m_outputs )
 			{
 				buildOutput( name, output.get(), camera );
@@ -729,7 +915,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		rdl2::SceneObject *createCamera( const std::string &name, const IECoreScene::Camera *camera )
 		{
 			const bool orthographic = camera->getProjection() == "orthographic";
-			rdl2::SceneObject *object = m_context.createSceneObject( orthographic ? "OrthographicCamera" : "PerspectiveCamera", "camera:" + name );
+			rdl2::SceneObject *object = createOrReset( orthographic ? "OrthographicCamera" : "PerspectiveCamera", "camera:" + name );
 
 			{
 				rdl2::SceneObject::UpdateGuard guard( object );
@@ -808,6 +994,224 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 		}
 
+		// Command line arguments from the options. Called with the lock held.
+		string processArguments() const
+		{
+			string result;
+			auto execMode = m_options.find( g_execModeOptionName );
+			if( execMode != m_options.end() )
+			{
+				if( auto d = runTimeCast<const StringData>( execMode->second.get() ) )
+				{
+					if( !d->readable().empty() )
+					{
+						result += " -exec_mode " + shellQuote( d->readable() );
+					}
+				}
+			}
+			auto threads = m_options.find( g_threadsOptionName );
+			if( threads != m_options.end() )
+			{
+				if( auto d = runTimeCast<const IntData>( threads->second.get() ) )
+				{
+					if( d->readable() > 0 )
+					{
+						result += fmt::format( " -threads {}", d->readable() );
+					}
+				}
+			}
+			return result;
+		}
+
+		// Interactive renders
+		// ===================
+		//
+		// MoonRay's viewer, `moonray_gui`, renders `scene.rdlb` and applies
+		// `deltas.rdla` each time it changes. Edits go to the deltas file,
+		// holding what changed since the last render() (rdl2's delta encoding).
+		// Geometry changes make moonray_gui reload the scene and replay only the
+		// latest deltas, so those rewrite the whole scene instead. Both files
+		// are written under another name and renamed, so the viewer never reads
+		// half a file.
+
+		// Called with the lock held.
+		void renderInteractive()
+		{
+			if( m_sessionDirectory.empty() )
+			{
+				static std::atomic<int> g_sessionCount( 0 );
+				m_sessionDirectory = std::filesystem::temp_directory_path() / fmt::format( "gaffermoonray-{}-i{}", getpid(), g_sessionCount++ );
+				std::filesystem::create_directories( m_sessionDirectory );
+			}
+
+			if( m_viewerPid > 0 )
+			{
+				int status;
+				if( waitpid( m_viewerPid, &status, WNOHANG ) == m_viewerPid )
+				{
+					// The viewer was closed : open it again.
+					m_viewerPid = 0;
+					stopOutputThread();
+				}
+			}
+
+			bool fullScene = m_viewerPid <= 0;
+			for( const auto &entry : m_geometry )
+			{
+				if( entry->geometry->isDirty() )
+				{
+					fullScene = true;
+					break;
+				}
+			}
+
+			const std::filesystem::path scenePath = m_sessionDirectory / "scene.rdlb";
+			const std::filesystem::path deltasPath = m_sessionDirectory / "deltas.rdla";
+			if( fullScene )
+			{
+				// Empty the deltas first, so the reload doesn't replay old ones.
+				writeAtomically( deltasPath, [] ( const std::filesystem::path &p ) { std::ofstream f( p ); } );
+				writeAtomically( scenePath, [this] ( const std::filesystem::path &p ) {
+					rdl2::writeSceneToFile( m_context, p.string(), /* deltaEncoding = */ false, /* skipDefaults = */ true );
+				} );
+			}
+			else
+			{
+				writeAtomically( deltasPath, [this] ( const std::filesystem::path &p ) {
+					rdl2::writeSceneToFile( m_context, p.string(), /* deltaEncoding = */ true );
+				} );
+			}
+			m_context.commitAllChanges();
+
+			if( m_viewerPid <= 0 )
+			{
+				startViewer( scenePath, deltasPath );
+			}
+		}
+
+		template<typename F>
+		void writeAtomically( const std::filesystem::path &path, F &&write )
+		{
+			// Same extension, so rdl2 picks the same writer.
+			const std::filesystem::path temporary = path.parent_path() / ( "next-" + path.filename().string() );
+			write( temporary );
+			std::filesystem::rename( temporary, path );
+		}
+
+		void startViewer( const std::filesystem::path &scenePath, const std::filesystem::path &deltasPath )
+		{
+			string command = "moonray_gui";
+			if( const char *c = getenv( "GAFFERMOONRAY_MOONRAY_GUI" ) )
+			{
+				if( *c )
+				{
+					command = c;
+				}
+			}
+			m_viewerOutput = ( m_sessionDirectory / "viewer.exr" ).string();
+			command = "exec " + shellQuote( command ) +
+				" -in " + shellQuote( scenePath.string() ) +
+				" -deltas " + shellQuote( deltasPath.string() ) +
+				" -out " + shellQuote( m_viewerOutput ) +
+				" -info" + processArguments() + " 2>&1"
+			;
+			msg( Msg::Info, g_context, "Running : " + command );
+
+			int fds[2];
+			if( pipe2( fds, O_CLOEXEC ) != 0 )
+			{
+				throw IECore::Exception( "Failed to run MoonRay's viewer : can't create a pipe" );
+			}
+			posix_spawn_file_actions_t actions;
+			posix_spawn_file_actions_init( &actions );
+			posix_spawn_file_actions_adddup2( &actions, fds[1], STDOUT_FILENO );
+			posix_spawn_file_actions_adddup2( &actions, fds[1], STDERR_FILENO );
+			const char *argv[] = { "sh", "-c", command.c_str(), nullptr };
+			pid_t pid = 0;
+			const int error = posix_spawn( &pid, "/bin/sh", &actions, nullptr, const_cast<char **>( argv ), environ );
+			posix_spawn_file_actions_destroy( &actions );
+			close( fds[1] );
+			if( error != 0 )
+			{
+				close( fds[0] );
+				throw IECore::Exception( "Failed to run MoonRay's viewer : " + command );
+			}
+
+			m_viewerPid = pid;
+			m_stopOutput = false;
+			const int fd = fds[0];
+			const string hiddenOutput = m_viewerOutput;
+			IECore::MessageHandlerPtr handler = m_messageHandler ? m_messageHandler : IECore::MessageHandler::currentHandler();
+			m_outputThread = std::thread(
+				[this, fd, hiddenOutput, handler] {
+					const IECore::MessageHandler::Scope s( handler.get() );
+					string line;
+					char buffer[4096];
+					while( !m_stopOutput )
+					{
+						pollfd p = { fd, POLLIN, 0 };
+						if( poll( &p, 1, 100 ) <= 0 )
+						{
+							continue;
+						}
+						const ssize_t n = read( fd, buffer, sizeof( buffer ) );
+						if( n <= 0 )
+						{
+							break;
+						}
+						for( ssize_t i = 0; i < n; ++i )
+						{
+							if( buffer[i] == '\n' )
+							{
+								moonrayMessage( line, hiddenOutput );
+								line.clear();
+							}
+							else
+							{
+								line += buffer[i];
+							}
+						}
+					}
+					close( fd );
+				}
+			);
+		}
+
+		void stopOutputThread()
+		{
+			m_stopOutput = true;
+			if( m_outputThread.joinable() )
+			{
+				m_outputThread.join();
+			}
+		}
+
+		void stopViewer()
+		{
+			if( m_viewerPid > 0 )
+			{
+				// The launcher may need a moment to stop MoonRay in a container.
+				kill( m_viewerPid, SIGTERM );
+				int status;
+				bool exited = false;
+				for( int i = 0; i < 200 && !exited; ++i )
+				{
+					exited = waitpid( m_viewerPid, &status, WNOHANG ) == m_viewerPid;
+					if( !exited )
+					{
+						std::this_thread::sleep_for( std::chrono::milliseconds( 50 ) );
+					}
+				}
+				if( !exited )
+				{
+					kill( m_viewerPid, SIGKILL );
+					waitpid( m_viewerPid, &status, 0 );
+				}
+				m_viewerPid = 0;
+			}
+			stopOutputThread();
+		}
+
 		// Called with the lock held.
 		void renderBatch()
 		{
@@ -832,30 +1236,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			std::filesystem::path defaultOutputPath = scenePath;
 			defaultOutputPath.replace_extension( ".exr" );
 			command = shellQuote( command ) + " -in " + shellQuote( scenePath.string() ) + " -out " + shellQuote( defaultOutputPath.string() ) + " -info";
-
-			auto execMode = m_options.find( g_execModeOptionName );
-			if( execMode != m_options.end() )
-			{
-				if( auto d = runTimeCast<const StringData>( execMode->second.get() ) )
-				{
-					if( !d->readable().empty() )
-					{
-						command += " -exec_mode " + shellQuote( d->readable() );
-					}
-				}
-			}
-			auto threads = m_options.find( g_threadsOptionName );
-			if( threads != m_options.end() )
-			{
-				if( auto d = runTimeCast<const IntData>( threads->second.get() ) )
-				{
-					if( d->readable() > 0 )
-					{
-						command += fmt::format( " -threads {}", d->readable() );
-					}
-				}
-			}
-			command += " 2>&1";
+			command += processArguments() + " 2>&1";
 
 			msg( Msg::Info, g_context, "Running : " + command );
 
@@ -899,15 +1280,46 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		std::map<InternedString, ConstObjectPtr> m_options;
 		std::map<InternedString, ConstOutputPtr> m_outputs;
 		std::unordered_map<string, CameraEntry> m_cameras;
-		vector<rdl2::Light *> m_lights;
+		vector<std::unique_ptr<LightEntry>> m_lights;
 		vector<std::unique_ptr<GeometryEntry>> m_geometry;
 		ShaderCache m_shaderCache;
+		bool m_membershipChanged = true;
+
+		// What the sets and layer hold.
+		struct LayerEntry
+		{
+			rdl2::Geometry *geometry;
+			rdl2::Material *material;
+			rdl2::Displacement *displacement;
+			bool operator==( const LayerEntry &other ) const
+			{
+				return geometry == other.geometry && material == other.material && displacement == other.displacement;
+			}
+		};
+		vector<rdl2::Light *> m_lightSetContents;
+		vector<LayerEntry> m_layerContents;
+
+		// Interactive renders.
+		std::filesystem::path m_sessionDirectory;
+		string m_viewerOutput;
+		pid_t m_viewerPid = 0;
+		std::thread m_outputThread;
+		std::atomic<bool> m_stopOutput = false;
+		bool m_outputsReported = false;
 
 		static Renderer::TypeDescription<MoonRayRenderer> g_typeDescription;
 
 };
 
 Renderer::TypeDescription<MoonRayRenderer> MoonRayRenderer::g_typeDescription( "MoonRay" );
+
+MoonRayObject::~MoonRayObject()
+{
+	if( m_entry || m_lightEntry )
+	{
+		m_renderer->removed( m_entry, m_lightEntry );
+	}
+}
 
 void MoonRayObject::transform( const Renderer::TransformSamples &samples, const Renderer::SampleTimes &times )
 {
@@ -925,8 +1337,19 @@ bool MoonRayObject::attributes( const Renderer::AttributesInterface *attributes 
 		return false;
 	}
 	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
-	m_entry->attributes = static_cast<const MoonRayAttributes *>( attributes );
-	m_entry->attributes->apply( m_entry->geometry );
+	auto moonRayAttributes = static_cast<const MoonRayAttributes *>( attributes );
+	const MoonRayAttributes *previous = m_entry->attributes.get();
+	// Setting a geometry's attributes marks it as changed, which makes an
+	// interactive render reload the whole scene : only set them if they differ.
+	if( !previous || !previous->sameGeometryAttributes( *moonRayAttributes ) )
+	{
+		moonRayAttributes->apply( m_entry->geometry );
+	}
+	if( !previous || previous->surface() != moonRayAttributes->surface() || previous->displacement() != moonRayAttributes->displacement() )
+	{
+		m_renderer->membershipChanged();
+	}
+	m_entry->attributes = moonRayAttributes;
 	return true;
 }
 

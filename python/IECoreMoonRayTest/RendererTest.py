@@ -38,6 +38,7 @@ import os
 import math
 import re
 import pathlib
+import time
 import unittest
 
 import imath
@@ -538,6 +539,91 @@ class RendererTest( GafferTest.TestCase ) :
 			self.assertIn( '["normalized"] = false', sun )
 			self.assertIn( '["angular_extent"] = 2', sun )
 			self.assertAlmostEqual( float( re.search( r'\["intensity"\] = ([0-9.e+]+)', sun ).group( 1 ) ) / intensity, 1, places = 5 )
+
+	def testInteractive( self ) :
+
+		# A stand-in for moonray_gui : records its arguments and process id,
+		# prints an error, and waits to be killed.
+		directory = self.temporaryDirectory()
+		viewer = directory / "viewer.sh"
+		viewer.write_text( "#!/bin/sh\necho \"$@\" > {0}/args\necho $$ > {0}/pid\necho 'Error: viewer error'\nexec sleep 60\n".format( directory ) )
+		viewer.chmod( 0o755 )
+
+		oldViewer = os.environ.get( "GAFFERMOONRAY_MOONRAY_GUI" )
+		os.environ["GAFFERMOONRAY_MOONRAY_GUI"] = str( viewer )
+		self.addCleanup( lambda : os.environ.__setitem__( "GAFFERMOONRAY_MOONRAY_GUI", oldViewer ) if oldViewer is not None else os.environ.pop( "GAFFERMOONRAY_MOONRAY_GUI" ) )
+
+		def waitFor( path ) :
+			for i in range( 100 ) :
+				if path.exists() and path.read_text() :
+					return
+				time.sleep( 0.05 )
+			self.fail( "{} not written".format( path ) )
+
+		def light( intensity ) :
+			return renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( { "light" : IECoreScene.ShaderNetwork(
+					shaders = { "l" : IECoreScene.Shader( "DistantLight", "light", { "intensity" : intensity } ) },
+					output = ( "l", "out" )
+				) } ) )
+			)
+
+		messageHandler = IECore.CapturingMessageHandler()
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive, "", messageHandler
+		)
+		renderer.output( "beauty", IECoreScene.Output( str( directory / "beauty.exr" ), "exr", "rgba", {} ) )
+		sphere = renderer.object( "/sphere", IECoreScene.SpherePrimitive( 1 ), renderer.attributes( IECore.CompoundObject() ) )
+		sun = light( 2.0 )
+		renderer.render()
+
+		waitFor( directory / "args" )
+		args = ( directory / "args" ).read_text().split()
+		scene = pathlib.Path( args[args.index( "-in" ) + 1] )
+		deltas = pathlib.Path( args[args.index( "-deltas" ) + 1] )
+		self.assertEqual( scene.suffix, ".rdlb" )
+		self.assertIn( b"geometry:/sphere", scene.read_bytes() )
+		self.assertEqual( deltas.read_text(), "" )
+		# Outputs aren't written : the image is in the viewer.
+		self.assertNotIn( b"beauty.exr", scene.read_bytes() )
+
+		# A light edit only sends the light.
+		sceneTime = scene.stat().st_mtime_ns
+		renderer.pause()
+		del sun
+		sun = light( 5.0 )
+		renderer.render()
+		self.assertEqual( scene.stat().st_mtime_ns, sceneTime )
+		self.assertRegex( deltas.read_text(), r'DistantLight\("light:/light"\) \{[^}]*\["intensity"\] = 5' )
+		self.assertNotIn( "geometry:/sphere", deltas.read_text() )
+		self.assertNotIn( "Layer", deltas.read_text() )
+		self.assertNotIn( "LightSet", deltas.read_text() )
+
+		# A geometry edit rewrites the scene, with no deltas left to replay.
+		renderer.pause()
+		sphere.transform( imath.M44f().translate( imath.V3f( 1, 0, 0 ) ) )
+		renderer.render()
+		self.assertNotEqual( scene.stat().st_mtime_ns, sceneTime )
+		self.assertEqual( deltas.read_text(), "" )
+
+		# A removed object leaves the sets and layer.
+		renderer.pause()
+		del sphere
+		renderer.render()
+		self.assertIn( 'GeometrySet("__geometrySet")', deltas.read_text() )
+		self.assertNotIn( 'Geometry("geometry:/sphere")', deltas.read_text() )
+
+		# Closing the render stops the viewer.
+		pid = int( ( directory / "pid" ).read_text() )
+		os.kill( pid, 0 )
+		del sun
+		del renderer
+		with self.assertRaises( ProcessLookupError ) :
+			os.kill( pid, 0 )
+
+		errors = [ m.message for m in messageHandler.messages if m.level == IECore.Msg.Level.Error ]
+		self.assertEqual( errors, [ "viewer error" ] )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
 	def testBatchRender( self ) :
