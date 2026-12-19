@@ -1250,6 +1250,11 @@ def generateOSLCode( buildDir ) :
 			implementation.removeAttribute( "sourcecode" )
 			implementation.setFile( "gaffer/genosl/mx_{}.osl".format( name ) )
 			implementation.setFunction( "mx_{}".format( name ) )
+	# `anisotropic_vdf` uses a closure that Cycles doesn't provide, for the medium of
+	# transmissive surfaces (`open_pbr_surface`, `gltf_pbr`).
+	implementation = mxDoc.getImplementation( "IM_anisotropic_vdf_genosl" )
+	if implementation is not None :
+		implementation.setFile( "gaffer/genosl/mx_anisotropic_vdf.osl" )
 	# Backports Cycles 5.2's fix to the `subsurface_bssrdf` closure. Remove with Cycles 5.2.
 	implementation = mxDoc.getImplementation( "IM_subsurface_bsdf_genosl" )
 	if implementation is not None :

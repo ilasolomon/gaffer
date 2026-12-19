@@ -121,7 +121,8 @@ def addFiles( box, fileNames ) :
 	errors = []
 	for fileName in fileNames :
 
-		fileName = str( fileName )
+		# With "/" separators, as Gaffer's string plugs take `\` as an escape.
+		fileName = pathlib.Path( fileName ).as_posix()
 		if fileName in listed :
 			IECore.msg( IECore.Msg.Level.Warning, "MaterialXLibrary", '"{}" is already loaded'.format( fileName ) )
 			continue
@@ -352,6 +353,9 @@ def _loadFromFileClicked( box, button ) :
 # those of its input. Returns the files written. The file name is kept, to
 # be offered by the next export.
 def exportMaterials( box, fileName, absoluteTextures = False ) :
+
+	# With "/" separators, as `Context.substitute()` takes `\` as an escape.
+	fileName = pathlib.Path( fileName ).as_posix()
 
 	if "Library" not in box :
 		raise RuntimeError( "This library was made by an earlier version : make a new MaterialX Library to export its materials." )

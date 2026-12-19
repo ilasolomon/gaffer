@@ -117,6 +117,23 @@ class ParameterAlgoTest( unittest.TestCase ) :
 			IECoreArnold.ParameterAlgo.setParameter( n, "thin_walled", IECore.IntData( 0 ) )
 			self.assertFalse( arnold.AiNodeGetBool( n, "thin_walled" ) )
 
+	def testIntFromBoolData( self ) :
+
+		# OSL has no boolean type, so MaterialX `boolean` inputs are `int` parameters
+		# on OSL shaders, while Gaffer gives them `BoolData`.
+
+		with IECoreArnold.UniverseBlock( writable = True ) as universe :
+
+			n = arnold.AiUniverseGetOptions( universe )
+
+			with IECore.CapturingMessageHandler() as mh :
+				IECoreArnold.ParameterAlgo.setParameter( n, "AA_samples", IECore.BoolData( True ) )
+			self.assertEqual( mh.messages, [] )
+			self.assertEqual( arnold.AiNodeGetInt( n, "AA_samples" ), 1 )
+
+			IECoreArnold.ParameterAlgo.setParameter( n, "AA_samples", IECore.BoolData( False ) )
+			self.assertEqual( arnold.AiNodeGetInt( n, "AA_samples" ), 0 )
+
 	def testVectorFromScalarData( self ) :
 
 		with IECoreArnold.UniverseBlock( writable = True ) as universe :

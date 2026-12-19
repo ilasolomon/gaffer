@@ -608,6 +608,48 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 		self.assertIn( "`cuticle_angle` outside", mh.messages[1].message )
 		self.assertEqual( n.getShader( "hair" ).parameters["offset"].value, -10.0 )
 
+	def testConvertMaterialXOpenPBR( self ) :
+
+		# `open_pbr_surface` is translated to `standard_surface` by MaterialX's
+		# translation node, and rendered with `PxrSurface`.
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader(
+					"ND_open_pbr_surface_surfaceshader", "surface",
+					{
+						"base_color" : imath.Color3f( 0.5, 0.25, 0.125 ),
+						"specular_weight" : 0.0,
+						"geometry_coat_tangent" : imath.V3f( 1, 0, 0 ),
+					}
+				),
+				"coatColor" : IECoreScene.Shader( "ND_constant_color3", "shader", { "value" : imath.Color3f( 1, 0, 0 ) } ),
+				"normal" : IECoreScene.Shader( "ND_constant_vector3", "shader", { "value" : imath.V3f( 0, 1, 0 ) } ),
+			},
+			connections = [
+				( ( "coatColor", "out" ), ( "surface", "coat_color" ) ),
+				( ( "normal", "out" ), ( "surface", "geometry_normal" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+		self.assertEqual( network.getShader( network.getOutput().shader ).name, "PxrSurface" )
+		self.assertEqual( network.getShader( "surface" ).name, "__renderman/__StandardSurfaceParameters.oso" )
+
+		translation = network.getShader( "surfaceToStandardSurface" )
+		self.assertEqual( translation.name, "ND_open_pbr_surface_to_standard_surface" )
+		self.assertEqual( translation.parameters["base_color"].value, imath.Color3f( 0.5, 0.25, 0.125 ) )
+		self.assertEqual( translation.parameters["specular_weight"].value, 0.0 )
+		self.assertNotIn( "geometry_coat_tangent", translation.parameters )
+		self.assertNotIn( "geometry_normal", translation.parameters )
+		self.assertEqual( network.input( ( "surfaceToStandardSurface", "coat_color" ) ), ( "coatColor", "out" ) )
+
+		self.assertEqual( network.input( ( "surface", "base_color" ) ), ( "surfaceToStandardSurface", "base_color_out" ) )
+		self.assertEqual( network.input( ( "surface", "thin_walled" ) ), ( "surfaceToStandardSurface", "thin_walled_out" ) )
+		self.assertEqual( network.input( ( "surface", "normalIn" ) ), ( "normal", "out" ) )
+
 	def testConvertMaterialXUnsupportedBSDF( self ) :
 
 		network = IECoreScene.ShaderNetwork(
@@ -1358,6 +1400,25 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 						self.assertIsNotNone( shader )
 						self.assertEqual( shader.parameters["filename"].value, "testFile.tex" )
 
+
+	def testConvertUSDNormalizedDistantLight( self ) :
+
+		# UsdLux's normalised DistantLight has an illuminance of `intensity`. PxrDistantLight's
+		# `areaNormalize` keeps that of a 0.53 degree light instead, so the radiance is
+		# computed and the light left unnormalised.
+
+		for angle in [ 0.53, 2.0, 10.0 ] :
+			network = IECoreScene.ShaderNetwork(
+				shaders = { "light" : IECoreScene.Shader( "DistantLight", "light", { "intensity" : 3.0, "angle" : angle, "normalize" : True } ) },
+				output = "light"
+			)
+			IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+			light = network.getShader( "light" )
+			self.assertEqual( light.name, "PxrDistantLight" )
+			self.assertEqual( light.parameters["areaNormalize"], IECore.BoolData( False ) )
+			self.assertEqual( light.parameters["angleExtent"], IECore.FloatData( angle ) )
+			sizeFactor = math.pi * math.sin( math.radians( angle / 2 ) ) ** 2
+			self.assertAlmostEqual( light.parameters["intensity"].value * sizeFactor / 3.0, 1.0, places = 5 )
 
 	def __assertShadersEqual( self, shader1, shader2, message = None ) :
 

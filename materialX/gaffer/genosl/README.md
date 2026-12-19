@@ -76,6 +76,20 @@ position (`P - point( "camera", 0, 0, 0 )`), or, for an orthographic camera
 (detected because it projects points at two depths on one camera space line to
 the same screen position), the camera's viewing axis.
 
+`anisotropic_vdf`
+-----------------
+
+`mx_anisotropic_vdf.osl` replaces MaterialX's implementation, which calls the
+`anisotropic_vdf()` closure. `open_pbr_surface` and `gltf_pbr` layer their
+transmission over it, for the medium inside the surface. Cycles doesn't provide
+the closure (OSL reports "Closure 'anisotropic_vdf' is not supported by the
+current renderer" and OpenPBR glass rendered nothing), and takes volumes only
+from a volume shader, so the override returns an empty VDF and the layer
+(`mx_layer_vdf.osl`) gives the transmission alone : the medium's absorption and
+scattering are lost, and Gaffer's Cycles backend warns when they are used.
+Arnold provides the closure, so the shaders it compiles define
+`__GAFFER_ARNOLD__`, which keeps MaterialX's implementation.
+
 Hair helpers
 ------------
 

@@ -3090,6 +3090,101 @@ class RendererTest( GafferTest.TestCase ) :
 		# Not near-white.
 		self.assertLess( mtlx.g, 0.4 )
 
+	def testMaterialXOpenPBRGlass( self ) :
+
+		# `open_pbr_surface` layers its transmission over an `anisotropic_vdf` medium. Cycles
+		# doesn't provide that closure, so the surface rendered nothing ; Gaffer's implementation
+		# of `anisotropic_vdf` leaves the medium out, and it renders as clear glass, like
+		# Cycles' own. A medium (`transmission_depth`) can't be rendered, and warns.
+
+		networks = {
+			"openPBR" : ( "mtlx:surface", IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader(
+						"ND_open_pbr_surface_surfaceshader", "surface",
+						{ "transmission_weight" : 1.0, "specular_roughness" : 0.0 }
+					),
+				},
+				output = "surface",
+			) ),
+			"openPBRMedium" : ( "mtlx:surface", IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader(
+						"ND_open_pbr_surface_surfaceshader", "surface",
+						{ "transmission_weight" : 1.0, "specular_roughness" : 0.0, "transmission_depth" : 1.0 }
+					),
+				},
+				output = "surface",
+			) ),
+			"native" : ( "cycles:surface", IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader(
+						"principled_bsdf", "cycles:surface",
+						{ "base_color" : imath.Color3f( 1 ), "transmission_weight" : 1.0, "roughness" : 0.0, "ior" : 1.5 }
+					),
+				},
+				output = "output",
+			) ),
+		}
+
+		colors = {}
+		warnings = {}
+		for name, ( attributeName, network ) in networks.items() :
+
+			with IECore.CapturingMessageHandler() as mh :
+
+				renderer = self.createRenderer( extraOptions = {
+					"cycles:shadingsystem" : IECore.StringData( "OSL" ),
+					"cycles:session:samples" : IECore.IntData( 16 ),
+				} )
+
+				renderer.camera(
+					"testCamera",
+					IECoreScene.Camera(
+						parameters = {
+							"resolution" : imath.V2i( 16, 16 ),
+							"projection" : "orthographic",
+							"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+						}
+					)
+				)
+				renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+				fileName = self.temporaryDirectory() / "{}.exr".format( name )
+				renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+				dome = renderer.light(
+					"/dome", None,
+					renderer.attributes( IECore.CompoundObject( {
+						"cycles:light" : IECoreScene.ShaderNetwork(
+							shaders = { "output" : IECoreScene.Shader( "background_light", "cycles:light", { "color" : imath.Color3f( 1 ) } ) },
+							output = "output",
+						)
+					} ) )
+				)
+
+				sphere = renderer.object(
+					"/sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( { attributeName : network } ) )
+				)
+				sphere.transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del sphere, dome
+
+			colors[name] = self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+			warnings[name] = [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ]
+
+		for name in ( "openPBR", "openPBRMedium" ) :
+			for i in range( 3 ) :
+				self.assertAlmostEqual( colors[name][i], colors["native"][i], delta = 0.05 )
+		self.assertGreater( colors["native"].r, 0.5 )
+
+		self.assertEqual( warnings["openPBR"], [] )
+		self.assertEqual( len( warnings["openPBRMedium"] ), 1 )
+		self.assertIn( "The transmission medium (`transmission_depth`)", warnings["openPBRMedium"][0] )
+
 	def testMaterialXViewDirection( self ) :
 
 		# MaterialX's `viewdirection` is a normalized vector from the camera to the shading

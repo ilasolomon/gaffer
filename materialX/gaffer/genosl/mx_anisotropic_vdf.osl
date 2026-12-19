@@ -1,0 +1,25 @@
+// Gaffer implementation of the MaterialX `anisotropic_vdf` node, for Cycles.
+// `open_pbr_surface` and `gltf_pbr` use it for the medium inside transmissive
+// surfaces, layered under the transmission BSDF. MaterialX 1.39.4 implements it
+// with the `anisotropic_vdf()` closure, which Cycles doesn't provide : OSL reports
+// "Closure 'anisotropic_vdf' is not supported by the current renderer" and the
+// surface renders nothing. Cycles takes volumes from a separate volume shader,
+// never from a surface's closures, so the medium is left out : an empty VDF,
+// which `mx_layer_vdf.osl` turns into the transmission alone. Volume networks
+// don't use this, as Gaffer's Cycles backend converts VDF nodes to its own nodes.
+//
+// Arnold provides the closure, and compiles MaterialX shaders with
+// `__GAFFER_ARNOLD__` defined, so it keeps MaterialX's implementation.
+
+void mx_anisotropic_vdf(color absorption, color scattering, float anisotropy, output VDF vdf)
+{
+#ifdef __GAFFER_ARNOLD__
+    // Convert from absorption and scattering coefficients to
+    // extinction coefficient and single-scattering albedo.
+    color extinction = absorption + scattering;
+    color albedo = scattering / extinction;
+    vdf = anisotropic_vdf(albedo, extinction, anisotropy);
+#else
+    vdf = 0;
+#endif
+}

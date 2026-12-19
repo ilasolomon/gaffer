@@ -124,7 +124,7 @@ class MaterialXWriterTest( GafferSceneTest.SceneTestCase ) :
 
 	def test( self ) :
 
-		script = self.__scene( texture = str( self.temporaryDirectory() / "textures" / "rock.exr" ) )
+		script = self.__scene( texture = ( self.temporaryDirectory() / "textures" / "rock.exr" ).as_posix() )
 		fileName = self.temporaryDirectory() / "looks" / "library.mtlx"
 		script["writer"]["fileName"].setValue( fileName )
 
@@ -156,7 +156,7 @@ class MaterialXWriterTest( GafferSceneTest.SceneTestCase ) :
 		image = graph.getNode( "rockImage" )
 		self.assertEqual( image.getCategory(), "image" )
 		self.assertEqual( [ i.getName() for i in image.getInputs() ], [ "file" ] )
-		self.assertEqual( image.getInput( "file" ).getValueString(), os.path.join( "..", "textures", "rock.exr" ) )
+		self.assertEqual( image.getInput( "file" ).getValueString(), "../textures/rock.exr" )
 		output = graph.getOutputs()[0]
 		self.assertEqual( output.getNodeName(), "rockImage" )
 		baseColor = document.getNode( "rock_rockSurface" ).getInput( "base_color" )
@@ -169,7 +169,7 @@ class MaterialXWriterTest( GafferSceneTest.SceneTestCase ) :
 
 	def testRoundTrip( self ) :
 
-		script = self.__scene( texture = str( self.temporaryDirectory() / "rock.exr" ) )
+		script = self.__scene( texture = ( self.temporaryDirectory() / "rock.exr" ).as_posix() )
 		fileName = self.temporaryDirectory() / "library.mtlx"
 		script["writer"]["fileName"].setValue( fileName )
 		script["writer"]["task"].execute()
@@ -214,7 +214,7 @@ class MaterialXWriterTest( GafferSceneTest.SceneTestCase ) :
 
 	def testAbsoluteTextures( self ) :
 
-		texture = str( self.temporaryDirectory() / "textures" / "rock.exr" )
+		texture = ( self.temporaryDirectory() / "textures" / "rock.exr" ).as_posix()
 		script = self.__scene( texture = texture )
 		script["writer"]["fileName"].setValue( self.temporaryDirectory() / "library.mtlx" )
 		script["writer"]["textures"].setValue( GafferUSD.MaterialXWriter.TextureMode.Absolute )

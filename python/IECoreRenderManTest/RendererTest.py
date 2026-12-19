@@ -798,6 +798,73 @@ class RendererTest( GafferTest.TestCase ) :
 				for i in range( 3 ) :
 					self.assertAlmostEqual( color[i], expected[i], delta = 0.03 )
 
+	def testMaterialXOpenPBR( self ) :
+
+		# `open_pbr_surface` renders through its translation to `standard_surface`.
+		# A diffuse sphere under a uniform white dome shows its base colour.
+
+		for name, network in [
+			(
+				"constant",
+				IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface" : IECoreScene.Shader(
+							"ND_open_pbr_surface_surfaceshader", "mtlx:surface",
+							{ "base_color" : imath.Color3f( 0.5, 0.25, 0.125 ), "specular_weight" : 0.0 }
+						),
+					},
+					output = ( "surface", "out" ),
+				),
+			),
+			(
+				"connected",
+				IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "mtlx:surface", { "specular_weight" : 0.0 } ),
+						"color" : IECoreScene.Shader( "ND_constant_color3", "mtlx:shader", { "value" : imath.Color3f( 0.5, 0.25, 0.125 ) } ),
+					},
+					connections = [
+						( ( "color", "out" ), ( "surface", "base_color" ) ),
+					],
+					output = ( "surface", "out" ),
+				),
+			),
+		] :
+			with self.subTest( name = name ) :
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = str( self.temporaryDirectory() / f"{name}.exr" )
+				renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+				renderer.light(
+					"dome",
+					None,
+					renderer.attributes( IECore.CompoundObject( {
+						"ri:light" : IECoreScene.ShaderNetwork(
+							shaders = { "output" : IECoreScene.Shader( "PxrDomeLight", "ri:light" ) },
+							output = "output",
+						),
+						"ri:visibility:camera" : IECore.BoolData( False ),
+					} ) )
+				)
+
+				renderer.object(
+					"sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : network } ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				color = OpenImageIO.ImageBuf( fileName ).getpixel( 320, 240 )
+				for i, expected in enumerate( ( 0.5, 0.25, 0.125 ) ) :
+					self.assertAlmostEqual( color[i], expected, delta = 0.03 )
+
 	def testMaterialXVector2Connections( self ) :
 
 		# MaterialX `vector2` inputs and outputs are OSL structs, connected through

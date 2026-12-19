@@ -8,8 +8,8 @@
 
 ## About this branch ##
 
-Based on upstream Gaffer tag `1.7.8.0`. The work started on `1.7.6.0` (branch
-`materialx-1.7.6.0`) and was rebased onto 1.7.8.0, which uses the same dependencies (Cycles 5.1.0).
+Based on upstream Gaffer tag `1.7.8.0`. The work started on `1.7.6.0` (kept as the tag
+`archive/materialx-1.7.6.0`) and was rebased onto 1.7.8.0, which uses the same dependencies (Cycles 5.1.0).
 
 ### Credit ###
 
@@ -52,6 +52,14 @@ conflict resolutions), and the later commits build on it.
   plain binding, in Cycles, Arnold and RenderMan. Bindings without a purpose take precedence.
 - MaterialX `translucent_bsdf` (used by `standard_surface` for `thin_walled` subsurface) is
   implemented with Cycles' `translucent` closure. Before, it rendered black.
+- OpenPBR and glTF glass render in Cycles. Both put an `anisotropic_vdf` medium under the
+  transmission, a closure Cycles doesn't provide, so the surface rendered nothing. Gaffer's
+  `anisotropic_vdf` leaves the medium out for Cycles (Arnold keeps it), and Cycles warns when
+  `transmission_depth` or `thickness` asks for one.
+- Arnold : MaterialX OpenPBR emission matches the other renderers. Arnold's native
+  `openpbr_surface` takes 1000 nits as 1 where MaterialX takes 1 nit, so emission was 1000 times
+  too dark. MaterialX `boolean` inputs on OSL shaders (eg. `thin_walled` on `surface`) are no
+  longer dropped with an "Unsupported value type BoolData" warning.
 - MaterialX `subsurface_bsdf` in Cycles backports Cycles 5.2's fix to the OSL `subsurface_bssrdf`
   closure: the albedo is part of the weight (it rendered near-white), and `radius` is the mean free
   path, without Cycles 5.1's legacy 1/(4π) scaling. It now matches Cycles' native random walk
@@ -102,6 +110,11 @@ conflict resolutions), and the later commits build on it.
   inputs of the Lama nodes are passed as the native names (`diffuseColor`, `diffuseNormal`, ...), and
   the dielectric's `direction` and `rotation` as `anisotropyDirection` and `anisotropyRotation` :
   RenderMan 27.3 lists the MaterialX names as hidden parameters, but ignores them.
+- RenderMan renders `open_pbr_surface`, which used to render grey : at render time, MaterialX's own
+  `open_pbr_surface_to_standard_surface` translation node computes Standard Surface inputs from the
+  OpenPBR ones, and the result renders as `standard_surface` (`PxrSurface`). It is an approximation : on
+  `checks/renderman_openpbr.py` most cases are within 4% of Cycles, but fuzz is darker (PxrSurface's
+  sheen), and dispersion and the coat tangent are dropped.
 - RenderMan renders MaterialX's standard BSDF and EDF nodes, by converting them to native Lama shaders
   at render time (RenderMan has no OSL closures, so they couldn't render, and materials made from them
   rendered grey). `oren_nayar_diffuse_bsdf`, `dielectric_bsdf`, `conductor_bsdf`, `sheen_bsdf`,

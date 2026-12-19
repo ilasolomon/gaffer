@@ -3149,6 +3149,102 @@ void convertMtlxClosures( ShaderNetwork *network )
 	}
 }
 
+// `open_pbr_surface`
+// ==================
+//
+// RenderMan has no OpenPBR shader, and the MaterialX implementation is a
+// graph of closures, which RenderMan's OSL can't run. MaterialX's own
+// translation node, `open_pbr_surface_to_standard_surface`, computes the
+// Standard Surface inputs from the OpenPBR ones, so the surface is rendered
+// as a `standard_surface`, which `convertUSDShaders()` converts to `PxrSurface`.
+// The translation node takes the OpenPBR inputs and connections, and is
+// compiled to OSL like any other MaterialX node.
+
+const InternedString g_openPBRSurfaceShader( "ND_open_pbr_surface_surfaceshader" );
+const InternedString g_openPBRToStandardSurfaceShader( "ND_open_pbr_surface_to_standard_surface" );
+const InternedString g_mtlxStandardSurfaceShader( "ND_standard_surface_surfaceshader" );
+
+// The Standard Surface inputs computed by the translation node, from outputs
+// named with an `_out` suffix. All of them except `transmission_dispersion`,
+// which the `standard_surface` conversion doesn't support.
+const std::array<const char *, 34> g_openPBRTranslatedInputs = {
+	"base", "base_color", "diffuse_roughness", "metalness",
+	"specular", "specular_color", "specular_roughness", "specular_IOR", "specular_anisotropy",
+	"transmission", "transmission_color", "transmission_depth", "transmission_scatter",
+	"transmission_scatter_anisotropy",
+	"subsurface", "subsurface_color", "subsurface_radius", "subsurface_scale", "subsurface_anisotropy",
+	"sheen", "sheen_color", "sheen_roughness",
+	"coat", "coat_color", "coat_roughness", "coat_anisotropy", "coat_IOR", "coat_affect_roughness",
+	"thin_film_thickness", "thin_film_IOR",
+	"emission", "emission_color", "opacity", "thin_walled"
+};
+
+// OpenPBR inputs that the translation node doesn't take. The geometry inputs
+// go to the Standard Surface inputs named here, the others are dropped, as
+// Standard Surface has nothing for them.
+const std::unordered_map<InternedString, InternedString> g_openPBRUntranslatedInputs = {
+	{ "geometry_normal", "normal" },
+	{ "geometry_coat_normal", "coat_normal" },
+	{ "geometry_tangent", "tangent" },
+	{ "geometry_coat_tangent", InternedString() },
+	{ "transmission_dispersion_abbe_number", InternedString() }
+};
+
+void convertMtlxOpenPBR( ShaderNetwork *network )
+{
+	vector<InternedString> handles;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( shader->getName() == g_openPBRSurfaceShader.string() )
+		{
+			handles.push_back( handle );
+		}
+	}
+
+	for( const InternedString &handle : handles )
+	{
+		const Shader *openPBR = network->getShader( handle );
+		ShaderPtr translation = new Shader( g_openPBRToStandardSurfaceShader, openPBR->getType() );
+		ShaderPtr standardSurface = new Shader( g_mtlxStandardSurfaceShader, openPBR->getType() );
+		for( const auto &[name, value] : openPBR->parameters() )
+		{
+			const auto it = g_openPBRUntranslatedInputs.find( name );
+			if( it == g_openPBRUntranslatedInputs.end() )
+			{
+				translation->parameters()[name] = value;
+			}
+			else if( !it->second.string().empty() )
+			{
+				standardSurface->parameters()[it->second] = value;
+			}
+		}
+
+		const InternedString translationHandle = network->addShader( handle.string() + "ToStandardSurface", std::move( translation ) );
+
+		const ShaderNetwork::ConnectionRange range = network->inputConnections( handle );
+		const vector<ShaderNetwork::Connection> inputs( range.begin(), range.end() );
+		for( const auto &c : inputs )
+		{
+			network->removeConnection( c );
+			const auto it = g_openPBRUntranslatedInputs.find( c.destination.name );
+			if( it == g_openPBRUntranslatedInputs.end() )
+			{
+				network->addConnection( { c.source, { translationHandle, c.destination.name } } );
+			}
+			else if( !it->second.string().empty() )
+			{
+				network->addConnection( { c.source, { handle, it->second } } );
+			}
+		}
+
+		network->setShader( handle, std::move( standardSurface ) );
+		for( const char *input : g_openPBRTranslatedInputs )
+		{
+			network->addConnection( { { translationHandle, InternedString( string( input ) + "_out" ) }, { handle, input } } );
+		}
+	}
+}
+
 } // namespace
 
 void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNetwork )
@@ -3156,6 +3252,7 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 	convertUSDUVTextures( shaderNetwork );
 	convertMtlxVolume( shaderNetwork );
 	convertMtlxClosures( shaderNetwork );
+	convertMtlxOpenPBR( shaderNetwork );
 
 	for( const auto &[handle, shader] : shaderNetwork->shaders() )
 	{
@@ -3230,6 +3327,24 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 
 			const float angle = parameterValue( shader.get(), g_angleParameter, 0.53f );
 			newShader->parameters()[g_angleExtentParameter] = new FloatData( angle );
+
+			if( parameterValue( shader.get(), g_normalizeParameter, false ) )
+			{
+				// PxrDistantLight's `areaNormalize` keeps the illuminance of an unnormalised
+				// 0.53 degree light, whatever the angle. UsdLux's normalised light has an
+				// illuminance of `intensity` : divide by UsdLux's size factor instead.
+				const float thetaMax = std::clamp( angle * float( M_PI ) / 360.0f, 0.0f, float( M_PI ) );
+				const float sinThetaMax = std::sin( thetaMax );
+				const float sizeFactor =
+					thetaMax == 0.0f ? 1.0f :
+					thetaMax <= float( M_PI_2 ) ? sinThetaMax * sinThetaMax * float( M_PI ) :
+					( 2.0f - sinThetaMax * sinThetaMax ) * float( M_PI )
+				;
+				newShader->parameters()[g_areaNormalizeParameter] = new BoolData( false );
+				newShader->parameters()[g_intensityParameter] = new FloatData(
+					parameterValue( shader.get(), g_intensityParameter, 50000.0f ) / sizeFactor
+				);
+			}
 		}
 		else if( shader->getName() == "DomeLight" )
 		{

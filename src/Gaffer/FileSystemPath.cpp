@@ -624,7 +624,9 @@ void FileSystemPath::rootAndNames(const std::string &string, InternedString &roo
 		if( splitPath.size() )
 		{
 			const std::string firstElement = splitPath[0].string();
-			if( std::regex_match( firstElement, g_driveLetterPattern ) )
+			// Match `C:` and also `C:foo`, which can't be a UNC server name because
+			// colons aren't valid there. The latter is handled further below.
+			if( firstElement.size() >= 2 && std::regex_match( firstElement.substr( 0, 2 ), g_driveLetterPattern ) )
 			{
 				sanitizedString.erase( sanitizedString.begin(), sanitizedString.begin() + 1 );
 			}
@@ -633,6 +635,18 @@ void FileSystemPath::rootAndNames(const std::string &string, InternedString &roo
 				sanitizedString = "/" + sanitizedString;
 			}
 		}
+	}
+
+	if(
+		sanitizedString.size() >= 2 && std::regex_match( sanitizedString.substr( 0, 2 ), g_driveLetterPattern ) &&
+		( sanitizedString.size() == 2 || ( sanitizedString[2] != '/' && sanitizedString[2] != '\\' ) )
+	)
+	{
+		// A drive letter without a following slash (`C:` or `C:foo`) is relative to the
+		// current directory on that drive. That is never what's wanted when browsing or
+		// specifying files, and it can't be round-tripped through a PathMatcher (as used
+		// by `PathListingWidget` selection), so interpret it as relative to the drive root.
+		sanitizedString.insert( 2, "/" );
 	}
 
 	const std::filesystem::path convertedPath( sanitizedString );

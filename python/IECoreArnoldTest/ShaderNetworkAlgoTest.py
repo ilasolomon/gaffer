@@ -416,6 +416,77 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 			)
 			self.assertEqual( convertedShader.parameters["emission"], IECore.FloatData( 1 ) )
 
+	def testConvertMaterialXOpenPBR( self ) :
+
+		# MaterialX `open_pbr_surface` becomes Arnold's native `openpbr_surface`, whose
+		# parameters have the same names, types and defaults. Only `emission_luminance`
+		# is scaled, as Arnold takes 1000 nits as a radiance of 1.
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader(
+					"ND_open_pbr_surface_surfaceshader", "surface",
+					{
+						"base_metalness" : 0.25,
+						"specular_color" : imath.Color3f( 0.5, 0.75, 1 ),
+						"transmission_depth" : 0.5,
+						"geometry_thin_walled" : True,
+						"geometry_coat_normal" : imath.V3f( 0, 1, 0 ),
+						"emission_luminance" : 2.0,
+					}
+				),
+				"color" : IECoreScene.Shader( "ND_constant_color3", "shader", { "value" : imath.Color3f( 0.1, 0.2, 0.3 ) } ),
+			},
+			connections = [
+				( ( "color", "out" ), ( "surface", "base_color" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		IECoreArnold.ShaderNetworkAlgo.convertUSDShaders( network )
+		self.assertEqual( network.getOutput(), ( "surface", "out" ) )
+		self.assertEqual( network.getShader( "surface" ).name, "openpbr_surface" )
+		self.assertEqual( network.input( ( "surface", "base_color" ) ), ( "color", "out" ) )
+
+		IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "arnold", False, True )
+
+		with IECoreArnold.UniverseBlock( writable = True ) as universe :
+
+			with IECore.CapturingMessageHandler() as mh :
+				nodes = IECoreArnold.ShaderNetworkAlgo.convert( network, universe, "test" )
+			self.assertEqual( [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+
+			surface = nodes[-1]
+			self.assertEqual( arnold.AiNodeEntryGetName( arnold.AiNodeGetNodeEntry( surface ) ), "openpbr_surface" )
+			self.assertAlmostEqual( arnold.AiNodeGetFlt( surface, "base_metalness" ), 0.25 )
+			c = arnold.AiNodeGetRGB( surface, "specular_color" )
+			self.assertEqual( ( c.r, c.g, c.b ), ( 0.5, 0.75, 1 ) )
+			self.assertAlmostEqual( arnold.AiNodeGetFlt( surface, "transmission_depth" ), 0.5 )
+			self.assertTrue( arnold.AiNodeGetBool( surface, "geometry_thin_walled" ) )
+			v = arnold.AiNodeGetVec( surface, "geometry_coat_normal" )
+			self.assertEqual( ( v.x, v.y, v.z ), ( 0, 1, 0 ) )
+			self.assertTrue( arnold.AiNodeIsLinked( surface, "base_color" ) )
+			self.assertAlmostEqual( arnold.AiNodeGetFlt( surface, "emission_luminance" ), 2000.0 )
+
+		# A connected `emission_luminance` goes through a multiply.
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface" ),
+				"luminance" : IECoreScene.Shader( "ND_constant_float", "shader", { "value" : 3.0 } ),
+			},
+			connections = [
+				( ( "luminance", "out" ), ( "surface", "emission_luminance" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		IECoreArnold.ShaderNetworkAlgo.convertUSDShaders( network )
+		multiply = network.input( ( "surface", "emission_luminance" ) )
+		self.assertEqual( network.getShader( multiply.shader ).name, "ND_multiply_float" )
+		self.assertEqual( network.getShader( multiply.shader ).parameters["in2"].value, 1000.0 )
+		self.assertEqual( network.input( ( multiply.shader, "in1" ) ), ( "luminance", "out" ) )
+
 	def testConvertUSDPreviewSurfaceNormalMap( self ) :
 
 		network = IECoreScene.ShaderNetwork(

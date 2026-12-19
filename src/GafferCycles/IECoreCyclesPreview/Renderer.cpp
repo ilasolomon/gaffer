@@ -1694,7 +1694,36 @@ class CyclesRenderer final : public IECoreScenePreview::Renderer
 		/// which has no way to reload a single image : they aren't reloaded.
 		void reloadTextures()
 		{
+			// Pause, so the render doesn't open the textures again while they are
+			// replaced. Windows can't replace a file that is open : the texture
+			// system must close the converted textures before `refreshTextures()`
+			// renames the new conversions over them.
+			const bool resume = m_rendering && m_renderType == Interactive;
+			if( resume )
+			{
+				pause();
+			}
+
+			invalidateTextures();
 			TextureAlgo::refreshTextures();
+			invalidateTextures();
+
+			if( resume )
+			{
+				// Restart sampling, so the whole image uses the new textures.
+				m_session->reset( m_session->params, m_bufferParams );
+				m_session->set_pause( false );
+			}
+			else if( m_rendering )
+			{
+				m_session->reset( m_session->params, m_bufferParams );
+			}
+		}
+
+		// Closes the textures the OSL texture system has open, and rereads them
+		// when they are next used.
+		void invalidateTextures()
+		{
 #ifdef WITH_OSL
 			if( m_scene->shader_manager->use_osl() )
 			{
@@ -1704,11 +1733,6 @@ class CyclesRenderer final : public IECoreScenePreview::Renderer
 				}
 			}
 #endif
-			if( m_rendering )
-			{
-				// Restart sampling, so the whole image uses the new textures.
-				m_session->reset( m_session->params, m_bufferParams );
-			}
 		}
 
 		void acquireSession()
