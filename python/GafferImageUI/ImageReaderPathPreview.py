@@ -34,6 +34,9 @@
 #
 ##########################################################################
 
+import os
+import re
+
 import IECore
 
 import Gaffer
@@ -95,6 +98,9 @@ class ImageReaderPathPreview( GafferUI.PathPreviewWidget ) :
 		else :
 			fileName = str( path )
 			frames = None
+			if "<UDIM>" in fileName :
+				# The ImageReader reads single images, so show the first tile.
+				fileName = self.__firstUDIMTile( fileName ) or fileName
 
 		self.__script["ImageReader"]["fileName"].setValue( fileName )
 
@@ -110,5 +116,18 @@ class ImageReaderPathPreview( GafferUI.PathPreviewWidget ) :
 			viewport = self.__viewer.viewGadgetWidget().getViewportGadget()
 			if viewport.getPrimaryChild() is not None :
 				viewport.frame( viewport.getPrimaryChild().bound() )
+
+	@staticmethod
+	def __firstUDIMTile( fileName ) :
+
+		directory, _, name = fileName.rpartition( "/" )
+		prefix, _, suffix = name.partition( "<UDIM>" )
+		pattern = re.compile( re.escape( prefix ) + r"\d{4}" + re.escape( suffix ) + "$" )
+		try :
+			tiles = sorted( n for n in os.listdir( directory or "." ) if pattern.match( n ) )
+		except OSError :
+			return None
+
+		return directory + "/" + tiles[0] if tiles else None
 
 GafferUI.PathPreviewWidget.registerType( "Image", ImageReaderPathPreview )

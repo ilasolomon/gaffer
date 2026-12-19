@@ -62,6 +62,8 @@
 	#include "aclapi.h"
 #endif
 
+#include <algorithm>
+#include <cctype>
 #include <regex>
 #include <sys/stat.h>
 
@@ -202,6 +204,94 @@ std::string getFileGroup( const std::string &pathString )
 
 }
 
+// UDIM sets
+// =========
+//
+// A file name containing `<UDIM>` stands for the set of texture tiles where
+// the token is replaced by a four digit tile number, as `tex.<UDIM>.exr`
+// stands for `tex.1001.exr`, `tex.1002.exr` and so on.
+
+const std::string g_udimToken( "<UDIM>" );
+
+bool isUDIMSet( const std::string &path )
+{
+	const size_t slash = path.find_last_of( '/' );
+	return path.find( g_udimToken, slash == std::string::npos ? 0 : slash + 1 ) != std::string::npos;
+}
+
+// Returns the files of the tiles that exist, ordered by tile number.
+std::vector<std::pair<int, std::string>> udimTiles( const std::string &path )
+{
+	std::vector<std::pair<int, std::string>> result;
+
+	const std::filesystem::path p( path );
+	const std::string fileName = p.filename().generic_string();
+	const size_t token = fileName.find( g_udimToken );
+	if( token == std::string::npos )
+	{
+		return result;
+	}
+
+	const std::string prefix = fileName.substr( 0, token );
+	const std::string suffix = fileName.substr( token + g_udimToken.size() );
+
+	std::error_code e;
+	for( std::filesystem::directory_iterator it( p.parent_path(), e ), eIt; !e && it != eIt; it.increment( e ) )
+	{
+		const std::string name = it->path().filename().generic_string();
+		if(
+			name.size() != prefix.size() + 4 + suffix.size() ||
+			name.compare( 0, prefix.size(), prefix ) ||
+			name.compare( name.size() - suffix.size(), suffix.size(), suffix )
+		)
+		{
+			continue;
+		}
+
+		const std::string digits = name.substr( prefix.size(), 4 );
+		if( !std::all_of( digits.begin(), digits.end(), [] ( unsigned char c ) { return std::isdigit( c ); } ) )
+		{
+			continue;
+		}
+
+		const int tile = std::stoi( digits );
+		if( tile < 1001 || !it->is_regular_file( e ) )
+		{
+			continue;
+		}
+
+		result.emplace_back( tile, it->path().generic_string() );
+	}
+
+	std::sort( result.begin(), result.end() );
+	return result;
+}
+
+// Lists tile numbers compactly, as "1001-1006, 1011".
+std::string udimTileList( const std::vector<std::pair<int, std::string>> &tiles )
+{
+	std::string result;
+	for( size_t i = 0; i < tiles.size(); )
+	{
+		size_t j = i;
+		while( j + 1 < tiles.size() && tiles[j+1].first == tiles[j].first + 1 )
+		{
+			++j;
+		}
+		if( !result.empty() )
+		{
+			result += ", ";
+		}
+		result += std::to_string( tiles[i].first );
+		if( j > i )
+		{
+			result += "-" + std::to_string( tiles[j].first );
+		}
+		i = j + 1;
+	}
+	return result;
+}
+
 }  // namespace
 
 //////////////////////////////////////////////////////////////////////////
@@ -215,6 +305,7 @@ static InternedString g_groupPropertyName( "fileSystem:group" );
 static InternedString g_modificationTimePropertyName( "fileSystem:modificationTime" );
 static InternedString g_sizePropertyName( "fileSystem:size" );
 static InternedString g_frameRangePropertyName( "fileSystem:frameRange" );
+static InternedString g_udimTilesPropertyName( "fileSystem:udimTiles" );
 
 static std::regex g_driveLetterPattern{ "[A-Za-z]:" };
 
@@ -254,6 +345,12 @@ bool FileSystemPath::isValid( const IECore::Canceller *canceller ) const
 	if( m_includeSequences && isFileSequence() )
 	{
 		return true;
+	}
+
+	const std::string s = this->string();
+	if( isUDIMSet( s ) )
+	{
+		return !udimTiles( s ).empty();
 	}
 
 	std::error_code e;
@@ -341,10 +438,60 @@ void FileSystemPath::propertyNames( std::vector<IECore::InternedString> &names, 
 	{
 		names.push_back( g_frameRangePropertyName );
 	}
+
+	if( isUDIMSet( this->string() ) )
+	{
+		names.push_back( g_udimTilesPropertyName );
+	}
 }
 
 IECore::ConstRunTimeTypedPtr FileSystemPath::property( const IECore::InternedString &name, const IECore::Canceller *canceller ) const
 {
+	const std::string pathString = this->string();
+	if(
+		isUDIMSet( pathString ) && (
+			name == g_ownerPropertyName || name == g_groupPropertyName ||
+			name == g_modificationTimePropertyName || name == g_sizePropertyName ||
+			name == g_udimTilesPropertyName
+		)
+	)
+	{
+		// Properties of a UDIM set are gathered from its tiles.
+		IECore::Canceller::check( canceller );
+		const auto tiles = udimTiles( pathString );
+		if( name == g_udimTilesPropertyName )
+		{
+			return new StringData( udimTileList( tiles ) );
+		}
+		else if( name == g_sizePropertyName )
+		{
+			uintmax_t total = 0;
+			for( const auto &[tile, file] : tiles )
+			{
+				std::error_code e;
+				const uintmax_t s = std::filesystem::file_size( std::filesystem::path( file ), e );
+				total += e ? 0 : s;
+			}
+			return new UInt64Data( total );
+		}
+		else if( name == g_modificationTimePropertyName )
+		{
+			std::time_t newest = 0;
+			for( const auto &[tile, file] : tiles )
+			{
+				boost::system::error_code e;
+				newest = std::max( newest, boost::filesystem::last_write_time( boost::filesystem::path( file ), e ) );
+			}
+			return new DateTimeData( from_time_t( newest ) );
+		}
+		else
+		{
+			// The owner and group of the first tile stand for the set.
+			const std::string file = tiles.empty() ? pathString : tiles.front().second;
+			return new StringData( name == g_ownerPropertyName ? getFileOwner( file.c_str() ) : getFileGroup( file ) );
+		}
+	}
+
 	if( name == g_ownerPropertyName )
 	{
 		if( m_includeSequences )
@@ -522,7 +669,8 @@ void FileSystemPath::doChildren( std::vector<PathPtr> &children, const IECore::C
 			IECore::Canceller::check( canceller );
 			std::vector<FrameList::Frame> frames;
 			(*it)->getFrameList()->asList( frames );
-			if ( !is_directory( std::filesystem::path( (*it)->fileNameForFrame( frames[0] ) ) ) )
+			// `ls()` gives sequences of names, so they must be looked up in this directory.
+			if ( !is_directory( p / (*it)->fileNameForFrame( frames[0] ) ) )
 			{
 				children.push_back( new FileSystemPath( std::filesystem::path( p / (*it)->getFileName() ).generic_string(), const_cast<PathFilter *>( getFilter() ), m_includeSequences ) );
 			}

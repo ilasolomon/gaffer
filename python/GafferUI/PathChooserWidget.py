@@ -38,6 +38,7 @@
 import functools
 import os
 import pathlib
+import re
 import weakref
 
 import imath
@@ -112,6 +113,36 @@ class PathChooserWidget( GafferUI.Widget ) :
 					self.__editPathButton = GafferUI.Button( image = "editOff.png", hasFrame = False, toolTip = "Type or paste a path" )
 					self.__editPathButton.clickedSignal().connect( Gaffer.WeakMethod( self.__editPathButtonClicked ) )
 
+				# Row of buttons showing only one type of file, and a switch for UDIM grouping.
+				# Shown for file system paths only.
+				with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4, borderWidth = 4 ) as self.__fileTypeRow :
+
+					GafferUI.Spacer( imath.V2i( 4, 1 ) )
+					self.__fileTypeButtons = []
+					for label, extensions in _fileTypes :
+						button = GafferUI.Button( label, hasFrame = True )
+						button._qtWidget().setObjectName( "gafferPathChooserFileTypeButton" )
+						button._qtWidget().setCheckable( True )
+						button.setToolTip( "Show folders and {} files only".format( ", ".join( "." + e for e in extensions ) ) if extensions else "Show all files" )
+						button.clickedSignal().connect( functools.partial( Gaffer.WeakMethod( self.__fileTypeButtonClicked ), label ) )
+						self.__fileTypeButtons.append( ( label, button ) )
+
+					GafferUI.Spacer( imath.V2i( 1 ), parenting = { "expand" : True } )
+
+					self.__udimSwitch = GafferUI.BoolWidget(
+						"Group UDIMs", displayMode = GafferUI.BoolWidget.DisplayMode.Switch,
+						toolTip = "Shows the tiles of each UDIM texture as a single <code>name.&lt;UDIM&gt;.ext</code> file. "
+							"Frame sequences numbered from 1001 are grouped too, so turn this off to choose single frames."
+					)
+					self.__udimSwitch.stateChangedSignal().connect( Gaffer.WeakMethod( self.__udimSwitchChanged ) )
+
+				self.__typeFilter = Gaffer.MatchPatternPathFilter( [ "*" ], "name", True )
+				self.__typeFilter.setEnabled( False )
+				self.__udimFilter = _UDIMPathFilter()
+				self.__udimFilter.setEnabled( PathChooserWidget.__groupUDIMs )
+				self.__udimSwitch.setState( PathChooserWidget.__groupUDIMs )
+				self.__setFileType( "All" )
+
 				# Places on the left, then the directory listing and preview. The listing
 				# and preview keep a SplitContainer of their own, because clients such as
 				# the BrowserEditor expect the listing's SplitContainer to hold just those two.
@@ -184,6 +215,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 
 		# the listing also uses a modified path of it's own.
 		self.__listingPath = self.__path.copy()
+		self.__updateListingFilter()
 		self.__directoryListing.setPath( self.__listingPath )
 
 		# the main path widget is actually allowed to edit the real path
@@ -299,6 +331,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 		self.__filterFrame.setVisible( newFilterUI is not None )
 
 		self.__filter = newFilter
+		self.__updateListingFilter()
 
 	def __pathChanged( self, path ) :
 
@@ -419,6 +452,58 @@ class PathChooserWidget( GafferUI.Widget ) :
 		# Return has been pressed, and `PathWidget` has already updated the path
 		# from the text. Go back to the bread crumbs.
 		self.__setPathEditable( False )
+
+	# File types and UDIMs
+	# ====================
+	#
+	# The listing path has its own filter : the filter of the main path, plus
+	# our filters for the file type and UDIM grouping.
+
+	## Remembered between choosers, as it's a preference about how to work.
+	__groupUDIMs = True
+
+	def __updateListingFilter( self ) :
+
+		if getattr( self, "_PathChooserWidget__listingPath", None ) is None :
+			return
+
+		isFileSystem = isinstance( self.__path, Gaffer.FileSystemPath )
+		self.__fileTypeRow.setVisible( isFileSystem )
+
+		pathFilter = self.__path.getFilter()
+		if isFileSystem :
+			pathFilter = Gaffer.CompoundPathFilter(
+				( [ pathFilter ] if pathFilter is not None else [] ) + [ self.__typeFilter, self.__udimFilter ]
+			)
+
+		if self.__listingPath.getFilter() is not None and self.__listingPath.getFilter().isSame( pathFilter ) :
+			return
+
+		with Gaffer.Signals.BlockedConnection( getattr( self, "_PathChooserWidget__listingPathChangedConnection", () ) ) :
+			self.__listingPath.setFilter( pathFilter )
+
+	def __fileTypeButtonClicked( self, label, button ) :
+
+		self.__setFileType( label )
+
+	def __setFileType( self, label ) :
+
+		extensions = dict( _fileTypes )[label]
+		for buttonLabel, button in self.__fileTypeButtons :
+			button._qtWidget().setChecked( buttonLabel == label )
+
+		if extensions :
+			patterns = []
+			for e in extensions :
+				patterns.extend( [ "*." + e.lower(), "*." + e.upper() ] )
+			self.__typeFilter.setMatchPatterns( patterns )
+
+		self.__typeFilter.setEnabled( bool( extensions ) )
+
+	def __udimSwitchChanged( self, switch ) :
+
+		PathChooserWidget.__groupUDIMs = switch.getState()
+		self.__udimFilter.setEnabled( switch.getState() )
 
 	# Places
 	# ======
@@ -570,6 +655,78 @@ class PathChooserWidget( GafferUI.Widget ) :
 
 		self.__bookmarks.remove( name )
 		self.__updatePlaces()
+
+# File types
+# ==========
+
+_fileTypes = (
+	( "All", () ),
+	( "Images", ( "exr", "tx", "tex", "png", "jpg", "jpeg", "tif", "tiff", "hdr", "tga", "dpx", "cin", "psd", "bmp" ) ),
+	( "Scenes", ( "usd", "usda", "usdc", "usdz", "abc", "vdb", "obj" ) ),
+	( "MaterialX", ( "mtlx", ) ),
+	( "Gaffer", ( "gfr", "grf" ) ),
+)
+
+# UDIM grouping
+# =============
+
+## Replaces the tiles of UDIM textures with a single `name.<UDIM>.ext` path,
+# which `FileSystemPath` treats as the whole set. Tiles may be listed as
+# separate files, or as a `#` file sequence when the path includes sequences.
+class _UDIMPathFilter( Gaffer.PathFilter ) :
+
+	__tilePattern = re.compile( r"^(.*\D)(\d{4})(\.[A-Za-z0-9]+)$" )
+	__sequencePattern = re.compile( r"^(.*?)#+(\.[A-Za-z0-9]+)$" )
+
+	def __init__( self ) :
+
+		Gaffer.PathFilter.__init__( self )
+
+	def _filter( self, paths, canceller ) :
+
+		result = []
+		udimPaths = {}
+
+		for path in paths :
+
+			IECore.Canceller.check( canceller )
+
+			key = self.__udimKey( path )
+			if key is None :
+				result.append( path )
+				continue
+
+			if key not in udimPaths :
+				udimPath = path.copy()
+				udimPath[len( udimPath ) - 1] = key[0] + "<UDIM>" + key[1]
+				udimPaths[key] = udimPath
+				result.append( udimPath )
+
+		return result
+
+	## Returns `( prefix, suffix )` if the path is a UDIM tile or a sequence
+	# of them, and `None` otherwise.
+	def __udimKey( self, path ) :
+
+		if not len( path ) :
+			return None
+
+		name = path[-1]
+
+		match = self.__tilePattern.match( name )
+		if match is not None :
+			if int( match.group( 2 ) ) >= 1001 and path.isLeaf() :
+				return ( match.group( 1 ), match.group( 3 ) )
+			return None
+
+		match = self.__sequencePattern.match( name )
+		if match is not None :
+			frameRange = path.property( "fileSystem:frameRange" )
+			frames = [ int( f ) for f in re.findall( r"\d+", frameRange or "" ) ]
+			if frames and min( frames ) >= 1001 :
+				return ( match.group( 1 ), match.group( 2 ) )
+
+		return None
 
 # Places
 # ======
