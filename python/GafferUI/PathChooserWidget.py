@@ -113,13 +113,16 @@ class PathChooserWidget( GafferUI.Widget ) :
 					self.__editPathButton = GafferUI.Button( image = "editOff.png", hasFrame = False, toolTip = "Type or paste a path" )
 					self.__editPathButton.clickedSignal().connect( Gaffer.WeakMethod( self.__editPathButtonClicked ) )
 
-				# Switches for grouping UDIM tiles and frame sequences, shown for
-				# file system paths only.
-				with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4, borderWidth = 4 ) as self.__groupingRow :
+				# A row of switches, shown for file system paths only : those for the
+				# filters of the path, then those for grouping UDIM tiles and frame
+				# sequences.
+				with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 16, borderWidth = 4 ) as self.__groupingRow :
 
-					GafferUI.Spacer( imath.V2i( 1 ), parenting = { "expand" : True } )
+					GafferUI.Spacer( imath.V2i( 4, 1 ) )
 
-					with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Vertical, spacing = 2 ) :
+					self.__filterSwitchRow = GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 16 )
+
+					with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 16 ) :
 
 						self.__udimSwitch = GafferUI.BoolWidget(
 							"Group UDIMs", displayMode = GafferUI.BoolWidget.DisplayMode.Switch,
@@ -134,6 +137,8 @@ class PathChooserWidget( GafferUI.Widget ) :
 								"and so on, as a single <code>name.####.ext</code> sequence. Turn this off to choose single frames."
 						)
 						self.__sequenceSwitch.stateChangedSignal().connect( Gaffer.WeakMethod( self.__sequenceSwitchChanged ) )
+
+					GafferUI.Spacer( imath.V2i( 1 ), parenting = { "expand" : True } )
 
 				self.__udimFilter = _UDIMPathFilter()
 				self.__udimFilter.setEnabled( PathChooserWidget.__groupUDIMs )
@@ -321,10 +326,31 @@ class PathChooserWidget( GafferUI.Widget ) :
 			else :
 				self.__dirPath.setFilter( Gaffer.LeafPathFilter() )
 
-		# update ui for displaying the filter
+		# update ui for displaying the filter. For file system paths, the on/off
+		# filters are shown as switches in the row at the top, and only the others,
+		# such as the search field, are shown at the bottom.
 		newFilterUI = None
-		if newFilter is not None :
+		switchWidgets = []
+		if isinstance( self.__path, Gaffer.FileSystemPath ) and isinstance( newFilter, Gaffer.CompoundPathFilter ) :
+			otherWidgets = []
+			for f in newFilter.getFilters() :
+				widget = GafferUI.PathFilterWidget.create( f )
+				if widget is None :
+					continue
+				if _isSearchFilter( f ) :
+					otherWidgets.append( widget )
+				else :
+					_showAsSwitches( widget )
+					switchWidgets.append( widget )
+			if len( otherWidgets ) == 1 :
+				newFilterUI = otherWidgets[0]
+			elif otherWidgets :
+				newFilterUI = GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4 )
+				newFilterUI[:] = otherWidgets
+		elif newFilter is not None :
 			newFilterUI = GafferUI.PathFilterWidget.create( newFilter )
+
+		self.__filterSwitchRow[:] = switchWidgets
 
 		self.__filterFrame.setChild( newFilterUI )
 		self.__filterFrame.setVisible( newFilterUI is not None )
@@ -640,6 +666,33 @@ class PathChooserWidget( GafferUI.Widget ) :
 
 		self.__bookmarks.remove( name )
 		self.__updatePlaces()
+
+# Filter switches
+# ===============
+
+## Returns True for the search filter made by `FileSystemPath.createStandardFilter()`.
+def _isSearchFilter( pathFilter ) :
+
+	if not isinstance( pathFilter, Gaffer.MatchPatternPathFilter ) :
+		return False
+
+	with IECore.IgnoredExceptions( KeyError ) :
+		return pathFilter.userData()["UI"]["editable"].value
+
+	return False
+
+## Shows the check boxes of a PathFilterWidget as switches, to match the
+# grouping switches beside them.
+def _showAsSwitches( widget ) :
+
+	checkBoxes = widget._qtWidget().findChildren( QtWidgets.QCheckBox )
+	if isinstance( widget._qtWidget(), QtWidgets.QCheckBox ) :
+		checkBoxes.append( widget._qtWidget() )
+
+	for checkBox in checkBoxes :
+		checkBox.setProperty( "gafferDisplayMode", "Switch" )
+		checkBox.style().unpolish( checkBox )
+		checkBox.style().polish( checkBox )
 
 # UDIM grouping
 # =============
