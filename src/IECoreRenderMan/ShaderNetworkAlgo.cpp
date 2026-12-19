@@ -3327,6 +3327,24 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 
 			const float angle = parameterValue( shader.get(), g_angleParameter, 0.53f );
 			newShader->parameters()[g_angleExtentParameter] = new FloatData( angle );
+
+			if( parameterValue( shader.get(), g_normalizeParameter, false ) )
+			{
+				// PxrDistantLight's `areaNormalize` keeps the illuminance of an unnormalised
+				// 0.53 degree light, whatever the angle. UsdLux's normalised light has an
+				// illuminance of `intensity` : divide by UsdLux's size factor instead.
+				const float thetaMax = std::clamp( angle * float( M_PI ) / 360.0f, 0.0f, float( M_PI ) );
+				const float sinThetaMax = std::sin( thetaMax );
+				const float sizeFactor =
+					thetaMax == 0.0f ? 1.0f :
+					thetaMax <= float( M_PI_2 ) ? sinThetaMax * sinThetaMax * float( M_PI ) :
+					( 2.0f - sinThetaMax * sinThetaMax ) * float( M_PI )
+				;
+				newShader->parameters()[g_areaNormalizeParameter] = new BoolData( false );
+				newShader->parameters()[g_intensityParameter] = new FloatData(
+					parameterValue( shader.get(), g_intensityParameter, 50000.0f ) / sizeFactor
+				);
+			}
 		}
 		else if( shader->getName() == "DomeLight" )
 		{

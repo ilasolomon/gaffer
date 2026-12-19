@@ -1401,6 +1401,25 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 						self.assertEqual( shader.parameters["filename"].value, "testFile.tex" )
 
 
+	def testConvertUSDNormalizedDistantLight( self ) :
+
+		# UsdLux's normalised DistantLight has an illuminance of `intensity`. PxrDistantLight's
+		# `areaNormalize` keeps that of a 0.53 degree light instead, so the radiance is
+		# computed and the light left unnormalised.
+
+		for angle in [ 0.53, 2.0, 10.0 ] :
+			network = IECoreScene.ShaderNetwork(
+				shaders = { "light" : IECoreScene.Shader( "DistantLight", "light", { "intensity" : 3.0, "angle" : angle, "normalize" : True } ) },
+				output = "light"
+			)
+			IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+			light = network.getShader( "light" )
+			self.assertEqual( light.name, "PxrDistantLight" )
+			self.assertEqual( light.parameters["areaNormalize"], IECore.BoolData( False ) )
+			self.assertEqual( light.parameters["angleExtent"], IECore.FloatData( angle ) )
+			sizeFactor = math.pi * math.sin( math.radians( angle / 2 ) ) ** 2
+			self.assertAlmostEqual( light.parameters["intensity"].value * sizeFactor / 3.0, 1.0, places = 5 )
+
 	def __assertShadersEqual( self, shader1, shader2, message = None ) :
 
 		self.assertEqual( shader1.name, shader2.name, message )
