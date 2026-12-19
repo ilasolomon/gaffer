@@ -126,8 +126,10 @@ class PathChooserWidget( GafferUI.Widget ) :
 
 						self.__udimSwitch = GafferUI.BoolWidget(
 							"Group UDIMs", displayMode = GafferUI.BoolWidget.DisplayMode.Switch,
-							toolTip = "Shows the tiles of each UDIM texture named <code>name_1001.ext</code>, "
-								"<code>name_1002.ext</code> and so on as a single <code>name_&lt;UDIM&gt;.ext</code> file."
+							toolTip = "Shows the tiles of each UDIM texture, named <code>name.1001.ext</code> or "
+								"<code>name_1001.ext</code> with tile numbers from 1001 to 1999, as a single "
+								"<code>name.&lt;UDIM&gt;.ext</code> file. Frame sequences numbered in that range are "
+								"grouped too, so turn this off to choose single frames."
 						)
 						self.__udimSwitch.stateChangedSignal().connect( Gaffer.WeakMethod( self.__udimSwitchChanged ) )
 
@@ -697,14 +699,15 @@ def _showAsSwitches( widget ) :
 # UDIM grouping
 # =============
 
-## Replaces the tiles of UDIM textures named `name_1001.ext`, `name_1002.ext`
-# and so on with a single `name_<UDIM>.ext` path, which `FileSystemPath`
-# treats as the whole set. When the path includes sequences, the tiles may
-# also be listed as a `name_#.ext` file sequence, which is replaced too.
+## Replaces the tiles of UDIM textures named `name_1001.ext` or `name.1001.ext`,
+# with tile numbers from 1001 to 1999, with a single `name_<UDIM>.ext` or
+# `name.<UDIM>.ext` path, which `FileSystemPath` treats as the whole set. When
+# the path includes sequences, the tiles may also be listed as a `name.#.ext`
+# file sequence, which is replaced too.
 class _UDIMPathFilter( Gaffer.PathFilter ) :
 
-	__tilePattern = re.compile( r"^(.*_)(\d{4})(\.[A-Za-z0-9]+)$" )
-	__sequencePattern = re.compile( r"^(.*_)#+(\.[A-Za-z0-9]+)$" )
+	__tilePattern = re.compile( r"^(.*[._])(\d{4})(\.[A-Za-z0-9]+)$" )
+	__sequencePattern = re.compile( r"^(.*[._])#+(\.[A-Za-z0-9]+)$" )
 
 	def __init__( self ) :
 
