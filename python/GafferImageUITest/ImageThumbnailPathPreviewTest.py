@@ -132,6 +132,10 @@ class ImageThumbnailPathPreviewTest( GafferUITest.TestCase ) :
 		self.assertEqual( chart.getTiles(), [ 1001, 1002, 1012 ] )
 		self.assertEqual( preview._UDIMTilesPathPreview__info.getText(), "3 tiles  \u00b7  1001 - 1012" )
 		self.__waitFor( lambda : all( chart.getTilePixmap( t ) is not None for t in ( 1001, 1002, 1012 ) ) )
+		# The tiles arrive before the background call finishes, and the call
+		# keeps the preview alive until it does. Wait for it, so the preview
+		# can be destroyed at the end of the test.
+		self.__waitFor( lambda : not preview._UDIMTilesPathPreview__computeTiles.running( preview ) )
 
 		# Only `<UDIM>` names are shown.
 
