@@ -36,6 +36,7 @@
 
 
 import os
+import pathlib
 import sys
 import unittest
 
@@ -88,6 +89,33 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 
 		widget = GafferUI.PathChooserWidget( Gaffer.DictPath( { "a" : 1 }, "/" ) )
 		self.assertFalse( widget._PathChooserWidget__placesWidget.getVisible() )
+
+	def testBookmarksDontRepeatLocations( self ) :
+
+		root = self.temporaryDirectory()
+		( root / "shots" ).mkdir()
+
+		application = Gaffer.ApplicationRoot( "testApp" )
+		bookmarks = GafferUI.Bookmarks.acquire( application )
+		bookmarks.add( "Shots", ( root / "shots" ).as_posix() )
+		bookmarks.add( "Home", pathlib.Path.home().as_posix() )
+		bookmarks.add( "Missing", ( root / "missing" ).as_posix() )
+		drive = os.environ.get( "SystemDrive", "C:" ) if os.name == "nt" else None
+		if drive :
+			bookmarks.add( "Drives/" + drive, drive + "/" )
+
+		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( root ), bookmarks = bookmarks )
+
+		tree = widget._PathChooserWidget__placesWidget._qtWidget()
+		sections = {}
+		for i in range( tree.topLevelItemCount() ) :
+			section = tree.topLevelItem( i )
+			sections[section.text( 0 )] = [ section.child( j ).text( 0 ) for j in range( section.childCount() ) ]
+
+		self.assertEqual( sections["Bookmarks"], [ "Shots" ] )
+		self.assertIn( "Home", sections["Locations"] )
+		if drive :
+			self.assertTrue( any( l.startswith( drive ) for l in sections["Locations"] ) )
 
 	def testPlaceChosen( self ) :
 

@@ -768,13 +768,23 @@ class _PlacesWidget( GafferUI.Widget ) :
 
 		self.__tree.clear()
 
+		locations = self.__locations()
+
 		if bookmarks is not None :
+
+			# Gaffer's startup files bookmark the home directory and the drives,
+			# which are already listed under Locations, so they're left out here.
+			# They're still in the bookmarks menu.
+			locationDirectories = { self.__normalised( l[1] ) for l in locations }
 
 			bookmarkItems = []
 			for name in bookmarks.names() :
 				directory = bookmarks.get( name, forWidget = forWidget )
-				if directory :
-					bookmarkItems.append( ( name, directory, directory, name if name in bookmarks.names( persistent = True ) else None ) )
+				if not directory or self.__normalised( directory ) in locationDirectories :
+					continue
+				if not os.path.isdir( directory ) :
+					continue
+				bookmarkItems.append( ( name, directory, directory, name if name in bookmarks.names( persistent = True ) else None ) )
 			self.__addSection( "Bookmarks", bookmarkItems )
 
 			recentItems = []
@@ -784,7 +794,7 @@ class _PlacesWidget( GafferUI.Widget ) :
 				recentItems.append( ( name, directory, directory, None ) )
 			self.__addSection( "Recent", recentItems )
 
-		self.__addSection( "Locations", self.__locations() )
+		self.__addSection( "Locations", locations )
 
 		self.setCurrentDirectory( self.__currentDirectory )
 
