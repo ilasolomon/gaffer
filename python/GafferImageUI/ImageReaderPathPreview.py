@@ -63,22 +63,7 @@ class ImageReaderPathPreview( GafferUI.PathPreviewWidget ) :
 
 	def isValid( self ) :
 
-		path = self.getPath()
-		if not isinstance( path, ( Gaffer.FileSystemPath, Gaffer.SequencePath ) ) or not path.isLeaf() :
-			return False
-
-		if isinstance( path, Gaffer.SequencePath ) :
-
-			try :
-				sequence = IECore.FileSequence( str( path ) )
-				ext = sequence.fileName.split( "." )[-1]
-			except :
-				return False
-
-		else :
-			ext = str(path).split( "." )[-1]
-
-		return ext in GafferImage.ImageReader.supportedExtensions()
+		return _isImage( self.getPath() )
 
 	def _updateFromPath( self ) :
 
@@ -86,27 +71,9 @@ class ImageReaderPathPreview( GafferUI.PathPreviewWidget ) :
 			self.__script.selection().clear()
 			return
 
-		path = self.getPath()
-
-		if isinstance( path, Gaffer.SequencePath ) :
-			try :
-				sequence = IECore.FileSequence( str( path ) )
-			except :
-				return
-			fileName = sequence.fileName
-			frames = sequence.frameList.asList()
-		else :
-			fileName = str( path )
-			frames = None
-			if "<UDIM>" in fileName :
-				# The ImageReader reads single images, so show the first tile.
-				fileName = self.__firstUDIMTile( fileName ) or fileName
-			elif "#" in path[-1] :
-				# A file sequence, as grouped by the PathChooserWidget.
-				try :
-					frames = IECore.FrameList.parse( path.property( "fileSystem:frameRange" ) or "" ).asList()
-				except Exception :
-					frames = None
+		fileName, frames = _fileNameAndFrames( self.getPath() )
+		if fileName is None :
+			return
 
 		self.__script["ImageReader"]["fileName"].setValue( fileName )
 
@@ -123,17 +90,73 @@ class ImageReaderPathPreview( GafferUI.PathPreviewWidget ) :
 			if viewport.getPrimaryChild() is not None :
 				viewport.frame( viewport.getPrimaryChild().bound() )
 
-	@staticmethod
-	def __firstUDIMTile( fileName ) :
+## Returns True if `path` is an image that the ImageReader can load.
+def _isImage( path ) :
 
-		directory, _, name = fileName.rpartition( "/" )
-		prefix, _, suffix = name.partition( "<UDIM>" )
-		pattern = re.compile( re.escape( prefix ) + r"\d{4}" + re.escape( suffix ) + "$" )
+	if not isinstance( path, ( Gaffer.FileSystemPath, Gaffer.SequencePath ) ) or not path.isLeaf() :
+		return False
+
+	if isinstance( path, Gaffer.SequencePath ) :
+
 		try :
-			tiles = sorted( n for n in os.listdir( directory or "." ) if pattern.match( n ) )
-		except OSError :
-			return None
+			sequence = IECore.FileSequence( str( path ) )
+			ext = sequence.fileName.split( "." )[-1]
+		except :
+			return False
 
-		return directory + "/" + tiles[0] if tiles else None
+	else :
+		ext = str(path).split( "." )[-1]
+
+	return ext in GafferImage.ImageReader.supportedExtensions()
+
+## Returns the file name to give an ImageReader for `path`, and the frames
+# to show, or `None` if it is not a sequence. UDIM sets give their first tile,
+# since the ImageReader reads single images.
+def _fileNameAndFrames( path ) :
+
+	if isinstance( path, Gaffer.SequencePath ) :
+		try :
+			sequence = IECore.FileSequence( str( path ) )
+		except :
+			return None, None
+		return sequence.fileName, sequence.frameList.asList()
+
+	fileName = str( path )
+	frames = None
+	if "<UDIM>" in fileName :
+		fileName = _firstUDIMTile( fileName ) or fileName
+	elif "#" in path[-1] :
+		# A file sequence, as grouped by the PathChooserWidget.
+		try :
+			frames = IECore.FrameList.parse( path.property( "fileSystem:frameRange" ) or "" ).asList()
+		except Exception :
+			frames = None
+
+	return fileName, frames
+
+def _firstUDIMTile( fileName ) :
+
+	tiles = _udimTiles( fileName )
+	return tiles[0][1] if tiles else None
+
+## Returns the tiles of a `<UDIM>` file name, as a sorted list of
+# `( tile, fileName )` pairs.
+def _udimTiles( fileName ) :
+
+	directory, _, name = fileName.rpartition( "/" )
+	prefix, _, suffix = name.partition( "<UDIM>" )
+	pattern = re.compile( re.escape( prefix ) + r"(\d{4})" + re.escape( suffix ) + "$" )
+	try :
+		names = os.listdir( directory or "." )
+	except OSError :
+		return []
+
+	result = []
+	for n in names :
+		m = pattern.match( n )
+		if m and int( m.group( 1 ) ) >= 1001 :
+			result.append( ( int( m.group( 1 ) ), directory + "/" + n ) )
+
+	return sorted( result )
 
 GafferUI.PathPreviewWidget.registerType( "Image", ImageReaderPathPreview )

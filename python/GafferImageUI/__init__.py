@@ -48,6 +48,7 @@ from .ViewPlugValueWidget import ViewPlugValueWidget
 from .ImageInspector import ImageInspector
 
 from . import ImageReaderPathPreview
+from . import ImageThumbnailPathPreview
 
 from . import OpenImageIOReaderUI
 from . import ImageReaderUI
