@@ -113,42 +113,34 @@ class PathChooserWidget( GafferUI.Widget ) :
 					self.__editPathButton = GafferUI.Button( image = "editOff.png", hasFrame = False, toolTip = "Type or paste a path" )
 					self.__editPathButton.clickedSignal().connect( Gaffer.WeakMethod( self.__editPathButtonClicked ) )
 
-				# Row of buttons showing only one type of file, and switches for grouping
-				# sequences and UDIMs. Shown for file system paths only.
-				with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4, borderWidth = 4 ) as self.__fileTypeRow :
-
-					GafferUI.Spacer( imath.V2i( 4, 1 ) )
-					self.__fileTypeButtonRow = GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4 )
-					self.__fileTypeButtons = []
-					self.__fileTypes = ()
-					self.__fileType = "All"
+				# Switches for grouping UDIM tiles and frame sequences, shown for
+				# file system paths only.
+				with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4, borderWidth = 4 ) as self.__groupingRow :
 
 					GafferUI.Spacer( imath.V2i( 1 ), parenting = { "expand" : True } )
 
-					self.__sequenceSwitch = GafferUI.BoolWidget(
-						"Group sequences", displayMode = GafferUI.BoolWidget.DisplayMode.Switch,
-						toolTip = "Shows numbered files as a single <code>name.#.ext</code> sequence. "
-							"Turn this off to choose single frames."
-					)
-					self.__sequenceSwitch.stateChangedSignal().connect( Gaffer.WeakMethod( self.__sequenceSwitchChanged ) )
+					with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Vertical, spacing = 2 ) :
 
-					self.__udimSwitch = GafferUI.BoolWidget(
-						"Group UDIMs", displayMode = GafferUI.BoolWidget.DisplayMode.Switch,
-						toolTip = "Shows the tiles of each UDIM texture as a single <code>name.&lt;UDIM&gt;.ext</code> file. "
-							"Frame sequences numbered from 1001 are grouped too, so turn this off to choose single frames."
-					)
-					self.__udimSwitch.stateChangedSignal().connect( Gaffer.WeakMethod( self.__udimSwitchChanged ) )
+						self.__udimSwitch = GafferUI.BoolWidget(
+							"Group UDIMs", displayMode = GafferUI.BoolWidget.DisplayMode.Switch,
+							toolTip = "Shows the tiles of each UDIM texture named <code>name_1001.ext</code>, "
+								"<code>name_1002.ext</code> and so on as a single <code>name_&lt;UDIM&gt;.ext</code> file."
+						)
+						self.__udimSwitch.stateChangedSignal().connect( Gaffer.WeakMethod( self.__udimSwitchChanged ) )
 
-				self.__typeFilter = Gaffer.MatchPatternPathFilter( [ "*" ], "name", True )
-				self.__typeFilter.setEnabled( False )
-				self.__sequenceFilter = Gaffer.FileSequencePathFilter( Gaffer.FileSequencePathFilter.Keep.Concise )
-				self.__sequenceSwitch.setState( PathChooserWidget.__groupSequences )
-				self.__sequenceSwitchChanged( self.__sequenceSwitch )
+						self.__sequenceSwitch = GafferUI.BoolWidget(
+							"Group sequences", displayMode = GafferUI.BoolWidget.DisplayMode.Switch,
+							toolTip = "Shows numbered frames, such as <code>name.0001.ext</code>, <code>name.0002.ext</code> "
+								"and so on, as a single <code>name.####.ext</code> sequence. Turn this off to choose single frames."
+						)
+						self.__sequenceSwitch.stateChangedSignal().connect( Gaffer.WeakMethod( self.__sequenceSwitchChanged ) )
+
 				self.__udimFilter = _UDIMPathFilter()
 				self.__udimFilter.setEnabled( PathChooserWidget.__groupUDIMs )
 				self.__udimSwitch.setState( PathChooserWidget.__groupUDIMs )
-				self.__listingFilters = []
-				self.__updateFileTypes( (), False )
+				self.__sequenceFilter = _SequencePathFilter()
+				self.__sequenceFilter.setEnabled( PathChooserWidget.__groupSequences )
+				self.__sequenceSwitch.setState( PathChooserWidget.__groupSequences )
 
 				# Places on the left, then the directory listing and preview. The listing
 				# and preview keep a SplitContainer of their own, because clients such as
@@ -329,16 +321,10 @@ class PathChooserWidget( GafferUI.Widget ) :
 			else :
 				self.__dirPath.setFilter( Gaffer.LeafPathFilter() )
 
-		# For file system paths, the filter for the extensions the caller asked for
-		# becomes one of the file type buttons, and the sequence filter becomes the
-		# "Group sequences" switch. Both are left out of the filter UI below.
-		uiFilter, self.__listingFilters, extensions, extensionsEnabled = self.__splitFilter( newFilter )
-		self.__updateFileTypes( extensions, extensionsEnabled )
-
 		# update ui for displaying the filter
 		newFilterUI = None
-		if uiFilter is not None :
-			newFilterUI = GafferUI.PathFilterWidget.create( uiFilter )
+		if newFilter is not None :
+			newFilterUI = GafferUI.PathFilterWidget.create( newFilter )
 
 		self.__filterFrame.setChild( newFilterUI )
 		self.__filterFrame.setVisible( newFilterUI is not None )
@@ -466,37 +452,15 @@ class PathChooserWidget( GafferUI.Widget ) :
 		# from the text. Go back to the bread crumbs.
 		self.__setPathEditable( False )
 
-	# File types, sequences and UDIMs
-	# ===============================
+	# UDIMs and sequences
+	# ===================
 	#
-	# The listing path has its own filter : the filters of the main path, less
-	# those replaced by the file type buttons and the "Group sequences" switch,
-	# plus our filters for the file type, sequences and UDIMs.
+	# The listing path has its own filter : the filter of the main path, plus
+	# our filters for grouping UDIM tiles and frame sequences.
 
 	## Remembered between choosers, as they're preferences about how to work.
-	__groupSequences = True
 	__groupUDIMs = True
-
-	def __splitFilter( self, pathFilter ) :
-
-		if not isinstance( self.__path, Gaffer.FileSystemPath ) or not isinstance( pathFilter, Gaffer.CompoundPathFilter ) :
-			return pathFilter, [ pathFilter ] if pathFilter is not None else [], (), False
-
-		extensions = ()
-		extensionsEnabled = False
-		remaining = []
-		for f in pathFilter.getFilters() :
-			if isinstance( f, Gaffer.FileSequencePathFilter ) :
-				continue
-			if not extensions :
-				filterExtensions = _filterExtensions( f )
-				if filterExtensions :
-					extensions = filterExtensions
-					extensionsEnabled = f.getEnabled()
-					continue
-			remaining.append( f )
-
-		return Gaffer.CompoundPathFilter( remaining ), remaining, extensions, extensionsEnabled
+	__groupSequences = True
 
 	def __updateListingFilter( self ) :
 
@@ -504,91 +468,27 @@ class PathChooserWidget( GafferUI.Widget ) :
 			return
 
 		isFileSystem = isinstance( self.__path, Gaffer.FileSystemPath )
-		self.__fileTypeRow.setVisible( isFileSystem )
-		# Sequences can only be chosen if the path can hold them.
-		includeSequences = isFileSystem and self.__path.getIncludeSequences()
-		self.__sequenceSwitch.setVisible( includeSequences )
+		self.__groupingRow.setVisible( isFileSystem )
 
+		pathFilter = self.__path.getFilter()
 		if isFileSystem :
+			# UDIMs come first, so their tiles aren't taken for frames.
 			pathFilter = Gaffer.CompoundPathFilter(
-				self.__listingFilters +
-				( [ self.__sequenceFilter ] if includeSequences else [] ) +
-				[ self.__typeFilter, self.__udimFilter ]
+				( [ pathFilter ] if pathFilter is not None else [] ) + [ self.__udimFilter, self.__sequenceFilter ]
 			)
-		else :
-			pathFilter = self.__path.getFilter()
 
 		with Gaffer.Signals.BlockedConnection( getattr( self, "_PathChooserWidget__listingPathChangedConnection", () ) ) :
 			self.__listingPath.setFilter( pathFilter )
 
-	## Makes the file type buttons. `extensions` are the ones the caller filtered
-	# for, which get a button of their own, chosen if their filter was enabled.
-	def __updateFileTypes( self, extensions, extensionsEnabled ) :
+	def __udimSwitchChanged( self, switch ) :
 
-		fileTypes = [ ( "All", (), "Show all files" ) ]
-		fileType = self.__fileType
-		if extensions :
-			label = ", ".join( "." + e for e in extensions ) if len( extensions ) <= 3 else "Supported"
-			fileTypes.append( ( label, extensions, "Show folders and the files this is for : {}".format( _extensionList( extensions ) ) ) )
-			# The groups that have some of the extensions, if more than one does.
-			groups = [ ( l, tuple( e for e in g if e in extensions ) ) for l, g in _fileTypes ]
-			groups = [ ( l, g ) for l, g in groups if g ]
-			if len( groups ) > 1 :
-				fileTypes.extend( ( l, g, "Show folders and {} files only".format( _extensionList( g ) ) ) for l, g in groups )
-			fileType = label if extensionsEnabled else "All"
-		else :
-			fileTypes.extend( ( l, g, "Show folders and {} files only".format( _extensionList( g ) ) ) for l, g in _fileTypes )
-
-		# UDIMs are only for images.
-		images = dict( _fileTypes )["Images"]
-		self.__udimSwitch.setVisible( not extensions or any( e in images for e in extensions ) )
-		self.__udimFilter.setEnabled( self.__udimSwitch.getVisible() and self.__udimSwitch.getState() )
-
-		fileTypes = tuple( fileTypes )
-		if fileTypes != self.__fileTypes :
-			self.__fileTypes = fileTypes
-			self.__fileTypeButtons = []
-			self.__fileTypeButtonRow[:] = []
-			with self.__fileTypeButtonRow :
-				for label, typeExtensions, toolTip in fileTypes :
-					button = GafferUI.Button( label, hasFrame = True, toolTip = toolTip )
-					button._qtWidget().setObjectName( "gafferPathChooserFileTypeButton" )
-					button._qtWidget().setCheckable( True )
-					button.clickedSignal().connect( functools.partial( Gaffer.WeakMethod( self.__fileTypeButtonClicked ), label ) )
-					self.__fileTypeButtons.append( ( label, button ) )
-
-		self.__setFileType( fileType if fileType in dict( self.__fileTypeButtons ) else "All" )
-
-	def __fileTypeButtonClicked( self, label, button ) :
-
-		self.__setFileType( label )
-
-	def __setFileType( self, label ) :
-
-		self.__fileType = label
-		extensions = { t[0] : t[1] for t in self.__fileTypes }[label]
-		for buttonLabel, button in self.__fileTypeButtons :
-			button._qtWidget().setChecked( buttonLabel == label )
-
-		if extensions :
-			patterns = []
-			for e in extensions :
-				patterns.extend( [ "*." + e.lower(), "*." + e.upper() ] )
-			self.__typeFilter.setMatchPatterns( patterns )
-
-		self.__typeFilter.setEnabled( bool( extensions ) )
+		PathChooserWidget.__groupUDIMs = switch.getState()
+		self.__udimFilter.setEnabled( switch.getState() )
 
 	def __sequenceSwitchChanged( self, switch ) :
 
 		PathChooserWidget.__groupSequences = switch.getState()
-		self.__sequenceFilter.setMode(
-			Gaffer.FileSequencePathFilter.Keep.Concise if switch.getState() else Gaffer.FileSequencePathFilter.Keep.Verbose
-		)
-
-	def __udimSwitchChanged( self, switch ) :
-
-		PathChooserWidget.__groupUDIMs = switch.getState()
-		self.__udimFilter.setEnabled( switch.getVisible() and switch.getState() )
+		self.__sequenceFilter.setEnabled( switch.getState() )
 
 	# Places
 	# ======
@@ -741,52 +641,17 @@ class PathChooserWidget( GafferUI.Widget ) :
 		self.__bookmarks.remove( name )
 		self.__updatePlaces()
 
-# File types
-# ==========
-
-_fileTypes = (
-	( "All", () ),
-	( "Images", ( "exr", "tx", "tex", "png", "jpg", "jpeg", "tif", "tiff", "hdr", "tga", "dpx", "cin", "psd", "bmp" ) ),
-	( "Scenes", ( "usd", "usda", "usdc", "usdz", "abc", "vdb", "obj" ) ),
-	( "MaterialX", ( "mtlx", ) ),
-	( "Gaffer", ( "gfr", "grf" ) ),
-)
-
-## Returns the extensions an extension filter made by
-# `FileSystemPath.createStandardFilter()` keeps, or `()` for any other filter.
-def _filterExtensions( pathFilter ) :
-
-	if not isinstance( pathFilter, Gaffer.MatchPatternPathFilter ) or pathFilter.getInverted() :
-		return ()
-	if pathFilter.getPropertyName() != "name" :
-		return ()
-
-	extensions = []
-	for pattern in pathFilter.getMatchPatterns() :
-		match = re.match( r"^\*\.([A-Za-z0-9_]+)( \*)?$", pattern )
-		if match is None :
-			return ()
-		extension = match.group( 1 ).lower()
-		if extension not in extensions :
-			extensions.append( extension )
-
-	return tuple( extensions )
-
-def _extensionList( extensions, maxLength = 12 ) :
-
-	result = ", ".join( "." + e for e in extensions[:maxLength] )
-	return result + ( ", ..." if len( extensions ) > maxLength else "" )
-
 # UDIM grouping
 # =============
 
-## Replaces the tiles of UDIM textures with a single `name.<UDIM>.ext` path,
-# which `FileSystemPath` treats as the whole set. Tiles may be listed as
-# separate files, or as a `#` file sequence when the path includes sequences.
+## Replaces the tiles of UDIM textures named `name_1001.ext`, `name_1002.ext`
+# and so on with a single `name_<UDIM>.ext` path, which `FileSystemPath`
+# treats as the whole set. When the path includes sequences, the tiles may
+# also be listed as a `name_#.ext` file sequence, which is replaced too.
 class _UDIMPathFilter( Gaffer.PathFilter ) :
 
-	__tilePattern = re.compile( r"^(.*\D)(\d{4})(\.[A-Za-z0-9]+)$" )
-	__sequencePattern = re.compile( r"^(.*?)#+(\.[A-Za-z0-9]+)$" )
+	__tilePattern = re.compile( r"^(.*_)(\d{4})(\.[A-Za-z0-9]+)$" )
+	__sequencePattern = re.compile( r"^(.*_)#+(\.[A-Za-z0-9]+)$" )
 
 	def __init__( self ) :
 
@@ -825,7 +690,7 @@ class _UDIMPathFilter( Gaffer.PathFilter ) :
 
 		match = self.__tilePattern.match( name )
 		if match is not None :
-			if int( match.group( 2 ) ) >= 1001 and path.isLeaf() :
+			if 1001 <= int( match.group( 2 ) ) <= 1999 and path.isLeaf() :
 				return ( match.group( 1 ), match.group( 3 ) )
 			return None
 
@@ -833,10 +698,70 @@ class _UDIMPathFilter( Gaffer.PathFilter ) :
 		if match is not None :
 			frameRange = path.property( "fileSystem:frameRange" )
 			frames = [ int( f ) for f in re.findall( r"\d+", frameRange or "" ) ]
-			if frames and min( frames ) >= 1001 :
+			if frames and min( frames ) >= 1001 and max( frames ) <= 1999 :
 				return ( match.group( 1 ), match.group( 2 ) )
 
 		return None
+
+# Sequence grouping
+# =================
+
+## Replaces numbered frames, such as `name.0001.ext`, `name.0002.ext` and so
+# on, with a single `name.####.ext` path for the sequence. Frame numbers must
+# follow a `.` or `_` and come just before the extension, so that names such
+# as `shot_v001.gfr` are left alone. Works whether or not the path includes
+# sequences : the sequence paths always do, so they're valid and have the
+# properties of their frames.
+class _SequencePathFilter( Gaffer.PathFilter ) :
+
+	__framePattern = re.compile( r"[._]-?\d+\.[A-Za-z0-9]+$" )
+	__sequencePattern = re.compile( r"^.*[._]#+\.[A-Za-z0-9]+$" )
+
+	def __init__( self ) :
+
+		Gaffer.PathFilter.__init__( self )
+
+	def _filter( self, paths, canceller ) :
+
+		frames = {}
+		for path in paths :
+			IECore.Canceller.check( canceller )
+			if len( path ) and self.__framePattern.search( path[-1] ) and path.isLeaf() :
+				frames[path[-1]] = path
+
+		if len( frames ) < 2 :
+			return paths
+
+		# Map each frame to its sequence.
+		sequenceOfFrame = {}
+		for sequence in IECore.findSequences( list( frames.keys() ), 2 ) :
+			if self.__sequencePattern.match( sequence.fileName ) is None :
+				continue
+			for fileName in sequence.fileNames() :
+				sequenceOfFrame[fileName] = sequence.fileName
+
+		if not sequenceOfFrame :
+			return paths
+
+		existing = { path[-1] for path in paths if len( path ) }
+		result = []
+		added = set()
+		for path in paths :
+			name = path[-1] if len( path ) else None
+			sequenceName = sequenceOfFrame.get( name )
+			if sequenceName is None :
+				result.append( path )
+				continue
+			# The path may already list the sequence, if it includes sequences.
+			if sequenceName in added or sequenceName in existing :
+				continue
+			sequencePath = path.copy()
+			sequencePath.setIncludeSequences( True )
+			sequencePath[len( sequencePath ) - 1] = sequenceName
+			added.add( sequenceName )
+			result.append( sequencePath )
+
+		return result
 
 # Places
 # ======

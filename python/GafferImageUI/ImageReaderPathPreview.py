@@ -101,6 +101,12 @@ class ImageReaderPathPreview( GafferUI.PathPreviewWidget ) :
 			if "<UDIM>" in fileName :
 				# The ImageReader reads single images, so show the first tile.
 				fileName = self.__firstUDIMTile( fileName ) or fileName
+			elif "#" in path[-1] :
+				# A file sequence, as grouped by the PathChooserWidget.
+				try :
+					frames = IECore.FrameList.parse( path.property( "fileSystem:frameRange" ) or "" ).asList()
+				except Exception :
+					frames = None
 
 		self.__script["ImageReader"]["fileName"].setValue( fileName )
 
