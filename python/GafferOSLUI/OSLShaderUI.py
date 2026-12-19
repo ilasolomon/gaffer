@@ -152,6 +152,12 @@ def __plugWidgetType( plug ) :
 
 	return Gaffer.Metadata.value( parameterKey, "plugValueWidget:type" )
 
+## File parameters share the "texture" bookmarks with other shaders' texture
+# inputs, so their file browser has the same bookmarks and recent places.
+def __plugBookmarks( plug ) :
+
+	return "texture" if __plugWidgetType( plug ) == "GafferUI.FileSystemPathPlugValueWidget" else None
+
 def __plugNoduleType( plug ) :
 
 	if isinstance( plug, ( Gaffer.RampfColor3fPlug, Gaffer.RampffPlug ) ) :
@@ -266,6 +272,7 @@ Gaffer.Metadata.registerNode(
 			"presetNames" : __plugPresetNames,
 			"presetValues" : __plugPresetValues,
 			"plugValueWidget:type" : __plugWidgetType,
+			"path:bookmarks" : __plugBookmarks,
 			"nodule:type" : __plugNoduleType,
 			"noduleLayout:visible" : __plugNoduleVisibility,
 			"noduleLayout:label" : __plugNoduleLabel,

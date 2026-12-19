@@ -459,6 +459,54 @@ for nodeType in ( GafferUSD.USDShader, GafferUSD.USDLight ) :
 
 	)
 
+## Texture inputs get the same file browser as other texture inputs, such as
+# those of Cycles shaders : with "texture" bookmarks, and a filter for images.
+def __isTextureFile( plug ) :
+
+	return __widgetTypes.get( "{}.{}".format( __shaderName( plug ), plug.getName() ) ) == "GafferUI.FileSystemPathPlugValueWidget"
+
+def __textureBookmarks( plug ) :
+
+	return "texture" if __isTextureFile( plug ) else None
+
+def __textureLeaf( plug ) :
+
+	return True if __isTextureFile( plug ) else None
+
+def __textureExtensions( plug ) :
+
+	if not __isTextureFile( plug ) :
+		return None
+
+	import GafferImage
+	return " ".join( GafferImage.OpenImageIOReader.supportedExtensions() )
+
+def __textureExtensionsLabel( plug ) :
+
+	return "Show only image files" if __isTextureFile( plug ) else None
+
+for nodeType in ( GafferUSD.USDShader, GafferUSD.USDLight ) :
+
+	Gaffer.Metadata.registerNode(
+
+		nodeType,
+
+		plugs = {
+
+			"parameters.*" : {
+
+				"path:bookmarks" : __textureBookmarks,
+				"path:leaf" : __textureLeaf,
+				"path:valid" : __textureLeaf,
+				"fileSystemPath:extensions" : __textureExtensions,
+				"fileSystemPath:extensionsLabel" : __textureExtensionsLabel,
+
+			},
+
+		}
+
+	)
+
 def __orderDict( names ) :
 
 	return dict( zip( names, range( 0, len( names ) ) ) )

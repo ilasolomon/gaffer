@@ -39,6 +39,7 @@ import unittest
 import IECore
 
 import Gaffer
+import GafferUI
 import GafferUSD
 import GafferUSDUI
 import GafferUITest
@@ -200,6 +201,45 @@ class USDShaderUITest( GafferUITest.TestCase ) :
 		for name in ( "label", "description", "layout:section", "plugValueWidget:type", "presetNames", "presetValues" ) :
 			self.assertIsNone( Gaffer.Metadata.value( plug, name ), name )
 		self.assertEqual( Gaffer.Metadata.value( plug, "nodule:type" ), "" )
+
+	def testTextureFileBrowser( self ) :
+
+		# A Python subclass, so that finding the application from a plug gives
+		# the same Python object, which the bookmarks hold a weak reference to.
+		class TestApplicationRoot( Gaffer.ApplicationRoot ) :
+			pass
+
+		application = TestApplicationRoot( "testApp" )
+		application["scripts"]["script"] = Gaffer.ScriptNode()
+		script = application["scripts"]["script"]
+
+		bookmarks = GafferUI.Bookmarks.acquire( application, Gaffer.FileSystemPath, "texture" )
+		bookmarks.add( "Textures", self.temporaryDirectory().as_posix() )
+
+		for shaderName, plugName in [
+			( "ND_image_color3", "file" ),
+			( "ND_tiledimage_float", "file" ),
+			( "UsdUVTexture", "file" ),
+		] :
+			with self.subTest( shader = shaderName ) :
+
+				script["shader"] = GafferUSD.USDShader()
+				script["shader"].loadShader( shaderName )
+				plug = script["shader"]["parameters"][plugName]
+
+				self.assertEqual( Gaffer.Metadata.value( plug, "path:bookmarks" ), "texture" )
+				self.assertTrue( Gaffer.Metadata.value( plug, "path:leaf" ) )
+				self.assertIn( "exr", Gaffer.Metadata.value( plug, "fileSystemPath:extensions" ).split() )
+
+				widget = GafferUI.PlugValueWidget.create( plug )
+				self.assertIsInstance( widget, GafferUI.FileSystemPathPlugValueWidget )
+				dialogue = widget._pathChooserDialogue()
+				self.assertIn( "Textures", dialogue.pathChooserWidget()._PathChooserWidget__bookmarks.names() )
+
+		# Other parameters get no file browser settings.
+		script["shader"] = GafferUSD.USDShader()
+		script["shader"].loadShader( "ND_image_color3" )
+		self.assertIsNone( Gaffer.Metadata.value( script["shader"]["parameters"]["default"], "path:bookmarks" ) )
 
 if __name__ == "__main__":
 	unittest.main()
