@@ -282,15 +282,39 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 		self.assertEqual( names.count( "beauty.####.exr" ), 1 )
 		self.assertNotIn( "beauty.0001.exr", names )
 
-	def testStandardFiltersUnchanged( self ) :
+	def testFilterSwitches( self ) :
 
-		path = Gaffer.FileSystemPath( self.temporaryDirectory(), includeSequences = True )
+		directory = self.temporaryDirectory()
+		( directory / "a.gfr" ).write_bytes( b"x" )
+		( directory / "b.exr" ).write_bytes( b"x" )
+
+		path = Gaffer.FileSystemPath( directory, includeSequences = True )
 		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( [ "gfr" ], includeSequenceFilter = True ) )
 		widget = GafferUI.PathChooserWidget( path )
 
-		checkBoxes = self.__filterCheckBoxes( widget )
-		for label in ( "Show only .gfr files", "Show sequences", "Show hidden files" ) :
-			self.assertIn( label, checkBoxes )
+		# The on/off filters are switches in the top row, before the grouping switches.
+		row = widget._PathChooserWidget__groupingRow._qtWidget()
+		switches = [ c for c in row.findChildren( QtWidgets.QCheckBox ) ]
+		self.assertEqual(
+			[ c.text() for c in switches ],
+			[ "Show only .gfr files", "Show sequences", "Show hidden files", "Group UDIMs", "Group sequences" ]
+		)
+		for c in switches :
+			self.assertEqual( c.property( "gafferDisplayMode" ), "Switch" )
+
+		# Only the search field is left at the bottom.
+		bottom = widget._PathChooserWidget__filterFrame.getChild()
+		self.assertIsInstance( bottom, GafferUI.MatchPatternPathFilterWidget )
+		self.assertEqual( [ c.text() for c in bottom._qtWidget().findChildren( QtWidgets.QCheckBox ) if c.isVisibleTo( bottom._qtWidget() ) ], [] )
+
+		# The switches still control the filters.
+		self.assertEqual( self.__listedNames( widget ), [ "a.gfr" ] )
+		switches[0].click()
+		self.assertEqual( self.__listedNames( widget ), [ "a.gfr", "b.exr" ] )
+
+		# Paths other than file system paths keep the standard filter UI.
+		widget = GafferUI.PathChooserWidget( Gaffer.DictPath( { "a" : 1 }, "/" ) )
+		self.assertEqual( widget._PathChooserWidget__filterSwitchRow[:], [] )
 
 	def testGroupingOnlyForFileSystemPaths( self ) :
 
