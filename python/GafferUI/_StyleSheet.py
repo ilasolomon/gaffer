@@ -1716,17 +1716,6 @@ _styleSheet = string.Template(
 		padding-bottom: 0px;
 	}
 
-	QPushButton#gafferPathChooserFileTypeButton {
-		font-weight: normal;
-		padding: 2px 10px;
-	}
-
-	QPushButton#gafferPathChooserFileTypeButton:checked {
-		background-color: $brightColor;
-		border-color: $brightColor;
-		color: white;
-	}
-
 	*[gafferClass="GafferUI.PathChooserWidget._PlacesWidget"] {
 		background-color: $backgroundDark;
 		border: 1px solid $backgroundDarkHighlight;

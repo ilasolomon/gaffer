@@ -169,14 +169,39 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 		listingPath = widget.pathListingWidget().getPath()
 		return sorted( c[-1] for c in listingPath.children() )
 
+	def __filterCheckBoxes( self, widget ) :
+
+		filterUI = widget._PathChooserWidget__filterFrame.getChild()
+		if filterUI is None :
+			return []
+		return [ c.text() for c in filterUI._qtWidget().findChildren( QtWidgets.QCheckBox ) ]
+
+	def __setGrouping( self, widget, udims, sequences ) :
+
+		widget._PathChooserWidget__udimSwitch.setState( udims )
+		widget._PathChooserWidget__sequenceSwitch.setState( sequences )
+
+	def tearDown( self ) :
+
+		# Restore the remembered defaults.
+		GafferUI.PathChooserWidget._PathChooserWidget__groupUDIMs = True
+		GafferUI.PathChooserWidget._PathChooserWidget__groupSequences = True
+
+		GafferUITest.TestCase.tearDown( self )
+
 	def testUDIMGrouping( self ) :
 
 		directory = self.temporaryDirectory()
 		for tile in ( 1001, 1002, 1011 ) :
-			( directory / "albedo.{}.png".format( tile ) ).write_bytes( b"x" )
+			( directory / "albedo_{}.png".format( tile ) ).write_bytes( b"x" )
 		( directory / "metal_1021.exr" ).write_bytes( b"x" )
+		# Not UDIMs : the tile number must follow an underscore, and be in the UDIM range.
+		( directory / "color.1001.png" ).write_bytes( b"x" )
+		( directory / "frame_0999.exr" ).write_bytes( b"x" )
 		( directory / "notes.txt" ).write_bytes( b"x" )
 		( directory / "v1001" ).mkdir()
+
+		notUDIMs = [ "color.1001.png", "frame_0999.exr", "notes.txt", "v1001" ]
 
 		for includeSequences in ( False, True ) :
 
@@ -185,146 +210,96 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 				path = Gaffer.FileSystemPath( directory, includeSequences = includeSequences )
 				path.setFilter( Gaffer.FileSystemPath.createStandardFilter( includeSequenceFilter = includeSequences ) )
 				widget = GafferUI.PathChooserWidget( path )
-				switch = widget._PathChooserWidget__udimSwitch
 
-				switch.setState( True )
-				self.assertEqual( self.__listedNames( widget ), [ "albedo.<UDIM>.png", "metal_<UDIM>.exr", "notes.txt", "v1001" ] )
+				self.__setGrouping( widget, True, False )
+				names = self.__listedNames( widget )
+				for name in [ "albedo_<UDIM>.png", "metal_<UDIM>.exr", "notes.txt", "v1001" ] :
+					self.assertIn( name, names )
+				for name in [ "albedo_1001.png", "metal_1021.exr", "color.<UDIM>.png", "frame_<UDIM>.exr" ] :
+					self.assertNotIn( name, names )
+				if not includeSequences :
+					self.assertEqual( names, sorted( [ "albedo_<UDIM>.png", "metal_<UDIM>.exr" ] + notUDIMs ) )
 
-				udimPath = [ c for c in widget.pathListingWidget().getPath().children() if c[-1] == "albedo.<UDIM>.png" ][0]
+				udimPath = [ c for c in widget.pathListingWidget().getPath().children() if c[-1] == "albedo_<UDIM>.png" ][0]
 				self.assertTrue( udimPath.isValid() )
 				self.assertTrue( udimPath.isLeaf() )
+				self.assertEqual( udimPath.property( "fileSystem:udimTiles" ), "1001-1002, 1011" )
 
-				switch.setState( False )
-				self.assertNotIn( "albedo.<UDIM>.png", self.__listedNames( widget ) )
+				self.__setGrouping( widget, False, False )
+				self.assertNotIn( "albedo_<UDIM>.png", self.__listedNames( widget ) )
 
 		# The choice is remembered for the next chooser.
 		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( directory ) )
 		self.assertFalse( widget._PathChooserWidget__udimSwitch.getState() )
-		widget._PathChooserWidget__udimSwitch.setState( True )
 
-	def testFileTypeButtons( self ) :
-
-		directory = self.temporaryDirectory()
-		for name in ( "a.exr", "b.usda", "c.mtlx", "d.gfr", "e.txt", "F.PNG" ) :
-			( directory / name ).write_bytes( b"x" )
-		( directory / "folder" ).mkdir()
-
-		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( directory ) )
-		self.assertEqual( len( self.__listedNames( widget ) ), 7 )
-
-		for label, expected in [
-			( "Images", [ "F.PNG", "a.exr", "folder" ] ),
-			( "Scenes", [ "b.usda", "folder" ] ),
-			( "MaterialX", [ "c.mtlx", "folder" ] ),
-			( "Gaffer", [ "d.gfr", "folder" ] ),
-			( "All", [ "F.PNG", "a.exr", "b.usda", "c.mtlx", "d.gfr", "e.txt", "folder" ] ),
-		] :
-			with self.subTest( label = label ) :
-				button = dict( widget._PathChooserWidget__fileTypeButtons )[label]
-				button.clickedSignal()( button )
-				self.assertEqual( self.__listedNames( widget ), expected )
-				self.assertTrue( button._qtWidget().isChecked() )
-
-	def __fileTypeLabels( self, widget ) :
-
-		return [ label for label, button in widget._PathChooserWidget__fileTypeButtons ]
-
-	def __checkedFileType( self, widget ) :
-
-		return [ label for label, button in widget._PathChooserWidget__fileTypeButtons if button._qtWidget().isChecked() ]
-
-	def __filterCheckBoxes( self, widget ) :
-
-		filterUI = widget._PathChooserWidget__filterFrame.getChild()
-		if filterUI is None :
-			return []
-		return [ c.text() for c in filterUI._qtWidget().findChildren( QtWidgets.QCheckBox ) ]
-
-	def testCallerExtensionsBecomeFileType( self ) :
+	def testSequenceGrouping( self ) :
 
 		directory = self.temporaryDirectory()
-		for name in ( "a.gfr", "b.exr", "c.png", "d.usda", "e.mtlx", "f.txt" ) :
-			( directory / name ).write_bytes( b"x" )
-		( directory / "folder" ).mkdir()
+		for frame in ( 1, 2, 3, 7 ) :
+			( directory / "beauty.{:04d}.exr".format( frame ) ).write_bytes( b"x" * frame )
+		for frame in ( 1001, 1002 ) :
+			( directory / "plate_{}.dpx".format( frame ) ).write_bytes( b"x" )
+		# Not sequences : a single frame, and version numbers.
+		( directory / "single.0001.exr" ).write_bytes( b"x" )
+		( directory / "shot_v001.gfr" ).write_bytes( b"x" )
+		( directory / "shot_v002.gfr" ).write_bytes( b"x" )
+		( directory / "notes.txt" ).write_bytes( b"x" )
 
-		# One type of file : its button replaces the "Show only" check box.
-		path = Gaffer.FileSystemPath( directory )
-		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( [ "gfr" ] ) )
-		widget = GafferUI.PathChooserWidget( path )
+		notSequences = [ "notes.txt", "shot_v001.gfr", "shot_v002.gfr", "single.0001.exr" ]
 
-		self.assertEqual( self.__fileTypeLabels( widget ), [ "All", ".gfr" ] )
-		self.assertEqual( self.__checkedFileType( widget ), [ ".gfr" ] )
-		self.assertEqual( self.__listedNames( widget ), [ "a.gfr", "folder" ] )
-		self.assertNotIn( "Show only .gfr files", self.__filterCheckBoxes( widget ) )
-		self.assertIn( "Show hidden files", self.__filterCheckBoxes( widget ) )
-
-		button = dict( widget._PathChooserWidget__fileTypeButtons )["All"]
-		button.clickedSignal()( button )
-		self.assertEqual( len( self.__listedNames( widget ) ), 7 )
-
-		# UDIMs are only for images.
-		self.assertFalse( widget._PathChooserWidget__udimSwitch.getVisible() )
-
-		# Several types : the groups that have some of them get buttons too,
-		# for just the extensions the caller asked for.
-		path = Gaffer.FileSystemPath( directory )
-		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( [ "exr", "usda", "mtlx", "tif" ] ) )
-		widget = GafferUI.PathChooserWidget( path )
-
-		self.assertEqual( self.__fileTypeLabels( widget ), [ "All", "Supported", "Images", "Scenes", "MaterialX" ] )
-		self.assertTrue( widget._PathChooserWidget__udimSwitch.getVisible() )
-		self.assertEqual( self.__checkedFileType( widget ), [ "Supported" ] )
-		self.assertEqual( self.__listedNames( widget ), [ "b.exr", "d.usda", "e.mtlx", "folder" ] )
-
-		button = dict( widget._PathChooserWidget__fileTypeButtons )["Images"]
-		button.clickedSignal()( button )
-		self.assertEqual( self.__listedNames( widget ), [ "b.exr", "folder" ] )
-
-		# A caller's filter that starts disabled leaves "All" chosen.
-		path = Gaffer.FileSystemPath( directory )
-		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( [ "gfr" ] ) )
-		path.getFilter().getFilters()[0].setEnabled( False )
-		widget = GafferUI.PathChooserWidget( path )
-		self.assertEqual( self.__checkedFileType( widget ), [ "All" ] )
-
-	def testGroupSequences( self ) :
-
-		directory = self.temporaryDirectory()
-		for frame in ( 1, 2, 3 ) :
-			( directory / "a.{}.exr".format( frame ) ).write_bytes( b"x" )
-		( directory / "b.exr" ).write_bytes( b"x" )
-
-		path = Gaffer.FileSystemPath( directory, includeSequences = True )
-		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( includeSequenceFilter = True ) )
-		widget = GafferUI.PathChooserWidget( path )
-		switch = widget._PathChooserWidget__sequenceSwitch
-
-		self.assertTrue( switch.getVisible() )
-		self.assertNotIn( "Show sequences", self.__filterCheckBoxes( widget ) )
-
-		switch.setState( True )
-		self.assertEqual( self.__listedNames( widget ), [ "a.#.exr", "b.exr" ] )
-
-		switch.setState( False )
-		self.assertEqual( self.__listedNames( widget ), [ "a.1.exr", "a.2.exr", "a.3.exr", "b.exr" ] )
-
-		# The choice is remembered for the next chooser.
-		widget = GafferUI.PathChooserWidget( path.copy() )
-		self.assertFalse( widget._PathChooserWidget__sequenceSwitch.getState() )
-		widget._PathChooserWidget__sequenceSwitch.setState( True )
-
-		# Paths that can't hold sequences have no switch, and list every file.
+		# Without sequences in the path, as in Gaffer's Open dialogue.
 		path = Gaffer.FileSystemPath( directory )
 		path.setFilter( Gaffer.FileSystemPath.createStandardFilter() )
 		widget = GafferUI.PathChooserWidget( path )
-		self.assertFalse( widget._PathChooserWidget__sequenceSwitch.getVisible() )
-		self.assertEqual( self.__listedNames( widget ), [ "a.1.exr", "a.2.exr", "a.3.exr", "b.exr" ] )
 
-	def testFileTypeRowOnlyForFileSystemPaths( self ) :
+		self.__setGrouping( widget, False, True )
+		self.assertEqual( self.__listedNames( widget ), sorted( [ "beauty.####.exr", "plate_#.dpx" ] + notSequences ) )
+
+		sequence = [ c for c in widget.pathListingWidget().getPath().children() if c[-1] == "beauty.####.exr" ][0]
+		self.assertTrue( sequence.isValid() )
+		self.assertTrue( sequence.isLeaf() )
+		self.assertEqual( sequence.property( "fileSystem:frameRange" ), "1-3,7" )
+		self.assertEqual( sequence.property( "fileSystem:size" ), 1 + 2 + 3 + 7 )
+
+		# UDIM grouping comes first, for names that suit it.
+		self.__setGrouping( widget, True, True )
+		self.assertIn( "plate_<UDIM>.dpx", self.__listedNames( widget ) )
+		self.assertIn( "beauty.####.exr", self.__listedNames( widget ) )
+
+		self.__setGrouping( widget, False, False )
+		self.assertEqual( len( self.__listedNames( widget ) ), 10 )
+
+		# With sequences in the path, and the "Show sequences" filter off, so that
+		# the path lists both frames and sequences : each sequence is listed once.
+		path = Gaffer.FileSystemPath( directory, includeSequences = True )
+		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( includeSequenceFilter = True ) )
+		sequenceFilter = [ f for f in path.getFilter().getFilters() if isinstance( f, Gaffer.FileSequencePathFilter ) ][0]
+		sequenceFilter.setEnabled( False )
+		widget = GafferUI.PathChooserWidget( path )
+
+		self.__setGrouping( widget, False, True )
+		names = self.__listedNames( widget )
+		self.assertEqual( names.count( "beauty.####.exr" ), 1 )
+		self.assertNotIn( "beauty.0001.exr", names )
+
+	def testStandardFiltersUnchanged( self ) :
+
+		path = Gaffer.FileSystemPath( self.temporaryDirectory(), includeSequences = True )
+		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( [ "gfr" ], includeSequenceFilter = True ) )
+		widget = GafferUI.PathChooserWidget( path )
+
+		checkBoxes = self.__filterCheckBoxes( widget )
+		for label in ( "Show only .gfr files", "Show sequences", "Show hidden files" ) :
+			self.assertIn( label, checkBoxes )
+
+	def testGroupingOnlyForFileSystemPaths( self ) :
 
 		widget = GafferUI.PathChooserWidget( Gaffer.DictPath( { "a" : 1 }, "/" ) )
-		self.assertFalse( widget._PathChooserWidget__fileTypeRow.getVisible() )
+		self.assertFalse( widget._PathChooserWidget__groupingRow.getVisible() )
 		self.assertEqual( self.__listedNames( widget ), [ "a" ] )
+
+		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( self.temporaryDirectory() ) )
+		self.assertTrue( widget._PathChooserWidget__groupingRow.getVisible() )
 
 	def testFolderIcons( self ) :
 
