@@ -76,6 +76,12 @@ class FileDetailsPathPreview( GafferUI.DeferredPathPreview ) :
 		if frameRange :
 			result.append( ( "Frames", frameRange ) )
 
+		udimTiles = path.property( "fileSystem:udimTiles" ) if "<UDIM>" in fileName else None
+		if udimTiles :
+			result.append( ( "UDIM tiles", "{} ({} tiles)".format( udimTiles, _countTiles( udimTiles ) ) ) )
+			# Read the rest of the details from the first tile.
+			fileName = _firstTile( fileName ) or fileName
+
 		size = path.property( "fileSystem:size" )
 		if size is not None :
 			result.append( ( "Size", _formatSize( size ) ) )
@@ -150,6 +156,26 @@ def _formatSize( size ) :
 		size /= 1024.0
 
 	return "{:.1f} TB".format( size )
+
+def _countTiles( tileList ) :
+
+	count = 0
+	for part in tileList.split( "," ) :
+		first, _, last = part.strip().partition( "-" )
+		count += int( last ) - int( first ) + 1 if last else 1
+	return count
+
+def _firstTile( fileName ) :
+
+	directory, _, name = fileName.replace( "\\", "/" ).rpartition( "/" )
+	prefix, _, suffix = name.partition( "<UDIM>" )
+	pattern = re.compile( re.escape( prefix ) + r"(\d{4})" + re.escape( suffix ) + "$" )
+	try :
+		tiles = sorted( n for n in os.listdir( directory or "." ) if pattern.match( n ) )
+	except OSError :
+		return None
+
+	return os.path.join( directory, tiles[0] ) if tiles else None
 
 def __imageDetails( fileName ) :
 

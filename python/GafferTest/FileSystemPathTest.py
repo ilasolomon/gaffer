@@ -185,6 +185,49 @@ class FileSystemPathTest( GafferTest.TestCase ) :
 			self.assertEqual( str( p ), "/C:/leading/slash/should/be/removed/on/windows" )
 			self.assertEqual( list( p ), [ "C:", "leading", "slash", "should", "be", "removed", "on", "windows" ] )
 
+	def testSequencesIgnoreNumberedDirectories( self ) :
+
+		directory = self.temporaryDirectory()
+		( directory / "v1001" ).mkdir()
+		( directory / "v1002" ).mkdir()
+		( directory / "a.1.exr" ).write_bytes( b"x" )
+
+		# Look from another working directory, so the directories can't be found
+		# relative to it by mistake.
+		p = Gaffer.FileSystemPath( directory, includeSequences = True )
+		names = sorted( c[-1] for c in p.children() )
+		self.assertEqual( names, [ "a.#.exr", "a.1.exr", "v1001", "v1002" ] )
+
+	def testUDIMSet( self ) :
+
+		directory = self.temporaryDirectory()
+		sizes = { 1001 : 10, 1002 : 20, 1011 : 30 }
+		for tile, size in sizes.items() :
+			( directory / "tex.{}.exr".format( tile ) ).write_bytes( b"x" * size )
+		( directory / "tex.exr" ).write_bytes( b"x" )
+		( directory / "tex.0999.exr" ).write_bytes( b"x" )
+		( directory / "tex.abcd.exr" ).write_bytes( b"x" )
+
+		p = Gaffer.FileSystemPath( ( directory / "tex.<UDIM>.exr" ).as_posix() )
+		self.assertTrue( p.isValid() )
+		self.assertTrue( p.isLeaf() )
+		self.assertIn( "fileSystem:udimTiles", p.propertyNames() )
+		self.assertEqual( p.property( "fileSystem:udimTiles" ), "1001-1002, 1011" )
+		self.assertEqual( p.property( "fileSystem:size" ), sum( sizes.values() ) )
+		self.assertEqual(
+			p.property( "fileSystem:modificationTime" ),
+			max( Gaffer.FileSystemPath( ( directory / "tex.{}.exr".format( t ) ).as_posix() ).property( "fileSystem:modificationTime" ) for t in sizes )
+		)
+		self.assertTrue( p.property( "fileSystem:owner" ) )
+
+		self.assertFalse( Gaffer.FileSystemPath( ( directory / "other.<UDIM>.exr" ).as_posix() ).isValid() )
+		self.assertFalse( Gaffer.FileSystemPath( ( directory / "tex.<UDIM>.png" ).as_posix() ).isValid() )
+
+		# Not a UDIM set : the token is in a directory name.
+		p = Gaffer.FileSystemPath( ( directory / "<UDIM>" / "tex.exr" ).as_posix() )
+		self.assertFalse( p.isValid() )
+		self.assertNotIn( "fileSystem:udimTiles", p.propertyNames() )
+
 	@unittest.skipIf( os.name != "nt", "Drive letters are only meaningful on Windows." )
 	def testDriveLetterWithoutSlash( self ) :
 

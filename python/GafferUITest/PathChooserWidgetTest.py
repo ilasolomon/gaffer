@@ -134,6 +134,73 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 
 		self.assertFalse( GafferUI.FileDetailsPathPreview( Gaffer.FileSystemPath( fileName.parent ) ).isValid() )
 
+	def __listedNames( self, widget ) :
+
+		listingPath = widget.pathListingWidget().getPath()
+		return sorted( c[-1] for c in listingPath.children() )
+
+	def testUDIMGrouping( self ) :
+
+		directory = self.temporaryDirectory()
+		for tile in ( 1001, 1002, 1011 ) :
+			( directory / "albedo.{}.png".format( tile ) ).write_bytes( b"x" )
+		( directory / "metal_1021.exr" ).write_bytes( b"x" )
+		( directory / "notes.txt" ).write_bytes( b"x" )
+		( directory / "v1001" ).mkdir()
+
+		for includeSequences in ( False, True ) :
+
+			with self.subTest( includeSequences = includeSequences ) :
+
+				path = Gaffer.FileSystemPath( directory, includeSequences = includeSequences )
+				path.setFilter( Gaffer.FileSystemPath.createStandardFilter( includeSequenceFilter = includeSequences ) )
+				widget = GafferUI.PathChooserWidget( path )
+				switch = widget._PathChooserWidget__udimSwitch
+
+				switch.setState( True )
+				self.assertEqual( self.__listedNames( widget ), [ "albedo.<UDIM>.png", "metal_<UDIM>.exr", "notes.txt", "v1001" ] )
+
+				udimPath = [ c for c in widget.pathListingWidget().getPath().children() if c[-1] == "albedo.<UDIM>.png" ][0]
+				self.assertTrue( udimPath.isValid() )
+				self.assertTrue( udimPath.isLeaf() )
+
+				switch.setState( False )
+				self.assertNotIn( "albedo.<UDIM>.png", self.__listedNames( widget ) )
+
+		# The choice is remembered for the next chooser.
+		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( directory ) )
+		self.assertFalse( widget._PathChooserWidget__udimSwitch.getState() )
+		widget._PathChooserWidget__udimSwitch.setState( True )
+
+	def testFileTypeButtons( self ) :
+
+		directory = self.temporaryDirectory()
+		for name in ( "a.exr", "b.usda", "c.mtlx", "d.gfr", "e.txt", "F.PNG" ) :
+			( directory / name ).write_bytes( b"x" )
+		( directory / "folder" ).mkdir()
+
+		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( directory ) )
+		self.assertEqual( len( self.__listedNames( widget ) ), 7 )
+
+		for label, expected in [
+			( "Images", [ "F.PNG", "a.exr", "folder" ] ),
+			( "Scenes", [ "b.usda", "folder" ] ),
+			( "MaterialX", [ "c.mtlx", "folder" ] ),
+			( "Gaffer", [ "d.gfr", "folder" ] ),
+			( "All", [ "F.PNG", "a.exr", "b.usda", "c.mtlx", "d.gfr", "e.txt", "folder" ] ),
+		] :
+			with self.subTest( label = label ) :
+				button = dict( widget._PathChooserWidget__fileTypeButtons )[label]
+				button.clickedSignal()( button )
+				self.assertEqual( self.__listedNames( widget ), expected )
+				self.assertTrue( button._qtWidget().isChecked() )
+
+	def testFileTypeRowOnlyForFileSystemPaths( self ) :
+
+		widget = GafferUI.PathChooserWidget( Gaffer.DictPath( { "a" : 1 }, "/" ) )
+		self.assertFalse( widget._PathChooserWidget__fileTypeRow.getVisible() )
+		self.assertEqual( self.__listedNames( widget ), [ "a" ] )
+
 	def testListingSplitContainer( self ) :
 
 		# Clients such as the BrowserEditor resize the listing and preview by
