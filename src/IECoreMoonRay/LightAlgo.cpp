@@ -42,6 +42,7 @@
 
 #include "fmt/format.h"
 
+#include <algorithm>
 #include <cmath>
 
 using namespace std;
@@ -79,6 +80,19 @@ void setParameter( Shader *shader, const char *name, const DataPtr &value )
 
 // USD's `diffuse` and `specular` are multipliers; MoonRay only has visibility
 // switches.
+// UsdLuxLightAPI's `sizeFactor` for a DistantLight : the solid-angle-like factor
+// a normalised light's radiance is divided by.
+float distantLightSizeFactor( float angle )
+{
+	const float thetaMax = std::clamp( angle * float( M_PI ) / 360.0f, 0.0f, float( M_PI ) );
+	if( thetaMax == 0.0f )
+	{
+		return 1.0f;
+	}
+	const float s = std::sin( thetaMax );
+	return thetaMax <= float( M_PI_2 ) ? s * s * float( M_PI ) : ( 2.0f - s * s ) * float( M_PI );
+}
+
 void transferContribution( const Shader *usdLight, const char *usdName, std::initializer_list<const char *> moonRayNames, Shader *shader )
 {
 	const float value = parameterValue( usdLight, usdName, 1.0f );
@@ -206,8 +220,16 @@ ShaderPtr IECoreMoonRay::LightAlgo::convertUSDLight( const Shader *usdLight, M44
 
 	if( type == "DistantLight" )
 	{
-		setParameter( result.get(), "angular_extent", new FloatData( parameterValue( usdLight, "angle", 0.53f ) ) );
-		setParameter( result.get(), "normalized", new BoolData( parameterValue( usdLight, "normalize", false ) ) );
+		const float angle = parameterValue( usdLight, "angle", 0.53f );
+		setParameter( result.get(), "angular_extent", new FloatData( angle ) );
+		// MoonRay's normalised distant light gives a white Lambert surface the
+		// light's radiance, so its illuminance is pi x intensity. UsdLux's gives
+		// an illuminance of intensity : divide by its size factor here instead.
+		setParameter( result.get(), "normalized", new BoolData( false ) );
+		if( parameterValue( usdLight, "normalize", false ) )
+		{
+			setParameter( result.get(), "intensity", new FloatData( parameterValue( usdLight, "intensity", 1.0f ) / distantLightSizeFactor( angle ) ) );
+		}
 	}
 	else if( type == "RectLight" && !spot )
 	{

@@ -35,6 +35,7 @@
 ##########################################################################
 
 import os
+import math
 import re
 import pathlib
 import unittest
@@ -494,6 +495,8 @@ class RendererTest( GafferTest.TestCase ) :
 		renderer.light( "/warm", None, renderer.attributes( usdLight( "SphereLight", enableColorTemperature = True, colorTemperature = 3000.0 ) ) )
 		cylinder = renderer.light( "/cylinder", None, renderer.attributes( usdLight( "CylinderLight", length = 5.0 ) ) )
 		cylinder.transform( imath.M44f().translate( imath.V3f( 1, 2, 3 ) ) )
+		renderer.light( "/sun", None, renderer.attributes( usdLight( "DistantLight", intensity = 3.0, angle = 2.0 ) ) )
+		renderer.light( "/sunNormalized", None, renderer.attributes( usdLight( "DistantLight", intensity = 3.0, angle = 2.0, normalize = True ) ) )
 
 		renderer.render()
 		del renderer
@@ -526,6 +529,15 @@ class RendererTest( GafferTest.TestCase ) :
 		cylinder = block( 'CylinderLight("light:/cylinder")' )
 		self.assertIn( '["height"] = 5', cylinder )
 		self.assertIn( '["node_xform"] = Mat4(0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1)', cylinder )
+
+		# UsdLux's normalised distant light has an illuminance of `intensity`, so its
+		# radiance is intensity / ( pi sin^2( angle / 2 ) ). MoonRay's own normalisation
+		# differs, so the radiance is computed and the light left unnormalised.
+		for name, intensity in [ ( "sun", 3.0 ), ( "sunNormalized", 3.0 / ( math.pi * math.sin( math.radians( 1.0 ) ) ** 2 ) ) ] :
+			sun = block( 'DistantLight("light:/{}")'.format( name ) )
+			self.assertIn( '["normalized"] = false', sun )
+			self.assertIn( '["angular_extent"] = 2', sun )
+			self.assertAlmostEqual( float( re.search( r'\["intensity"\] = ([0-9.e+]+)', sun ).group( 1 ) ) / intensity, 1, places = 5 )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
 	def testBatchRender( self ) :
