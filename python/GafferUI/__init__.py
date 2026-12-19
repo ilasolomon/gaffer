@@ -191,6 +191,7 @@ from .PathPreviewWidget import PathPreviewWidget
 from .CompoundPathPreview import CompoundPathPreview
 from .DeferredPathPreview import DeferredPathPreview
 from .InfoPathPreview import InfoPathPreview
+from .FileDetailsPathPreview import FileDetailsPathPreview
 from .HeaderPathPreview import HeaderPathPreview
 from .DataPathPreview import DataPathPreview
 

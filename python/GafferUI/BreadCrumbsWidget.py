@@ -123,20 +123,30 @@ class BreadCrumbsWidget( GafferUI.Widget ) :
 
 	def __pathWidgets( self, path ) :
 
+		# A root such as `C:/` on Windows is shown by name. Other roots are
+		# shown as the home icon.
+		rootName = path.root().rstrip( "/" ) if len( path ) == 0 else ""
+		hasIcon = len( path ) == 0 and not rootName
+
 		pathButton = GafferUI.Button(
-			path[-1] if len( path ) > 0 else "",
-			image = "home.png" if len( path ) == 0 else None,
+			path[-1] if len( path ) > 0 else rootName,
+			image = "home.png" if hasIcon else None,
 			hasFrame = False,
 			toolTip = "Click to navigate here." + ( "<br>Right-click to choose a sibling." if len( path ) > 0 else "" )
 		)
-		pathButton._qtWidget().setProperty( "hasIcon", len( path ) == 0 )
+		pathButton._qtWidget().setProperty( "hasIcon", hasIcon )
 		pathButton.buttonPressSignal().connect( functools.partial( Gaffer.WeakMethod( self.__pathButtonPress ), path ) )
 
 		return ( pathButton, GafferUI.Label( "/" ) )
 
 	def __copyPathToClipboard( self, pathString ) :
 
-		self.ancestor( GafferUI.ScriptWindow ).scriptNode().applicationRoot().setClipboardContents( IECore.StringData( pathString ) )
+		scriptWindow = self.ancestor( GafferUI.ScriptWindow )
+		if scriptWindow is not None :
+			scriptWindow.scriptNode().applicationRoot().setClipboardContents( IECore.StringData( pathString ) )
+		else :
+			# We're in a dialogue, such as the `PathChooserDialogue`.
+			QtWidgets.QApplication.clipboard().setText( pathString )
 
 	def __pathButtonPress( self, path, button, event ) :
 
@@ -225,8 +235,11 @@ class BreadCrumbsWidget( GafferUI.Widget ) :
 		if suffix == "" :
 			return None
 
-		suffix = suffix.replace( ".", "/" )
-		newPath.setFromString( str( path ) + "/" + suffix )
+		if not isinstance( path, Gaffer.FileSystemPath ) :
+			# Allow `a.b` as a shorthand for `a/b`, as used in node names. File
+			# names often contain dots, so they're left as they are.
+			suffix = suffix.replace( ".", "/" )
+		newPath.setFromString( str( path ).rstrip( "/" ) + "/" + suffix )
 
 		passesFilter = True
 		if path.getFilter() is not None :

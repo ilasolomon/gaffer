@@ -137,3 +137,4 @@ from .ColorChooserTest import ColorChooserTest
 from .ContextTrackerTest import ContextTrackerTest
 from .MetadataAlgoTest import MetadataAlgoTest
 from .BreadCrumbsWidgetTest import BreadCrumbsWidgetTest
+from .PathChooserWidgetTest import PathChooserWidgetTest
