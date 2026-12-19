@@ -17,8 +17,9 @@ and is described in [its README](https://github.com/ilasolomon/gaffer/blob/mater
 including the credit for the MaterialX integration to Alex Fuller
 ([boberfly](https://github.com/boberfly)).
 
-Status : **batch rendering works** (phases 0-2 of the plan below). Interactive rendering in the Viewer
-doesn't exist yet.
+Status : **batch rendering works** (phases 0-2 of the plan below), and **interactive renders show in
+MoonRay's own viewer window** (`moonray_gui`), updated live as the scene is edited. Interactive rendering
+in Gaffer's Viewer doesn't exist yet.
 
 ### How it works ###
 
@@ -34,8 +35,12 @@ into Gaffer. Instead :
   GPU/XPU). For a batch render, the scene is written to a temporary `.rdlb` file and `moonray` is run on it.
   The image is written by MoonRay to the outputs' file names.
 
-This is how MoonRay's own Hydra delegate works (it builds the scene in the host and renders through
-Arras), so interactive rendering can follow the same path (phase 3).
+For an interactive render, MoonRay's viewer `moonray_gui` is opened on a scene file and watches a
+second, "deltas" file : each edit in Gaffer writes what changed to it, and the viewer applies it and
+renders on.
+
+MoonRay's own Hydra delegate builds the scene in the host and renders through Arras, so rendering
+into Gaffer's Viewer can follow the same path (phase 3).
 
 ### What it adds ###
 
@@ -43,8 +48,9 @@ Arras), so interactive rendering can follow the same path (phase 3).
 
 - A *MoonRay* node menu : `MoonRayOptions` (scene variables : samples, texture cache, threads, ...),
   `MoonRayAttributes` (visibility, shadows, ...), `MoonRayLight` and `MoonRayShader` (any MoonRay class,
-  materials and maps, from the proxy DSOs : 118 classes in the menu), and the `Render` node with the
-  `MoonRay` renderer.
+  materials and maps, from the proxy DSOs : 118 classes in the menu, maps grouped into submenus), and
+  the `Render` and `InteractiveRender` nodes with the `MoonRay` renderer. MoonRay's implementations of
+  MaterialX nodes (`ND_*`) aren't listed : MaterialX graphs are authored with the MaterialX menu.
 - Node editor metadata generated from MoonRay's attribute declarations (groups, defaults, enums, help).
 - Light visualisers for MoonRay lights.
 
@@ -77,6 +83,16 @@ scene and in exported USD; the translation happens only inside the backend.
   progress and written images to info, the statistics to debug.
 - Cancelling a render stops MoonRay (the launcher has to forward the signal, see below).
 
+**Interactive rendering, in MoonRay's viewer**
+
+- Starting an `InteractiveRender` opens `moonray_gui`; stopping it closes the viewer. Closing the
+  viewer window by hand reopens it at the next edit.
+- Edits to lights, shaders, materials, cameras and options are sent as rdl2 deltas and update in a second
+  or two. Edits to geometry (transforms, attributes, new or changed objects) rewrite the whole scene, which
+  the viewer reloads.
+- Removed objects are left out of the render (rdl2 can't delete objects from a running render).
+- The viewer's messages go to Gaffer's, at the same levels as batch renders.
+
 ### Requirements and setup ###
 
 - **The client kit**, built against Gaffer's dependency bundle and installed in one directory, passed to
@@ -93,6 +109,11 @@ scene and in exported USD; the translation happens only inside the backend.
   With MoonRay in a container this is a script that enters the container (clearing Gaffer's
   `LD_LIBRARY_PATH`, `PYTHONPATH` and `OCIO`, which break MoonRay) and stops MoonRay when it receives
   SIGTERM, so cancelled renders stop. Defaults to `moonray` on the `PATH`.
+- **`GAFFERMOONRAY_MOONRAY_GUI`** : the command that runs `moonray_gui`, for interactive renders. It is
+  called as `$GAFFERMOONRAY_MOONRAY_GUI -in <scene.rdlb> -deltas <deltas.rdla> -out <file.exr> -info`
+  and must stop the viewer on SIGTERM. Defaults to `moonray_gui` on the `PATH`. With MoonRay in a
+  container, the window has to reach the host's display (distrobox does this on X11). To keep the viewer
+  above Gaffer's windows, the launcher can find it by its `_NET_WM_PID` and set it "above" with `wmctrl`.
 - Linux only. Tested on Linux Mint 22 (glibc 2.39, GCC 13) with the Cortex 10.7.4.0 dependency bundle.
   With glibc 2.39 the bundle's jemalloc 3.6.0 can crash once MoonRay's libraries are loaded (TLS recursion
   in `__tls_get_addr`) : rebuild it with `-ftls-model=initial-exec`.
@@ -101,18 +122,24 @@ Other environment variables :
 
 - `GAFFERMOONRAY_DSO_PATH` (or `RDL2_DSO_PATH`) : where the proxy DSOs are, by default
   `$MOONRAY_ROOT/rdl2dso`.
-- `GAFFERMOONRAY_KEEP_SCENE=1` : keep the `/tmp/gaffermoonray-*.rdlb` scene files after rendering.
+- `GAFFERMOONRAY_KEEP_SCENE=1` : keep the `/tmp/gaffermoonray-*.rdlb` scene files after rendering (and
+  the `/tmp/gaffermoonray-*-i*` directories of interactive renders).
 - `GAFFERMOONRAY_HIDE_UI=1` : hide the MoonRay menu.
 - `MOONRAY_TEXTURE_AUTOTILE` (read by the patched MoonRay) : tile size for untiled textures, 0 to read
   whole images.
 
 Tests : `gaffer test IECoreMoonRayTest GafferMoonRayTest`. `IECoreMoonRayTest.RendererTest.testBatchRender`
-runs only when `GAFFERMOONRAY_MOONRAY` is set.
+runs only when `GAFFERMOONRAY_MOONRAY` is set. `testInteractive` uses a stand-in for the viewer.
 
 ### Limitations ###
 
-- **No interactive rendering** : the Viewer can't show MoonRay renders (`ieDisplay` outputs warn).
-  Render with the `Render` node and load the EXR, in an `ImageReader` for example.
+- **Gaffer's Viewer can't show MoonRay renders** (`ieDisplay` outputs warn in batch renders).
+  Interactive renders show in MoonRay's viewer window instead; for batch renders, load the EXR, in an
+  `ImageReader` for example.
+- Interactive renders : outputs aren't written; moving the camera in MoonRay's viewer doesn't move
+  Gaffer's camera; geometry edits reload the whole scene, which takes a while for large scenes (textures
+  are read again); light edits recreate the light, so Gaffer warns that an "attribute edit required
+  geometry to be regenerated".
 - Not translated yet : motion blur, depth of field, instancing (each instance is copied), light linking,
   light filters, AOVs, primvars other than uv and N, crop and overscan, displacement.
 - MaterialX : subsurface isn't mapped (`subsurface_bsdf` renders as diffuse), `generalized_schlick_bsdf`
@@ -128,8 +155,8 @@ runs only when `GAFFERMOONRAY_MOONRAY` is set.
 0. Client kit on Gaffer's dependencies. *Done.*
 1. Batch backend : geometry, cameras, native shaders and lights, options and attributes nodes, UI. *Done.*
 2. MaterialX and USD lights. *Done* except subsurface and displacement.
-3. Interactive rendering through Arras : MoonRay sessions in MoonRay's environment, scene edits sent as
-   deltas, progressive frames to Gaffer's Viewer.
+3. Interactive rendering. *3a, in MoonRay's viewer window : done.* 3b, through Arras : MoonRay sessions in
+   MoonRay's environment, scene edits sent as deltas, progressive frames to Gaffer's Viewer.
 4. Production features : AOVs, instancing, motion blur, light linking, volumes, denoising.
 
 # Gaffer #
