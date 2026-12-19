@@ -1716,6 +1716,15 @@ _styleSheet = string.Template(
 		padding-bottom: 0px;
 	}
 
+	*[gafferClass="GafferUI.PathChooserWidget._PlacesWidget"] {
+		background-color: $backgroundDark;
+		border: 1px solid $backgroundDarkHighlight;
+		border-top-color: $backgroundLowlight;
+		border-left-color: $backgroundLowlight;
+		border-radius: $widgetCornerRadius;
+		padding: 2px;
+	}
+
 	/* SceneInspector */
 
 	*[gafferClass="GafferSceneUI.SceneInspector.Row"] > QFrame

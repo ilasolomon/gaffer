@@ -36,12 +36,19 @@
 ##########################################################################
 
 import functools
+import os
+import pathlib
+import weakref
+
 import imath
 
 import IECore
 
 import Gaffer
 import GafferUI
+
+from Qt import QtCore
+from Qt import QtWidgets
 
 class PathChooserWidget( GafferUI.Widget ) :
 
@@ -65,6 +72,20 @@ class PathChooserWidget( GafferUI.Widget ) :
 				# row for manipulating current directory
 				with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4, borderWidth = 8 ) :
 
+					self.__backButton = GafferUI.Button( image = "historyBack.png", hasFrame = False, toolTip = "Back" )
+					self.__backButton.clickedSignal().connect( Gaffer.WeakMethod( self.__backButtonClicked ) )
+
+					self.__forwardButton = GafferUI.Button( image = "historyForward.png", hasFrame = False, toolTip = "Forward" )
+					self.__forwardButton.clickedSignal().connect( Gaffer.WeakMethod( self.__forwardButtonClicked ) )
+
+					upButton = GafferUI.Button( image = "pathUpArrow.png", hasFrame=False )
+					upButton.setToolTip( "Up one level" )
+					upButton.clickedSignal().connect( Gaffer.WeakMethod( self.__upButtonClicked ) )
+
+					reloadButton = GafferUI.Button( image = "refresh.png", hasFrame=False )
+					reloadButton.setToolTip( "Refresh view" )
+					reloadButton.clickedSignal().connect( Gaffer.WeakMethod( self.__reloadButtonClicked ) )
+
 					self.__displayModeButton = GafferUI.Button( image = "pathListingTree.png", hasFrame=False )
 					self.__displayModeButton.setToolTip( "Toggle between list and tree views" )
 					self.__displayModeButton.clickedSignal().connect( Gaffer.WeakMethod( self.__displayModeButtonClicked ) )
@@ -79,36 +100,44 @@ class PathChooserWidget( GafferUI.Widget ) :
 					self.__bookmarksButton.dragLeaveSignal().connect( Gaffer.WeakMethod( self.__bookmarksButtonDragLeave ) )
 					self.__bookmarksButton.dropSignal().connect( Gaffer.WeakMethod( self.__bookmarksButtonDrop ) )
 
-					reloadButton = GafferUI.Button( image = "refresh.png", hasFrame=False )
-					reloadButton.setToolTip( "Refresh view" )
-					reloadButton.clickedSignal().connect( Gaffer.WeakMethod( self.__reloadButtonClicked ) )
-
-					upButton = GafferUI.Button( image = "pathUpArrow.png", hasFrame=False )
-					upButton.setToolTip( "Up one level" )
-					upButton.clickedSignal().connect( Gaffer.WeakMethod( self.__upButtonClicked ) )
-
 					GafferUI.Spacer( imath.V2i( 2, 2 ) )
 
-					self.__dirPathWidget = GafferUI.PathWidget( tmpPath )
+					# The current directory is shown as clickable bread crumbs, and can be
+					# switched to a text field for typing or pasting a whole path.
+					self.__breadCrumbsWidget = GafferUI.BreadCrumbsWidget( tmpPath, parenting = { "expand" : True } )
+					self.__dirPathWidget = GafferUI.PathWidget( tmpPath, parenting = { "expand" : True } )
+					self.__dirPathWidget.setVisible( False )
+					self.__dirPathWidget.activatedSignal().connect( Gaffer.WeakMethod( self.__dirPathWidgetActivated ) )
 
-				# directory listing and preview widget
+					self.__editPathButton = GafferUI.Button( image = "editOff.png", hasFrame = False, toolTip = "Type or paste a path" )
+					self.__editPathButton.clickedSignal().connect( Gaffer.WeakMethod( self.__editPathButtonClicked ) )
+
+				# Places on the left, then the directory listing and preview. The listing
+				# and preview keep a SplitContainer of their own, because clients such as
+				# the BrowserEditor expect the listing's SplitContainer to hold just those two.
 				with GafferUI.SplitContainer(
 					GafferUI.SplitContainer.Orientation.Horizontal,
 					parenting = { "expand" : True }
-				) as splitContainer :
+				) as placesSplitContainer :
 
-					self.__directoryListing = GafferUI.PathListingWidget(
-						tmpPath,
-						selectionMode = GafferUI.PathListingWidget.SelectionMode.Rows if allowMultipleSelection else GafferUI.PathListingWidget.SelectionMode.Row
-					)
-					self.__directoryListing.displayModeChangedSignal().connect( Gaffer.WeakMethod( self.__displayModeChanged ) )
-					if len( previewTypes ) :
-						self.__previewWidget = GafferUI.CompoundPathPreview( tmpPath, childTypes=previewTypes )
-					else :
-						self.__previewWidget = None
+					self.__placesWidget = _PlacesWidget( Gaffer.WeakMethod( self.__placeChosen ) )
 
-				if len( splitContainer ) > 1 :
-					splitContainer.setSizes( [ 2, 1 ] ) # give priority to the listing over the preview
+					with GafferUI.SplitContainer( GafferUI.SplitContainer.Orientation.Horizontal ) as splitContainer :
+
+						self.__directoryListing = GafferUI.PathListingWidget(
+							tmpPath,
+							selectionMode = GafferUI.PathListingWidget.SelectionMode.Rows if allowMultipleSelection else GafferUI.PathListingWidget.SelectionMode.Row
+						)
+						self.__directoryListing.displayModeChangedSignal().connect( Gaffer.WeakMethod( self.__displayModeChanged ) )
+						if len( previewTypes ) :
+							self.__previewWidget = GafferUI.CompoundPathPreview( tmpPath, childTypes=previewTypes )
+						else :
+							self.__previewWidget = None
+
+					if len( splitContainer ) > 1 :
+						splitContainer.setSizes( [ 2, 1 ] ) # give priority to the listing over the preview
+
+				placesSplitContainer.setSizes( [ 1, 5 ] )
 
 				# filter section
 				self.__filterFrame = GafferUI.Frame( borderWidth=4, borderStyle=GafferUI.Frame.BorderStyle.None_ )
@@ -124,7 +153,13 @@ class PathChooserWidget( GafferUI.Widget ) :
 		self.__directoryListing.pathSelectedSignal().connect( Gaffer.WeakMethod( self.__pathSelected ) )
 		self.__pathWidget.activatedSignal().connect( Gaffer.WeakMethod( self.__pathSelected ) )
 
+		self.__backHistory = []
+		self.__forwardHistory = []
+		self.__currentDirectory = None
+		self.__navigatingHistory = False
+
 		self.__path = None
+		self.__bookmarks = None
 		self.setPath( path )
 		self.setBookmarks( bookmarks )
 
@@ -145,6 +180,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 		# immediately - we'll do that in __pathChanged() at the end of this method.
 		self.__dirPath = self.__path.copy()
 		self.__dirPathWidget.setPath( self.__dirPath )
+		self.__breadCrumbsWidget.setPath( self.__dirPath )
 
 		# the listing also uses a modified path of it's own.
 		self.__listingPath = self.__path.copy()
@@ -170,6 +206,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 
 		self.__updateFilter()
 		self.__pathChanged( self.__path )
+		self.__updatePlaces()
 
 	def getBookmarks( self ) :
 
@@ -179,6 +216,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 
 		self.__bookmarks = bookmarks
 		self.__bookmarksButton.setVisible( self.__bookmarks is not None )
+		self.__updatePlaces()
 
 	## Returns the PathWidget used for text-based path entry. Note that this Widget is hidden when multiple
 	# selection is enabled.
@@ -286,6 +324,8 @@ class PathChooserWidget( GafferUI.Widget ) :
 		else :
 			self.__directoryListing.setSelection( IECore.PathMatcher() )
 
+		self.__recordDirectory()
+
 	def __dirPathChanged( self, dirPath ) :
 
 		# update the main path and the listing path
@@ -295,6 +335,8 @@ class PathChooserWidget( GafferUI.Widget ) :
 			self.__path.setFromPath( dirPathCopy )
 			self.__listingPath.setFromPath( dirPathCopy )
 
+		self.__recordDirectory()
+
 	def __listingPathChanged( self, listingPath ) :
 
 		assert( listingPath.isSame( self.__listingPath ) )
@@ -303,6 +345,100 @@ class PathChooserWidget( GafferUI.Widget ) :
 		with Gaffer.Signals.BlockedConnection( ( self.__pathChangedConnection, self.__dirPathChangedConnection ) ) :
 			self.__dirPath[:] = listingPath[:]
 			self.__path[:] = listingPath[:]
+
+		self.__recordDirectory()
+
+	# History
+	# =======
+	#
+	# Every directory we visit is recorded, so that the back and forward
+	# buttons can move through them as they do in a web browser.
+
+	def __recordDirectory( self ) :
+
+		directory = str( self.__dirPath )
+		if directory == self.__currentDirectory :
+			return
+
+		if self.__currentDirectory is not None and not self.__navigatingHistory :
+			self.__backHistory.append( self.__currentDirectory )
+			del self.__backHistory[:-self.__maxHistory]
+			self.__forwardHistory = []
+
+		self.__currentDirectory = directory
+		self.__backButton.setEnabled( bool( self.__backHistory ) )
+		self.__forwardButton.setEnabled( bool( self.__forwardHistory ) )
+		self.__placesWidget.setCurrentDirectory( directory )
+
+	__maxHistory = 100
+
+	def __navigateHistory( self, fromHistory, toHistory ) :
+
+		if not fromHistory :
+			return
+
+		directory = fromHistory.pop()
+		toHistory.append( self.__currentDirectory )
+
+		self.__navigatingHistory = True
+		try :
+			self.__dirPath.setFromString( directory )
+		finally :
+			self.__navigatingHistory = False
+
+		# The directory may have been deleted since we visited it, in which
+		# case `__dirPathChanged()` will have truncated it to a valid one.
+		self.__recordDirectory()
+
+	def __backButtonClicked( self, button ) :
+
+		self.__navigateHistory( self.__backHistory, self.__forwardHistory )
+
+	def __forwardButtonClicked( self, button ) :
+
+		self.__navigateHistory( self.__forwardHistory, self.__backHistory )
+
+	# Directory editing
+	# =================
+
+	def __editPathButtonClicked( self, button ) :
+
+		self.__setPathEditable( not self.__dirPathWidget.getVisible() )
+
+	def __setPathEditable( self, editable ) :
+
+		self.__dirPathWidget.setVisible( editable )
+		self.__breadCrumbsWidget.setVisible( not editable )
+		self.__editPathButton.setImage( "editOn.png" if editable else "editOff.png" )
+		if editable :
+			self.__dirPathWidget.grabFocus()
+			self.__dirPathWidget.setSelection( 0, len( self.__dirPathWidget.getText() ) )
+
+	def __dirPathWidgetActivated( self, widget ) :
+
+		# Return has been pressed, and `PathWidget` has already updated the path
+		# from the text. Go back to the bread crumbs.
+		self.__setPathEditable( False )
+
+	# Places
+	# ======
+
+	def __updatePlaces( self ) :
+
+		if self.__path is None :
+			return
+
+		# Places only make sense for the file system, so we hide them for
+		# any other type of path.
+		visible = isinstance( self.__path, Gaffer.FileSystemPath )
+		self.__placesWidget.setVisible( visible )
+		if visible :
+			self.__placesWidget.update( self.__bookmarks, self )
+			self.__placesWidget.setCurrentDirectory( str( self.__dirPath ) )
+
+	def __placeChosen( self, directory ) :
+
+		self.__dirPath.setFromString( directory )
 
 	def __displayModeButtonClicked( self, button ) :
 
@@ -367,7 +503,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 		m.append( "/SaveDeleteDivider", { "divider" : True } )
 
 		for name in self.__bookmarks.names( persistent=True ) :
-			m.append( "/Delete/" + name, { "command" : functools.partial( self.__bookmarks.remove, name ) } )
+			m.append( "/Delete/" + name, { "command" : functools.partial( Gaffer.WeakMethod( self.__removeBookmark ), name ) } )
 
 		m.append( "/Add Bookmark...", {
 			"command" : Gaffer.WeakMethod( self.__saveBookmark ),
@@ -428,3 +564,235 @@ class PathChooserWidget( GafferUI.Widget ) :
 
 		if name is not None :
 			self.__bookmarks.add( name, str( path ), persistent=True )
+			self.__updatePlaces()
+
+	def __removeBookmark( self, name, *unused ) :
+
+		self.__bookmarks.remove( name )
+		self.__updatePlaces()
+
+# Places
+# ======
+#
+# A sidebar of places to jump to in the file system : bookmarks, recently
+# used directories, the home directory and the drives (or the root directory
+# on Linux and macOS).
+
+class _PlacesWidget( GafferUI.Widget ) :
+
+	__pathRole = QtCore.Qt.UserRole
+
+	def __init__( self, placeChosenCallback, **kw ) :
+
+		self.__tree = QtWidgets.QTreeWidget()
+		self.__tree.setHeaderHidden( True )
+		self.__tree.setRootIsDecorated( False )
+		self.__tree.setIndentation( 12 )
+		self.__tree.setUniformRowHeights( True )
+		self.__tree.setSelectionMode( QtWidgets.QAbstractItemView.SingleSelection )
+		self.__tree.setHorizontalScrollBarPolicy( QtCore.Qt.ScrollBarAlwaysOff )
+		self.__tree.setContextMenuPolicy( QtCore.Qt.CustomContextMenu )
+
+		GafferUI.Widget.__init__( self, self.__tree, **kw )
+
+		self.__placeChosenCallback = placeChosenCallback
+		self.__currentDirectory = None
+		self.__bookmarks = None
+		self.__forWidget = None
+		self.__contextMenu = None
+
+		self.__tree.itemClicked.connect( Gaffer.WeakMethod( self.__itemClicked ) )
+		self.__tree.customContextMenuRequested.connect( Gaffer.WeakMethod( self.__contextMenuRequested ) )
+
+	def update( self, bookmarks, forWidget ) :
+
+		self.__bookmarks = bookmarks
+		self.__forWidget = weakref.ref( forWidget )
+
+		self.__tree.clear()
+
+		if bookmarks is not None :
+
+			bookmarkItems = []
+			for name in bookmarks.names() :
+				directory = bookmarks.get( name, forWidget = forWidget )
+				if directory :
+					bookmarkItems.append( ( name, directory, directory, name if name in bookmarks.names( persistent = True ) else None ) )
+			self.__addSection( "Bookmarks", bookmarkItems )
+
+			recentItems = []
+			for directory in reversed( bookmarks.recents() ) :
+				# The last two names, as "Teapot/Looks" says more than "Looks".
+				name = "/".join( directory.rstrip( "/" ).split( "/" )[-2:] ) or directory
+				recentItems.append( ( name, directory, directory, None ) )
+			self.__addSection( "Recent", recentItems )
+
+		self.__addSection( "Locations", self.__locations() )
+
+		self.setCurrentDirectory( self.__currentDirectory )
+
+	def setCurrentDirectory( self, directory ) :
+
+		self.__currentDirectory = directory
+
+		target = self.__normalised( directory )
+		match = None
+		for i in range( self.__tree.topLevelItemCount() ) :
+			section = self.__tree.topLevelItem( i )
+			for j in range( section.childCount() ) :
+				item = section.child( j )
+				if self.__normalised( item.data( 0, self.__pathRole ) ) == target :
+					match = item
+					break
+			if match is not None :
+				break
+
+		self.__tree.blockSignals( True )
+		try :
+			if match is not None :
+				self.__tree.setCurrentItem( match )
+			else :
+				self.__tree.clearSelection()
+		finally :
+			self.__tree.blockSignals( False )
+
+	def __addSection( self, title, items ) :
+
+		if not items :
+			return
+
+		section = QtWidgets.QTreeWidgetItem( self.__tree, [ title ] )
+		section.setFlags( QtCore.Qt.ItemIsEnabled )
+		font = section.font( 0 )
+		font.setBold( True )
+		section.setFont( 0, font )
+
+		for label, directory, toolTip, bookmarkName in items :
+			item = QtWidgets.QTreeWidgetItem( section, [ label ] )
+			item.setData( 0, self.__pathRole, directory )
+			item.setData( 0, self.__pathRole + 1, bookmarkName )
+			item.setToolTip( 0, toolTip )
+
+		section.setExpanded( True )
+
+	@staticmethod
+	def __normalised( directory ) :
+
+		if not directory :
+			return None
+
+		directory = directory.replace( "\\", "/" )
+		if len( directory ) > 1 :
+			directory = directory.rstrip( "/" )
+		if os.name == "nt" :
+			directory = directory.lower()
+
+		return directory
+
+	@staticmethod
+	def __locations() :
+
+		home = pathlib.Path.home().as_posix()
+		result = [ ( "Home", home, home, None ) ]
+
+		if os.name != "nt" :
+			result.append( ( "Root", "/", "/", None ) )
+			return result
+
+		for drive, label, free, total in _windowsDrives() :
+			text = drive + ( "  " + label if label else "" )
+			toolTip = drive + "/"
+			if total :
+				text += "  ({} free)".format( _formatSize( free ) )
+				toolTip += "<br>{} free of {}".format( _formatSize( free ), _formatSize( total ) )
+			result.append( ( text, drive + "/", toolTip, None ) )
+
+		return result
+
+	def __itemClicked( self, item, column ) :
+
+		directory = item.data( 0, self.__pathRole )
+		if directory :
+			self.__placeChosenCallback( directory )
+
+	def __contextMenuRequested( self, position ) :
+
+		item = self.__tree.itemAt( position )
+		if item is None or self.__bookmarks is None :
+			return
+
+		bookmarkName = item.data( 0, self.__pathRole + 1 )
+		directory = item.data( 0, self.__pathRole )
+
+		menuDefinition = IECore.MenuDefinition()
+		if bookmarkName :
+			menuDefinition.append( "/Remove Bookmark", { "command" : functools.partial( Gaffer.WeakMethod( self.__removeBookmark ), bookmarkName ) } )
+		elif directory and item.parent() is not None and item.parent().text( 0 ) == "Recent" :
+			menuDefinition.append( "/Remove From Recent", { "command" : functools.partial( Gaffer.WeakMethod( self.__removeRecent ), directory ) } )
+
+		if not menuDefinition.size() :
+			return
+
+		self.__contextMenu = GafferUI.Menu( menuDefinition )
+		self.__contextMenu.popup( parent = self )
+
+	def __refresh( self ) :
+
+		forWidget = self.__forWidget() if self.__forWidget is not None else None
+		if forWidget is not None :
+			self.update( self.__bookmarks, forWidget )
+
+	def __removeBookmark( self, name ) :
+
+		self.__bookmarks.remove( name )
+		self.__refresh()
+
+	def __removeRecent( self, directory ) :
+
+		self.__bookmarks.removeRecent( directory )
+		self.__refresh()
+
+def _formatSize( size ) :
+
+	for unit in ( "B", "KB", "MB", "GB" ) :
+		if size < 1024 :
+			return "{:.0f} {}".format( size, unit ) if unit == "B" else "{:.1f} {}".format( size, unit )
+		size /= 1024.0
+
+	return "{:.1f} TB".format( size )
+
+# From `GetDriveTypeW()`, for drives without a volume label.
+_driveTypeNames = { 2 : "Removable", 3 : "Local disk", 4 : "Network", 5 : "CD/DVD" }
+
+## Returns `( drive, label, freeBytes, totalBytes )` for each drive on Windows.
+# Network drives get no label or sizes, because asking a disconnected one
+# for them can block for a long time.
+def _windowsDrives() :
+
+	import ctypes
+
+	kernel32 = ctypes.windll.kernel32
+	driveRemote, driveCDROM = 4, 5
+
+	result = []
+	mask = kernel32.GetLogicalDrives()
+	for i in range( 26 ) :
+
+		if not mask & ( 1 << i ) :
+			continue
+
+		drive = chr( ord( "A" ) + i ) + ":"
+		driveType = kernel32.GetDriveTypeW( drive + "\\" )
+
+		label, free, total = "", 0, 0
+		if driveType not in ( driveRemote, driveCDROM ) :
+			buffer = ctypes.create_unicode_buffer( 261 )
+			if kernel32.GetVolumeInformationW( drive + "\\", buffer, len( buffer ), None, None, None, None, 0 ) :
+				label = buffer.value
+			freeBytes, totalBytes = ctypes.c_ulonglong(), ctypes.c_ulonglong()
+			if kernel32.GetDiskFreeSpaceExW( drive + "\\", ctypes.byref( freeBytes ), ctypes.byref( totalBytes ), None ) :
+				free, total = freeBytes.value, totalBytes.value
+
+		result.append( ( drive, label or _driveTypeNames.get( driveType, "" ), free, total ) )
+
+	return result

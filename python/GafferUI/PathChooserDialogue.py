@@ -64,7 +64,12 @@ class PathChooserDialogue( GafferUI.Dialogue ) :
 		self.__valid = valid
 		self.__leaf = leaf
 
-		self.__pathChooserWidget = GafferUI.PathChooserWidget( path, allowMultipleSelection=allowMultipleSelection, bookmarks=bookmarks )
+		# Files get a details panel, and images a preview, beside the listing.
+		previewTypes = []
+		if isinstance( path, Gaffer.FileSystemPath ) :
+			previewTypes = [ t for t in ( "Details", "Image" ) if t in GafferUI.PathPreviewWidget.types() ]
+
+		self.__pathChooserWidget = GafferUI.PathChooserWidget( path, previewTypes=previewTypes, allowMultipleSelection=allowMultipleSelection, bookmarks=bookmarks )
 		self._setWidget( self.__pathChooserWidget )
 		self.__pathChooserWidget.pathSelectedSignal().connect( Gaffer.WeakMethod( self.__pathChooserSelected ) )
 		self.__pathChooserWidget.pathListingWidget().selectionChangedSignal().connect( Gaffer.WeakMethod( self.__updateButtonState ) )

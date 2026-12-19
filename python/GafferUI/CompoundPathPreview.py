@@ -78,7 +78,8 @@ class CompoundPathPreview( GafferUI.PathPreviewWidget ) :
 					if label == self.__preferredTab :
 						self.__tabbedContainer.setCurrent( tab )
 
-			if self.__preferredTab is None :
+			# There may be no tabs, if none of the previews can show the path.
+			if self.__preferredTab is None and len( self.__tabbedContainer ) :
 				self.__tabbedContainer.setCurrent( self.__tabbedContainer[-1] )
 
 	def __currentTabChanged( self, tabbedContainer, current ) :

@@ -1,0 +1,155 @@
+##########################################################################
+#
+#  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+#
+#  Redistribution and use in source and binary forms, with or without
+#  modification, are permitted provided that the following conditions are
+#  met:
+#
+#      * Redistributions of source code must retain the above
+#        copyright notice, this list of conditions and the following
+#        disclaimer.
+#
+#      * Redistributions in binary form must reproduce the above
+#        copyright notice, this list of conditions and the following
+#        disclaimer in the documentation and/or other materials provided with
+#        the distribution.
+#
+#      * Neither the name of John Haddon nor the names of
+#        any other contributors to this software may be used to endorse or
+#        promote products derived from this software without specific prior
+#        written permission.
+#
+#  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+#  IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+#  THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+#  PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+#  CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+#  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+#  PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+#  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+#  LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+#  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+#  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+##########################################################################
+
+
+import os
+import sys
+import unittest
+
+import Gaffer
+import GafferUI
+import GafferUITest
+
+class PathChooserWidgetTest( GafferUITest.TestCase ) :
+
+	def testHistory( self ) :
+
+		root = self.temporaryDirectory()
+		( root / "a" / "b" ).mkdir( parents = True )
+		( root / "c" ).mkdir()
+
+		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( root ) )
+		dirPath = widget.directoryPathWidget().getPath()
+		back = widget._PathChooserWidget__backButton
+		forward = widget._PathChooserWidget__forwardButton
+
+		self.assertFalse( back.getEnabled() )
+		self.assertFalse( forward.getEnabled() )
+
+		dirPath.setFromString( ( root / "a" ).as_posix() )
+		dirPath.setFromString( ( root / "a" / "b" ).as_posix() )
+		self.assertTrue( back.getEnabled() )
+
+		back.clickedSignal()( back )
+		self.assertEqual( str( dirPath ), ( root / "a" ).as_posix() )
+		self.assertTrue( forward.getEnabled() )
+
+		back.clickedSignal()( back )
+		self.assertEqual( str( dirPath ), root.as_posix() )
+		self.assertFalse( back.getEnabled() )
+
+		forward.clickedSignal()( forward )
+		self.assertEqual( str( dirPath ), ( root / "a" ).as_posix() )
+
+		# Going somewhere new forgets the forward history.
+		dirPath.setFromString( ( root / "c" ).as_posix() )
+		self.assertFalse( forward.getEnabled() )
+
+		back.clickedSignal()( back )
+		self.assertEqual( str( dirPath ), ( root / "a" ).as_posix() )
+
+	def testPlacesOnlyForFileSystemPaths( self ) :
+
+		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( self.temporaryDirectory() ) )
+		self.assertTrue( widget._PathChooserWidget__placesWidget.getVisible() )
+
+		widget = GafferUI.PathChooserWidget( Gaffer.DictPath( { "a" : 1 }, "/" ) )
+		self.assertFalse( widget._PathChooserWidget__placesWidget.getVisible() )
+
+	def testPlaceChosen( self ) :
+
+		root = self.temporaryDirectory()
+		( root / "a" ).mkdir()
+
+		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( root ) )
+		widget._PathChooserWidget__placeChosen( ( root / "a" ).as_posix() )
+		self.assertEqual( str( widget.directoryPathWidget().getPath() ), ( root / "a" ).as_posix() )
+		self.assertEqual( str( widget.getPath() ), ( root / "a" ).as_posix() )
+
+	@unittest.skipIf( os.name != "nt", "Drives exist only on Windows." )
+	def testWindowsDrives( self ) :
+
+		module = sys.modules["GafferUI.PathChooserWidget"]
+		drives = [ d[0] for d in module._windowsDrives() ]
+		self.assertIn( os.environ["SystemDrive"].upper(), drives )
+
+	@unittest.skipIf( os.name != "nt", "Drives exist only on Windows." )
+	def testBreadCrumbsShowDrive( self ) :
+
+		path = Gaffer.FileSystemPath( self.temporaryDirectory() )
+		crumbs = GafferUI.BreadCrumbsWidget( path )
+		rootButton = crumbs._BreadCrumbsWidget__pathButtonContainer[0]
+		self.assertEqual( rootButton.getText(), path.root().rstrip( "/" ) )
+
+	def testFileDetails( self ) :
+
+		fileName = self.temporaryDirectory() / "look.mtlx"
+		fileName.write_text(
+			'<?xml version="1.0"?>\n<materialx version="1.39">\n'
+			'  <surfacematerial name="mat1" type="material" />\n'
+			'  <surfacematerial name="mat2" type="material" />\n'
+			'</materialx>\n'
+		)
+
+		preview = GafferUI.FileDetailsPathPreview( Gaffer.FileSystemPath( fileName ) )
+		self.assertTrue( preview.isValid() )
+		details = dict( preview._load() )
+		self.assertEqual( details["Name"], "look.mtlx" )
+		self.assertEqual( details["Type"], "MaterialX document" )
+		self.assertEqual( details["MaterialX"], "1.39" )
+		self.assertEqual( details["Materials"], "mat1, mat2" )
+
+		self.assertFalse( GafferUI.FileDetailsPathPreview( Gaffer.FileSystemPath( fileName.parent ) ).isValid() )
+
+	def testListingSplitContainer( self ) :
+
+		# Clients such as the BrowserEditor resize the listing and preview by
+		# finding the SplitContainer that holds them both, and nothing else.
+		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( self.temporaryDirectory() ), previewTypes = [ "Details" ] )
+		splitContainer = widget.pathListingWidget().ancestor( GafferUI.SplitContainer )
+		self.assertEqual( len( splitContainer ), 2 )
+		self.assertIs( splitContainer[0], widget.pathListingWidget() )
+
+	def testDialogueHasPreviews( self ) :
+
+		dialogue = GafferUI.PathChooserDialogue( Gaffer.FileSystemPath( self.temporaryDirectory() ) )
+		self.assertIsNotNone( dialogue.pathChooserWidget()._PathChooserWidget__previewWidget )
+
+		dialogue = GafferUI.PathChooserDialogue( Gaffer.DictPath( { "a" : 1 }, "/" ) )
+		self.assertIsNone( dialogue.pathChooserWidget()._PathChooserWidget__previewWidget )
+
+if __name__ == "__main__":
+	unittest.main()
