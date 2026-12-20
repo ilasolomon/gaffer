@@ -667,7 +667,9 @@ void FileSystemPath::rootAndNames(const std::string &string, InternedString &roo
 
 	for( std::filesystem::path::const_iterator it = startIt, eIt = convertedPath.end(); it != eIt; ++it )
 	{
-		if( it->string() != "." )
+		// A trailing separator, as in `C:/Users/`, gives an empty name, which isn't
+		// valid in a Path. Skip it, as the non-Windows tokenization above does.
+		if( it->string() != "." && !it->empty() )
 		{
 			names.push_back( it->string() );
 		}

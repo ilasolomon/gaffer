@@ -210,6 +210,25 @@ class FileSystemPathTest( GafferTest.TestCase ) :
 		matcher = IECore.PathMatcher( [ str( child ) ] )
 		self.assertEqual( Gaffer.FileSystemPath( matcher.paths()[0] ), child )
 
+	@unittest.skipIf( os.name != "nt", "Tests Windows path parsing." )
+	def testTrailingSeparator( self ) :
+
+		directory = self.temporaryDirectory()
+		for s in (
+			directory.as_posix() + "/",
+			str( directory ) + "\\",
+			"/" + directory.as_posix() + "/",
+			directory.as_posix() + "//",
+		) :
+			with self.subTest( s = s ) :
+				p = Gaffer.FileSystemPath( s )
+				self.assertEqual( str( p ), directory.as_posix() )
+				self.assertTrue( p.isValid() )
+				self.assertEqual( p.copy(), p )
+
+		self.assertEqual( str( Gaffer.FileSystemPath( "C:/Users/" ) ), "C:/Users" )
+		self.assertEqual( list( Gaffer.FileSystemPath( "C:/Users//ila/" ) ), [ "Users", "ila" ] )
+
 	def testUNCPath( self ) :
 		p = Gaffer.FileSystemPath( r"//this.server/share/does/not/exist.ext" )
 
