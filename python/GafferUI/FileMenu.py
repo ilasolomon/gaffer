@@ -164,14 +164,20 @@ def __open( currentScript, fileName ) :
 		# so we change the state on the QWindow too.
 		## \todo We probably want a way of querying and setting geometry in the public API
 		currentQtWidget = currentWindow._qtWidget()
-		currentState = currentQtWidget.windowHandle().windowState()
+		currentQtWindow = currentQtWidget.windowHandle()
 		newQtWindow = newWindow._qtWidget().windowHandle()
-		newQtWindow.setWindowState( QtCore.Qt.WindowNoState )
-		newQtWindow.setGeometry( currentQtWidget.normalGeometry() )
-		if currentState & QtCore.Qt.WindowFullScreen :
-			newQtWindow.setWindowState( QtCore.Qt.WindowFullScreen )
-		elif currentState & QtCore.Qt.WindowMaximized :
-			newQtWindow.setWindowState( QtCore.Qt.WindowMaximized )
+		if currentQtWindow is not None and newQtWindow is not None :
+			currentState = currentQtWindow.windowState()
+			newQtWindow.setWindowState( QtCore.Qt.WindowNoState )
+			newQtWindow.setGeometry( currentQtWidget.normalGeometry() )
+			if currentState & QtCore.Qt.WindowFullScreen :
+				newQtWindow.setWindowState( QtCore.Qt.WindowFullScreen )
+			elif currentState & QtCore.Qt.WindowMaximized :
+				newQtWindow.setWindowState( QtCore.Qt.WindowMaximized )
+		else :
+			# A window that has never been shown has no QWindow yet, and so
+			# none of the problems above.
+			newWindow._qtWidget().restoreGeometry( currentQtWidget.saveGeometry() )
 		currentWindow.setVisible( False )
 		application["scripts"].removeChild( currentScript )
 		# Defer destruction of `currentWindow` to avoid Qt crash (because we are invoked from
