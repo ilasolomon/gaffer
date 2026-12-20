@@ -1,5 +1,29 @@
 ![Gaffer Logo](resources/GafferLogo.svg)
 
+![The MaterialX Teapot and Lion rendered in Cycles](resources/readme/teapotlion_cycles.jpg)
+![The MaterialX Teapot and Lion rendered in RenderMan](resources/readme/teapotlion_renderman.jpg)
+![The MaterialX Teapot and Lion rendered in Arnold](resources/readme/teapotlion_arnold.jpg)
+
+<sub>
+The MaterialX Teapot and Lion, rendered from top to bottom in Cycles 5.1, RenderMan 27.3 and Arnold 7.5 through
+this branch. Every surface is shaded by the standard MaterialX shading graphs that come with the assets,
+read from their USD files as they are : no renderer-specific materials and no changes to the graphs. Lit by
+Gaffer's studio HDRI only (`resources/hdri/studio.exr`, also the background), 1280×640, on an Intel i9-14900HX
+(32 threads). The sampling of each renderer is set so that the three images have about the same noise on the
+assets (measured from two renders with different seeds, on the sRGB image) : Cycles 192 samples and RenderMan 180
+samples, both without adaptive sampling, and Arnold AA 8 with its other samples at their defaults. The render times in
+each image are the wall time of Gaffer's render task, from scene translation to the written image, with each renderer's
+texture cache already made (RenderMan's `txmake` textures, Arnold's `.tx` files). About 10 s of that is start-up in
+Cycles and RenderMan, 20 s in Arnold (a render at 1 sample). Arnold renders
+with a watermark because it has no licence here. In RenderMan the low-resolution HDRI shows as blocks in the
+background (not looked into yet).
+<br><br>
+MaterialX Teapot and Lion Copyright 2026 NVIDIA Corporation. All rights reserved. From the
+<a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">Digital Production Example Library</a>,
+under the ASWF Digital Assets License v1.1. The Teapot was authored by Davide Di Giannantonio Potente and Andrea Weidlich,
+the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies no endorsement by NVIDIA.
+</sub>
+
 > [!NOTE]
 > **This is a personal project and highly experimental, use at your own risk.**
 > It is the `materialx-1.7.8.0` branch of a personal fork, not an official Gaffer release.
