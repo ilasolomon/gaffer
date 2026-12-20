@@ -62,6 +62,16 @@ with IECore.IgnoredExceptions( ImportError ) :
 		},
 	)
 
+	# Gaffer's defaults, where they differ from MoonRay's (set by the Renderer too).
+
+	Gaffer.Metadata.registerValue( "option:moonray:enable_presence_shadows", "defaultValue", True )
+	Gaffer.Metadata.registerValue(
+		"option:moonray:enable_presence_shadows", "description",
+		"Whether shadow rays respect a material's presence. On by default in Gaffer (MoonRay's own default is off) : "
+		"cutouts cast cut-out shadows, and transmissive MaterialX surfaces cast transparent shadows, as in Arnold "
+		"and RenderMan, so that light reaches surfaces behind glass. Off may render faster."
+	)
+
 	# Options handled by the Renderer, which become `moonray` command line arguments.
 
 	Gaffer.Metadata.registerValue( "option:moonray:process:execMode", "defaultValue", "" )

@@ -1360,6 +1360,271 @@ class BSDFConverter
 
 };
 
+//////////////////////////////////////////////////////////////////////////
+// Transparent shadows
+//////////////////////////////////////////////////////////////////////////
+
+// MoonRay's shadow rays stop at refractive surfaces, and Dwa materials only
+// refract light on paths that haven't been through a diffuse bounce, unless
+// `casts_caustics` is on (and even then a small light such as the sun is
+// almost never found through the glass). So light doesn't reach a diffuse
+// surface behind glass, such as an eye under its cornea. Arnold and RenderMan
+// let shadow rays through transmissive surfaces instead, ignoring refraction,
+// as OpenPBR suggests ("transparent shadows", with a transmittance of
+// `1 - opacity * ( 1 - ( 1 - metalness ) * transmission )`).
+//
+// A transmissive material is wrapped in a RaySwitchMaterial : camera and
+// indirect rays get the material, and shadow rays the switch's default material,
+// whose presence is the material's presence times one minus its transmittance.
+// MoonRay evaluates presence on shadow rays when `enable_presence_shadows` is
+// on, which the Renderer makes the default.
+
+// A float in the shadow presence : a value, or a map's output.
+struct Term
+{
+	float value = 0.0f;
+	ShaderNetwork::Parameter source;
+	bool connected() const { return !source.shader.string().empty(); }
+};
+
+class ShadowPresence
+{
+
+	public :
+
+		ShadowPresence( ShaderNetwork *network, const string &type )
+			:	m_network( network ), m_type( type )
+		{
+		}
+
+		// True if the material `handle` may let light through, other than
+		// through its presence.
+		bool transmits( const InternedString &handle ) const
+		{
+			const Shader *shader = m_network->getShader( handle );
+			if( shader->getName() == "DwaLayerMaterial" )
+			{
+				for( const char *name : { "material_A", "material_B" } )
+				{
+					const ShaderNetwork::Parameter m = m_network->input( { handle, name } );
+					if( m && transmits( m.shader ) )
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+			if( shader->getName() != "DwaBaseMaterial" )
+			{
+				return false;
+			}
+			auto isConstant = [&] ( const char *name, float value ) {
+				if( m_network->input( { handle, name } ) )
+				{
+					return false;
+				}
+				auto it = shader->parameters().find( name );
+				return it != shader->parameters().end() && floatValue( it->second.get(), -1.0f ) == value;
+			};
+			const bool noTransmission = !m_network->input( { handle, "transmission" } ) && (
+				shader->parameters().find( "transmission" ) == shader->parameters().end() ||
+				floatValue( shader->parameters().find( "transmission" )->second.get() ) == 0.0f
+			);
+			return !noTransmission && !isConstant( "metallic", 1.0f );
+		}
+
+		// The presence of the material `handle`, as seen by shadow rays.
+		Term shadowPresence( const InternedString &handle )
+		{
+			const Shader *shader = m_network->getShader( handle );
+			if( shader->getName() == "DwaLayerMaterial" )
+			{
+				const ShaderNetwork::Parameter a = m_network->input( { handle, "material_A" } );
+				const ShaderNetwork::Parameter b = m_network->input( { handle, "material_B" } );
+				const Term pa = a ? shadowPresence( a.shader ) : Term();
+				const Term pb = b ? shadowPresence( b.shader ) : Term();
+				return mix( pa, pb, input( handle, "mask", 1.0f ) );
+			}
+			// presence * ( 1 - ( 1 - metallic ) * transmission * transmission_color ).
+			const Term presence = input( handle, "presence", 1.0f );
+			const Term dielectric = multiply(
+				oneMinus( input( handle, "metallic", 0.0f ) ),
+				multiply( input( handle, "transmission", 0.0f ), luminance( handle, "transmission_color" ) )
+			);
+			return multiply( presence, oneMinus( dielectric ) );
+		}
+
+	private :
+
+		Term constant( float value )
+		{
+			Term t;
+			t.value = value;
+			return t;
+		}
+
+		Term input( const InternedString &handle, const InternedString &name, float fallback )
+		{
+			Term t;
+			if( const ShaderNetwork::Parameter source = m_network->input( { handle, name } ) )
+			{
+				t.source = source;
+				return t;
+			}
+			const Shader *shader = m_network->getShader( handle );
+			auto it = shader->parameters().find( name );
+			t.value = it != shader->parameters().end() ? floatValue( it->second.get(), fallback ) : fallback;
+			return t;
+		}
+
+		Term luminance( const InternedString &handle, const InternedString &name )
+		{
+			if( const ShaderNetwork::Parameter source = m_network->input( { handle, name } ) )
+			{
+				const InternedString h = addShader( "ND_luminance_color3", "shadowLuminance" );
+				m_network->addConnection( { source, { h, "in" } } );
+				Term t;
+				t.source = { h, InternedString() };
+				return t;
+			}
+			const Shader *shader = m_network->getShader( handle );
+			auto it = shader->parameters().find( name );
+			const Color3f c = it != shader->parameters().end() ? colorValue( it->second.get(), Color3f( 1.0f ) ) : Color3f( 1.0f );
+			return constant( c.dot( V3f( 0.2126f, 0.7152f, 0.0722f ) ) );
+		}
+
+		Term multiply( const Term &a, const Term &b )
+		{
+			if( !a.connected() && !b.connected() )
+			{
+				return constant( a.value * b.value );
+			}
+			if( ( !a.connected() && a.value == 0.0f ) || ( !b.connected() && b.value == 0.0f ) )
+			{
+				return constant( 0.0f );
+			}
+			if( !a.connected() && a.value == 1.0f )
+			{
+				return b;
+			}
+			if( !b.connected() && b.value == 1.0f )
+			{
+				return a;
+			}
+			return binary( "ND_multiply_float", "shadowMultiply", "in1", a, "in2", b );
+		}
+
+		Term oneMinus( const Term &a )
+		{
+			if( !a.connected() )
+			{
+				return constant( 1.0f - a.value );
+			}
+			return binary( "ND_subtract_float", "shadowOneMinus", "in1", constant( 1.0f ), "in2", a );
+		}
+
+		// `a` weighted by `mask`, `b` by one minus it.
+		Term mix( const Term &a, const Term &b, const Term &mask )
+		{
+			if( !mask.connected() )
+			{
+				if( !a.connected() && !b.connected() )
+				{
+					return constant( a.value * mask.value + b.value * ( 1.0f - mask.value ) );
+				}
+				if( mask.value == 1.0f )
+				{
+					return a;
+				}
+				if( mask.value == 0.0f )
+				{
+					return b;
+				}
+			}
+			const InternedString h = addShader( "ND_mix_float", "shadowMix" );
+			setTerm( h, "fg", a );
+			setTerm( h, "bg", b );
+			setTerm( h, "mix", mask );
+			Term t;
+			t.source = { h, InternedString() };
+			return t;
+		}
+
+		Term binary( const char *shaderName, const char *handleBase, const char *nameA, const Term &a, const char *nameB, const Term &b )
+		{
+			const InternedString h = addShader( shaderName, handleBase );
+			setTerm( h, nameA, a );
+			setTerm( h, nameB, b );
+			Term t;
+			t.source = { h, InternedString() };
+			return t;
+		}
+
+		void setTerm( const InternedString &handle, const InternedString &name, const Term &t )
+		{
+			if( t.connected() )
+			{
+				m_network->addConnection( { t.source, { handle, name } } );
+			}
+			else
+			{
+				ShaderPtr shader = m_network->getShader( handle )->copy();
+				shader->parameters()[name] = new FloatData( t.value );
+				m_network->setShader( handle, std::move( shader ) );
+			}
+		}
+
+		InternedString addShader( const string &name, const string &handleBase )
+		{
+			const InternedString handle = uniqueHandle( m_network, handleBase );
+			m_network->addShader( handle, new Shader( name, m_type ) );
+			return handle;
+		}
+
+		ShaderNetwork *m_network;
+		const string m_type;
+
+};
+
+void addTransparentShadows( ShaderNetwork *network )
+{
+	const ShaderNetwork::Parameter output = network->getOutput();
+	const Shader *material = network->getShader( output.shader );
+	if( !material )
+	{
+		return;
+	}
+
+	ShadowPresence shadowPresence( network, material->getType() );
+	if( !shadowPresence.transmits( output.shader ) )
+	{
+		// Shadow rays see the material's presence already.
+		return;
+	}
+
+	const Term presence = shadowPresence.shadowPresence( output.shader );
+	const InternedString shadowHandle = uniqueHandle( network, "shadowMaterial" );
+	ShaderPtr shadowMaterial = new Shader( "DwaBaseMaterial", material->getType() );
+	if( !presence.connected() )
+	{
+		shadowMaterial->parameters()["presence"] = new FloatData( presence.value );
+	}
+	network->addShader( shadowHandle, std::move( shadowMaterial ) );
+	if( presence.connected() )
+	{
+		network->addConnection( { presence.source, { shadowHandle, "presence" } } );
+	}
+
+	const InternedString switchHandle = uniqueHandle( network, "shadowSwitch" );
+	network->addShader( switchHandle, new Shader( "RaySwitchMaterial", material->getType() ) );
+	for( const char *name : { "camera_ray_material", "indirect_mirror_ray_material", "indirect_glossy_ray_material", "indirect_diffuse_ray_material" } )
+	{
+		network->addConnection( { output, { switchHandle, name } } );
+	}
+	network->addConnection( { { shadowHandle, InternedString() }, { switchHandle, "default_material" } } );
+	network->setOutput( { switchHandle, InternedString() } );
+}
+
 } // namespace
 
 ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
@@ -1394,6 +1659,7 @@ ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
 	{
 		SurfaceConverter( result.get(), result->getOutput().shader, *model ).convert();
 	}
+	addTransparentShadows( result.get() );
 
 	return result;
 }

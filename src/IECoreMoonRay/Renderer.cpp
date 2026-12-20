@@ -1399,6 +1399,11 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 					sceneVariables.set( "image_height", rdl2::Int( camera->resolution.y ) );
 				}
 
+				// Gaffer's defaults, where they differ from MoonRay's. Options set them otherwise.
+				// Shadow rays see presence, so cutouts cast cut-out shadows and transmissive
+				// MaterialX surfaces cast transparent shadows (see MaterialXAlgo).
+				sceneVariables.set( "enable_presence_shadows", true );
+
 				for( const auto &[name, value] : m_options )
 				{
 					if( name == g_execModeOptionName || name == g_threadsOptionName )

@@ -235,6 +235,85 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( rdla, r'\["input_normal"\] = RgbToNormalMap\("shader:[0-9a-f]+/surface.input_normal"\)' )
 		self.assertRegex( rdla, r'\["input"\] = bind\(ND_normalmap_float\("shader:[0-9a-f]+/normalMap"\)' )
 
+	def testMaterialXTransparentShadows( self ) :
+
+		# Shadow rays see a transmissive surface through its presence, as Arnold's
+		# and RenderMan's do : a RaySwitchMaterial gives them a material whose
+		# presence is one minus the transmittance.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		def surface( parameters ) :
+			return IECoreScene.ShaderNetwork(
+				shaders = { "surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", parameters ) },
+				output = ( "surface", "out" )
+			)
+
+		image = IECoreScene.Shader( "ND_image_float", "shader", { "file" : "mask.png" } )
+		textured = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "transmission" : 0.5 } ),
+				"image" : image,
+			},
+			connections = [ ( ( "image", "out" ), ( "surface", "opacity" ) ) ],
+			output = ( "surface", "out" )
+		)
+
+		for name, material in {
+			"glass" : surface( { "transmission" : 1.0, "opacity" : imath.Color3f( 0.5 ) } ),
+			"tinted" : surface( { "transmission" : 0.5, "transmission_color" : imath.Color3f( 1, 0, 0 ) } ),
+			"metal" : surface( { "transmission" : 1.0, "metalness" : 1.0 } ),
+			"opaque" : surface( { "base" : 0.8 } ),
+			"textured" : textured,
+		}.items() :
+			renderer.object(
+				"/" + name, IECoreScene.SpherePrimitive( 1 ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : material } ) )
+			)
+
+		renderer.render()
+		del renderer
+
+		rdla = fileName.read_text()
+
+		def assignment( name ) :
+			return re.search( r'SphereGeometry\("geometry:/{}"\), "", (\w+)\("(shader:[0-9a-f]+)/'.format( name ), rdla ).groups()
+
+		def block( objectName ) :
+			start = rdla.index( '("{}") {{'.format( objectName ) )
+			return rdla[start:rdla.index( "\n}", start )]
+
+		# Surfaces that can't transmit are left as they are.
+		self.assertEqual( assignment( "opaque" )[0], "DwaBaseMaterial" )
+		self.assertEqual( assignment( "metal" )[0], "DwaBaseMaterial" )
+
+		for name, presence in { "glass" : 0.0, "tinted" : 1.0 - 0.5 * 0.2126 } .items() :
+			className, prefix = assignment( name )
+			self.assertEqual( className, "RaySwitchMaterial" )
+			switch = block( prefix + "/shadowSwitch" )
+			for ray in ( "camera_ray_material", "indirect_mirror_ray_material", "indirect_glossy_ray_material", "indirect_diffuse_ray_material" ) :
+				self.assertIn( '["{}"] = DwaBaseMaterial("{}/surface")'.format( ray, prefix ), switch )
+			self.assertIn( '["default_material"] = DwaBaseMaterial("{}/shadowMaterial")'.format( prefix ), switch )
+			shadow = block( prefix + "/shadowMaterial" )
+			if presence == 0.0 :
+				# Presence 0.5, times no transmittance at all.
+				self.assertIn( '["presence"] = 0,', shadow )
+			else :
+				value = float( re.search( r'\["presence"\] = ([0-9.e-]+)', shadow ).group( 1 ) )
+				self.assertAlmostEqual( value, presence, places = 5 )
+
+		# A connected presence is multiplied by one minus the transmittance.
+		className, prefix = assignment( "textured" )
+		self.assertEqual( className, "RaySwitchMaterial" )
+		self.assertRegex( block( prefix + "/shadowMaterial" ), r'\["presence"\] = bind\(ND_multiply_float\("{}/shadowMultiply"\), 1\)'.format( prefix ) )
+		multiply = block( prefix + "/shadowMultiply" )
+		self.assertIn( '["in1"] = bind(ND_image_float("{}/image"), 1)'.format( prefix ), multiply )
+		self.assertIn( '["in2"] = 0.5', multiply )
+
+		# Shadow rays only see presence when presence shadows are on.
+		self.assertIn( '["enable_presence_shadows"] = true', rdla )
+
 	def testMaterialXSeparate( self ) :
 
 		# MoonRay has no `separate` classes : each output becomes an `extract`.
