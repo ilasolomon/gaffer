@@ -1,5 +1,28 @@
 ![Gaffer Logo](resources/GafferLogo.svg)
 
+![The MaterialX Teapot and Lion rendered in MoonRay](resources/readme/teapotlion_moonray.jpg)
+
+<sub>
+The MaterialX Teapot and Lion, rendered in OpenMoonRay (2026.29, vectorized CPU mode) through this branch. Every
+surface is shaded by the standard MaterialX shading graphs that come with the assets, read from their USD files as
+they are : no MoonRay materials and no changes to the graphs (the backend translates them to MoonRay shaders at render
+time). Lit by Gaffer's studio HDRI only (`resources/hdri/studio.exr`, also the background), 1280×640, on an Intel
+i9-14900HX (32 threads). The scene and the noise target are those of the Cycles, RenderMan and Arnold images on
+[`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0) : 64 samples per pixel (pixel
+samples 8, uniform sampling, the other samples at their defaults) give a noise of 3.97 on the assets, against 3.80 for
+Arnold at AA 8 (measured from two renders with different seeds, on the sRGB image). MoonRay's uniform sampling goes in
+squares, and the next step, 81 samples, gives 3.59. The render time is the wall time of Gaffer's render task, from scene
+translation to the written image. Most of it is texture reading : MoonRay reads the assets' untiled PNG and JPEG
+textures directly, with no `.tx` cache like the one the Arnold and RenderMan times had, and a render at 1 sample already
+takes 2 m 22 s. MoonRay printed no warnings. Compared with the other three renderers, the gold of the lion is more
+yellow, and the low-resolution HDRI shows as blocks in the background, as it does in RenderMan.
+<br><br>
+MaterialX Teapot and Lion Copyright 2026 NVIDIA Corporation. All rights reserved. From the
+<a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">Digital Production Example Library</a>,
+under the ASWF Digital Assets License v1.1. The Teapot was authored by Davide Di Giannantonio Potente and Andrea Weidlich,
+the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies no endorsement by NVIDIA.
+</sub>
+
 > [!NOTE]
 > **This is a personal project and highly experimental, use at your own risk.**
 > It is the `gaffer_moonray` branch of a personal fork, not an official Gaffer release.

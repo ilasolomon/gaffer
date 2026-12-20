@@ -511,7 +511,9 @@ class RendererTest( GafferTest.TestCase ) :
 		for expected in [ '["width"] = 2', '["height"] = 3', '["intensity"] = 4', '["exposure"] = 1', '["normalized"] = false', '["apply_scene_scale"] = false' ] :
 			self.assertIn( expected, rect )
 
-		self.assertIn( '["texture"] = "sky.exr"', block( 'EnvLight("light:/dome")' ) )
+		dome = block( 'EnvLight("light:/dome")' )
+		self.assertIn( '["texture"] = "sky.exr"', dome )
+		self.assertIn( '["visible_in_camera"] = "force on"', dome )
 
 		# Cone angles are full angles in MoonRay; softness 0.5 halves the inner one.
 		spot = block( 'SpotLight("light:/spot")' )

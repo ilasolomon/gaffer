@@ -216,6 +216,14 @@ ShaderPtr IECoreMoonRay::LightAlgo::convertUSDLight( const Shader *usdLight, M44
 		result.get()
 	);
 
+	if( className == "EnvLight" )
+	{
+		// Gaffer's other renderers show a DomeLight to the camera, as Hydra
+		// does. MoonRay lights follow the `lights_visible_in_camera` scene
+		// variable by default, which is off.
+		setParameter( result.get(), "visible_in_camera", new IntData( 1 ) );
+	}
+
 	// Shapes.
 
 	if( type == "DistantLight" )
