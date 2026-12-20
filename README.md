@@ -15,8 +15,8 @@ samples, both without adaptive sampling, and Arnold AA 8 with its other samples 
 each image are the wall time of Gaffer's render task, from scene translation to the written image, with each renderer's
 texture cache already made (RenderMan's `txmake` textures, Arnold's `.tx` files). About 10 s of that is start-up in
 Cycles and RenderMan, 20 s in Arnold (a render at 1 sample). Arnold renders
-with a watermark because it has no licence here. In RenderMan the low-resolution HDRI shows as blocks in the
-background (not looked into yet).
+with a watermark because it has no licence here. The background is the low-resolution HDRI
+(1000×500) seen directly: Cycles and Arnold smooth it, RenderMan shows it as blocks (so does OpenMoonRay).
 <br><br>
 MaterialX Teapot and Lion Copyright 2026 NVIDIA Corporation. All rights reserved. From the
 <a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">Digital Production Example Library</a>,
