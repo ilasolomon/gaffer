@@ -34,6 +34,8 @@
 #
 ##########################################################################
 
+import json
+import struct
 import os
 import math
 import re
@@ -912,6 +914,169 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertGreater( centre[0], 0.05 )
 		self.assertLess( centre[1], centre[0] * 0.1 )
 		self.assertEqual( pixel( 0, 0 ), [ 0, 0, 0, 0 ] )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testBatchAOVs( self ) :
+
+		imageFileName = self.temporaryDirectory() / "test.exr"
+		messageHandler = IECore.CapturingMessageHandler()
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "", messageHandler
+		)
+		for name, data in [
+			( "beauty", "rgba" ),
+			( "depth", "float Z" ),
+			( "diffuse", "lpe C<RD>.*[LO]" ),
+			( "N", "normal N" ),
+			( "albedo", "color shader:albedo" ),
+			( "id", "float id" ),
+			( "crypto", "cryptomatte object" ),
+			( "unsupported", "color nothing" ),
+		] :
+			renderer.output( name, IECoreScene.Output( str( imageFileName ), "exr", data, {} ) )
+
+		renderer.option( "camera", IECore.StringData( "/camera" ) )
+		camera = IECoreScene.Camera()
+		camera.setResolution( imath.V2i( 64, 48 ) )
+		renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+			imath.M44f().translate( imath.V3f( 0, 0, 5 ) )
+		)
+
+		material = IECoreScene.ShaderNetwork(
+			shaders = { "m" : IECoreScene.Shader( "DwaBaseMaterial", "moonray:surface", { "albedo" : imath.Color3f( 1, 0, 0 ), "specular" : 0.0 } ) },
+			output = ( "m", "out" )
+		)
+		sphere = renderer.object(
+			"/sphere", IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 32 ) ),
+			renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material } ) )
+		)
+		sphere.assignID( 42 )
+		light = renderer.light(
+			"/light", None,
+			renderer.attributes( IECore.CompoundObject( { "moonray:light" : IECoreScene.ShaderNetwork(
+				shaders = { "l" : IECoreScene.Shader( "EnvLight", "moonray:light", { "intensity" : 0.5 } ) },
+				output = ( "l", "out" )
+			) } ) )
+		)
+		renderer.render()
+		del sphere, light, renderer
+
+		self.assertEqual(
+			[ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ],
+			[ 'Output "unsupported" : data "color nothing" is not supported' ]
+		)
+
+		image = IECore.Reader.create( str( imageFileName ) ).read()
+		self.assertEqual(
+			set( image.keys() ),
+			{
+				"R", "G", "B", "A", "Z", "diffuse.R", "diffuse.G", "diffuse.B", "N.R", "N.G", "N.B",
+				"albedo.R", "albedo.G", "albedo.B", "id", "cryptomatte_object"
+			} | { "Cryptomatte{:02d}.{}".format( i, c ) for i in range( 3 ) for c in "RGBA" }
+		)
+
+		size = image.dataWindow.size() + imath.V2i( 1 )
+		centre = ( size.y // 2 ) * size.x + size.x // 2
+		pixel = lambda c, i = centre : image[c][i]
+
+		self.assertAlmostEqual( pixel( "Z" ), 4, delta = 0.05 )
+		# Diffuse is all of the light on a diffuse sphere.
+		self.assertGreater( pixel( "diffuse.R" ), 0.1 )
+		self.assertAlmostEqual( pixel( "diffuse.R" ), pixel( "R" ), delta = 0.01 )
+		self.assertEqual( pixel( "diffuse.G" ), 0 )
+		# Camera space normal, facing the camera.
+		self.assertAlmostEqual( pixel( "N.B" ), 1, delta = 0.01 )
+		self.assertAlmostEqual( pixel( "albedo.R" ), 1, delta = 0.01 )
+		self.assertEqual( pixel( "albedo.G" ), 0 )
+		# Batch IDs are numbers.
+		self.assertEqual( pixel( "id" ), 42 )
+		# MoonRay's closest filter leaves empty pixels infinite.
+		self.assertEqual( pixel( "id", 0 ), math.inf )
+
+		# Cryptomatte, matching its manifest.
+		blindData = image.blindData()
+		self.assertEqual( blindData["cryptomatte/c469f99/name"].value, "Cryptomatte" )
+		self.assertEqual( blindData["cryptomatte/c469f99/hash"].value, "MurmurHash3_32" )
+		self.assertEqual( blindData["cryptomatte/c469f99/conversion"].value, "uint32_to_float32" )
+		manifest = json.loads( blindData["cryptomatte/c469f99/manifest"].value )
+		self.assertEqual( list( manifest.keys() ), [ "/sphere" ] )
+		self.assertEqual( "{:08x}".format( struct.unpack( "I", struct.pack( "f", pixel( "Cryptomatte00.R" ) ) )[0] ), manifest["/sphere"] )
+		self.assertAlmostEqual( pixel( "Cryptomatte00.G" ), 1, delta = 0.01 )
+		self.assertEqual( pixel( "Cryptomatte00.G", 0 ), 0 )
+
+	def testInteractiveArrasAOVs( self ) :
+
+		def stable( handle, channel ) :
+			# The centre pixel once it has stopped changing.
+			last = None
+			stableSince = time.time()
+			start = time.time()
+			while time.time() - start < 60 :
+				time.sleep( 0.1 )
+				image = IECoreImage.ImageDisplayDriver.storedImage( handle )
+				if image is None or channel not in image :
+					continue
+				size = image.dataWindow.size() + imath.V2i( 1 )
+				value = image[channel][( size.y // 2 ) * size.x + size.x // 2]
+				if value != last :
+					last = value
+					stableSince = time.time()
+				elif time.time() - stableSince > 1.5 :
+					return value
+			self.fail( "No stable image for {}".format( handle ) )
+
+		def output( name, data, parameters = {} ) :
+			renderer.output(
+				name,
+				IECoreScene.Output(
+					name, "ieDisplay", data,
+					dict( { "driverType" : "ImageDisplayDriver", "handle" : "moonRayArrasAOVTest:" + name, "updateInteractively" : True }, **parameters )
+				)
+			)
+
+		messageHandler = IECore.CapturingMessageHandler()
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive, "", messageHandler
+		)
+		output( "beauty", "rgba" )
+		output( "diffuse", "lpe C<RD>.*[LO]", { "layerName" : "diffuseLayer" } )
+		output( "N", "normal N" )
+		output( "id", "float id" )
+
+		camera = IECoreScene.Camera()
+		camera.setResolution( imath.V2i( 64, 48 ) )
+		renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+			imath.M44f().translate( imath.V3f( 0, 0, 5 ) )
+		)
+		renderer.option( "camera", IECore.StringData( "/camera" ) )
+
+		sphere = renderer.object( "/sphere", IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 32 ) ), renderer.attributes( IECore.CompoundObject() ) )
+		sphere.assignID( 42 )
+		light = renderer.light(
+			"/light", None,
+			renderer.attributes( IECore.CompoundObject( { "light" : IECoreScene.ShaderNetwork(
+				shaders = { "l" : IECoreScene.Shader( "DistantLight", "light", { "intensity" : 2.0, "normalize" : True } ) },
+				output = ( "l", "out" )
+			) } ) )
+		)
+		renderer.render()
+
+		self.assertGreater( stable( "moonRayArrasAOVTest:diffuse", "diffuseLayer.R" ), 0.1 )
+		self.assertAlmostEqual( stable( "moonRayArrasAOVTest:N", "N.B" ), 1, delta = 0.01 )
+		# The Viewer reads IDs as the bits of a `uint32_t`.
+		self.assertEqual( struct.unpack( "I", struct.pack( "f", stable( "moonRayArrasAOVTest:id", "id" ) ) )[0], 42 )
+		image = IECoreImage.ImageDisplayDriver.storedImage( "moonRayArrasAOVTest:id" )
+		self.assertEqual( image["id"][0], 0 )
+
+		# Outputs can be added while rendering.
+		renderer.pause()
+		output( "P", "point P" )
+		renderer.render()
+		self.assertAlmostEqual( stable( "moonRayArrasAOVTest:P", "P.B" ), -4, delta = 0.05 )
+
+		del sphere, light, renderer
+
+		self.assertEqual( [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ], [] )
 
 	def __writeTextures( self ) :
 

@@ -38,6 +38,7 @@
 #include "GeometryAlgo.h"
 #include "LightAlgo.h"
 #include "MaterialXAlgo.h"
+#include "OutputAlgo.h"
 #include "ShaderNetworkAlgo.h"
 #include "TextureCache.h"
 
@@ -77,6 +78,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <cstring>
 #include <mutex>
 #include <regex>
 #include <thread>
@@ -115,6 +117,14 @@ const string g_moonRayPrefix = "moonray:";
 const InternedString g_cameraOptionName( "camera" );
 const InternedString g_frameOptionName( "frame" );
 const InternedString g_execModeOptionName( "moonray:process:execMode" );
+
+// RenderOutputs that send `ieDisplay` outputs' AOVs from Arras sessions.
+const string g_displayRenderOutputPrefix = "display:";
+
+string displayRenderOutputName( const InternedString &outputName )
+{
+	return g_displayRenderOutputPrefix + outputName.string();
+}
 const InternedString g_threadsOptionName( "moonray:process:threads" );
 const InternedString g_autoTxOptionName( "moonray:process:autoTx" );
 const InternedString g_txCachePathOptionName( "moonray:process:txCachePath" );
@@ -707,8 +717,15 @@ class ArrasSession
 		struct Driver
 		{
 			IECoreImage::DisplayDriverPtr driver;
-			bool depth;
-			bool alpha;
+			bool depth = false;
+			bool alpha = false;
+			// For AOVs : the RenderOutput sending them, and their channels.
+			string renderOutput;
+			int numChannels = 0;
+			// Gaffer's object IDs, rendered as numbers and sent as `uint32_t` bits.
+			bool id = false;
+			std::vector<float> data;
+			bool haveData = false;
 		};
 
 		void displayLoop()
@@ -757,12 +774,60 @@ class ArrasSession
 					createDrivers( width, height );
 				}
 
+				// AOVs, for the drivers just created too.
+				{
+					std::lock_guard<std::mutex> lock( m_receiverMutex );
+					if( !m_receiver )
+					{
+						continue;
+					}
+					for( auto &d : m_drivers )
+					{
+						if( d.renderOutput.empty() )
+						{
+							continue;
+						}
+						unsigned w = 0, h = 0;
+						const int numChannels = m_receiver->getRenderOutputMTSafe( d.renderOutput, d.data, w, h, /* top2bottom = */ true );
+						// A closest filter adds the depth as a last channel.
+						d.haveData = numChannels >= d.numChannels && w == width && h == height;
+						if( d.haveData && numChannels != d.numChannels )
+						{
+							const size_t n = (size_t)w * h;
+							for( size_t i = 0; i < n; ++i )
+							{
+								for( int c = 0; c < d.numChannels; ++c )
+								{
+									d.data[i*d.numChannels+c] = d.data[i*numChannels+c];
+								}
+							}
+							d.data.resize( n * d.numChannels );
+						}
+						if( d.haveData && d.id )
+						{
+							for( auto &v : d.data )
+							{
+								// Pixels with nothing in them are infinite (closest filter).
+								const uint32_t id = v > 0.0f && v < 4294967040.0f ? static_cast<uint32_t>( v + 0.5f ) : 0;
+								std::memcpy( &v, &id, sizeof( id ) );
+							}
+						}
+					}
+				}
+
 				const Box2i box( V2i( 0 ), V2i( width - 1, height - 1 ) );
 				for( auto &d : m_drivers )
 				{
 					try
 					{
-						if( d.depth )
+						if( !d.renderOutput.empty() )
+						{
+							if( d.haveData )
+							{
+								d.driver->imageData( box, d.data.data(), d.data.size() );
+							}
+						}
+						else if( d.depth )
 						{
 							if( haveDepth )
 							{
@@ -806,30 +871,41 @@ class ArrasSession
 			for( const auto &[name, output] : outputs )
 			{
 				const string &data = output->getData();
+				const OutputAlgo::AOV aov = OutputAlgo::parse( name, output.get() );
 				Driver d;
 				vector<string> channels;
-				if( data == "rgba" )
+				switch( aov.kind )
 				{
-					channels = { "R", "G", "B", "A" };
-					d.depth = false; d.alpha = true;
-				}
-				else if( data == "rgb" )
-				{
-					channels = { "R", "G", "B" };
-					d.depth = false; d.alpha = false;
-				}
-				else if( data == "z" || data == "float Z" )
-				{
-					channels = { "Z" };
-					d.depth = true; d.alpha = false;
-				}
-				else
-				{
-					msg(
-						startsWith( name.string(), "__" ) ? Msg::Debug : Msg::Warning, g_context,
-						fmt::format( "Output \"{}\" : data \"{}\" can't be shown in interactive renders yet", name.string(), data )
-					);
-					continue;
+					case OutputAlgo::AOV::Kind::Beauty :
+						channels = aov.alpha ? vector<string>{ "R", "G", "B", "A" } : vector<string>{ "R", "G", "B" };
+						d.alpha = aov.alpha;
+						break;
+					case OutputAlgo::AOV::Kind::Depth :
+						channels = { "Z" };
+						d.depth = true;
+						break;
+					case OutputAlgo::AOV::Kind::RenderOutput : {
+						if( aov.cryptomatte )
+						{
+							msg( Msg::Warning, g_context, fmt::format( "Output \"{}\" : Cryptomatte is only supported in batch renders", name.string() ) );
+							continue;
+						}
+						d.renderOutput = displayRenderOutputName( name );
+						d.numChannels = aov.numChannels;
+						d.id = aov.id;
+						static const char *suffixes[] = { ".R", ".G", ".B", ".A" };
+						for( int c = 0; c < aov.numChannels; ++c )
+						{
+							channels.push_back( aov.numChannels == 1 ? aov.layerName : aov.layerName + suffixes[c] );
+						}
+						break;
+					}
+					case OutputAlgo::AOV::Kind::Unsupported :
+						msg(
+							startsWith( name.string(), "__" ) ? Msg::Debug : Msg::Warning, g_context,
+							fmt::format( "Output \"{}\" : data \"{}\" is not supported", name.string(), data )
+						);
+						continue;
 				}
 
 				CompoundDataPtr parameters = output->parametersData()->copy();
@@ -933,9 +1009,7 @@ class MoonRayObject : public Renderer::ObjectInterface
 			// Light linking is not supported yet : every object sees every light.
 		}
 
-		void assignID( uint32_t id ) override
-		{
-		}
+		void assignID( uint32_t id ) override;
 
 		void assignInstanceID( uint32_t id ) override
 		{
@@ -1211,6 +1285,55 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			return m_mutex;
 		}
 
+		// Called by MoonRayObject with the lock held. The ID is a constant
+		// primitive attribute, which `float id` outputs render (see OutputAlgo).
+		// It is stored as a number, not as the bits of the `uint32_t` Gaffer
+		// expects, which MoonRay's filtering would not keep.
+		void assignID( rdl2::Geometry *geometry, uint32_t id )
+		{
+			// Procedural geometry such as SphereGeometry has no primitive
+			// attributes : the ID is ignored.
+			setConstantPrimitiveAttribute( geometry, "id:", OutputAlgo::idPrimitiveAttribute(), static_cast<float>( id ) );
+		}
+
+		// Constant float primitive attributes : a UserData object named
+		// `prefix + geometry name` for each, which `primitive_attributes` lists.
+		// Called with the lock held.
+		void setConstantPrimitiveAttribute( rdl2::Geometry *geometry, const string &prefix, const string &name, float value )
+		{
+			rdl2::SceneObject *userData = createOrGet( "UserData", prefix + geometry->getName() );
+			{
+				rdl2::SceneObject::UpdateGuard guard( userData );
+				userData->set( "float_key", name );
+				userData->set( "float_values_0", rdl2::FloatVector( { value } ) );
+				userData->set( "rate", rdl2::Int( 1 ) ); // Constant
+			}
+
+			const rdl2::Attribute *attribute = nullptr;
+			try
+			{
+				attribute = geometry->getSceneClass().getAttribute( "primitive_attributes" );
+			}
+			catch( ... )
+			{
+			}
+			if( !attribute || attribute->getType() != rdl2::TYPE_SCENE_OBJECT_VECTOR )
+			{
+				return;
+			}
+			rdl2::SceneObjectVector userDatas;
+			for( const char *p : { "id:", "cryptomatte:" } )
+			{
+				const string userDataName = p + geometry->getName();
+				if( m_context.sceneObjectExists( userDataName ) )
+				{
+					userDatas.push_back( m_context.getSceneObject( userDataName ) );
+				}
+			}
+			rdl2::SceneObject::UpdateGuard guard( geometry );
+			geometry->set( rdl2::AttributeKey<rdl2::SceneObjectVector>( *attribute ), userDatas );
+		}
+
 		// Called by MoonRayObject with the lock held.
 		void membershipChanged()
 		{
@@ -1478,11 +1601,13 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			// Outputs
 			// =======
 
+			std::map<string, ConstOutputPtr> renderOutputs;
 			if( m_renderType == Interactive )
 			{
-				// `ieDisplay` outputs get the frames from the Arras session,
-				// without RenderOutputs. Files aren't written : MoonRay would
-				// write them every time the render converges.
+				// `ieDisplay` outputs get the beauty and depth from the Arras
+				// session, and other AOVs from RenderOutputs. Files aren't
+				// written : MoonRay would write them every time the render
+				// converges.
 				const bool files = std::any_of(
 					m_outputs.begin(), m_outputs.end(),
 					[] ( const auto &o ) { return o.second->getType() != "ieDisplay"; }
@@ -1492,12 +1617,55 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 					msg( Msg::Info, g_context, "Interactive renders don't write outputs' files" );
 					m_outputsReported = true;
 				}
-				return;
+				for( const auto &[name, output] : m_outputs )
+				{
+					const OutputAlgo::AOV aov = output->getType() == "ieDisplay" ? OutputAlgo::parse( name, output.get() ) : OutputAlgo::AOV();
+					if( aov.kind == OutputAlgo::AOV::Kind::RenderOutput && !aov.cryptomatte )
+					{
+						renderOutputs[displayRenderOutputName( name )] = output;
+					}
+				}
+			}
+			else
+			{
+				for( const auto &[name, output] : m_outputs )
+				{
+					buildOutput( name, output.get(), camera );
+				}
 			}
 
-			for( const auto &[name, output] : m_outputs )
+			// RenderOutputs for display. rdl2 can't delete objects, so those
+			// no longer needed are deactivated.
+			for( auto it = m_displayRenderOutputs.begin(); it != m_displayRenderOutputs.end(); )
 			{
-				buildOutput( name, output.get(), camera );
+				if( renderOutputs.count( it->first ) )
+				{
+					++it;
+					continue;
+				}
+				rdl2::SceneObject *object = m_context.getSceneObject( it->first );
+				rdl2::SceneObject::UpdateGuard guard( object );
+				object->set( "active", false );
+				it = m_displayRenderOutputs.erase( it );
+			}
+			for( const auto &[objectName, output] : renderOutputs )
+			{
+				auto it = m_displayRenderOutputs.find( objectName );
+				if( it != m_displayRenderOutputs.end() && it->second->isEqualTo( output.get() ) )
+				{
+					// Unchanged : don't make the render restart.
+					continue;
+				}
+				rdl2::SceneObject *object = createOrReset( "RenderOutput", objectName );
+				{
+					rdl2::SceneObject::UpdateGuard guard( object );
+					OutputAlgo::setRenderOutput( object, output.get(), OutputAlgo::parse( InternedString( objectName.substr( g_displayRenderOutputPrefix.size() ) ), output.get() ) );
+					if( camera )
+					{
+						object->set( "camera", static_cast<rdl2::SceneObject *>( camera->camera ) );
+					}
+				}
+				m_displayRenderOutputs[objectName] = output;
 			}
 		}
 
@@ -1555,32 +1723,104 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 		}
 
+		// Gives every geometry its Cryptomatte ID, and returns the Metadata
+		// object with the manifest. Called with the lock held, before the
+		// output is updated.
+		rdl2::SceneObject *cryptomatteMetadata( const InternedString &outputName, const string &fileName )
+		{
+			vector<string> names;
+			for( const auto &entry : m_geometry )
+			{
+				if( entry->removed )
+				{
+					continue;
+				}
+				// "geometry:/path".
+				const string name = entry->geometry->getName().substr( 9 );
+				names.push_back( name );
+				setConstantPrimitiveAttribute( entry->geometry, "cryptomatte:", OutputAlgo::cryptomattePrimitiveAttribute(), OutputAlgo::cryptomatteID( name ) );
+			}
+			std::sort( names.begin(), names.end() );
+			names.erase( std::unique( names.begin(), names.end() ), names.end() );
+
+			rdl2::SceneVariables &sceneVariables = m_context.getSceneVariables();
+			{
+				rdl2::SceneObject::UpdateGuard guard( &sceneVariables );
+				sceneVariables.set( "deep_id_attribute_names", rdl2::StringVector( { OutputAlgo::cryptomattePrimitiveAttribute() } ) );
+			}
+
+			// MoonRay only loads the primitive attributes that shaders or outputs
+			// ask for, and Cryptomatte doesn't ask : this output does. MoonRay
+			// requires a file, so it adds a `cryptomatte_object` channel to the
+			// Cryptomatte's file.
+			rdl2::SceneObject *request = createOrReset( "RenderOutput", "output:" + outputName.string() + ":request" );
+			{
+				rdl2::SceneObject::UpdateGuard guard( request );
+				request->set( "active", true );
+				request->set( "result", rdl2::Int( rdl2::RenderOutput::RESULT_PRIMITIVE_ATTRIBUTE ) );
+				request->set( "primitive_attribute", OutputAlgo::cryptomattePrimitiveAttribute() );
+				request->set( "primitive_attribute_type", rdl2::Int( rdl2::RenderOutput::PRIMITIVE_ATTRIBUTE_TYPE_FLOAT ) );
+				request->set( "file_name", fileName );
+				request->set( "channel_name", OutputAlgo::cryptomattePrimitiveAttribute() );
+				request->set( "channel_format", rdl2::Int( rdl2::RenderOutput::CHANNEL_FORMAT_FLOAT ) );
+				request->set( "math_filter", rdl2::Int( rdl2::RenderOutput::MATH_FILTER_CLOSEST ) );
+			}
+
+			vector<string> attributeNames, types, values;
+			OutputAlgo::cryptomatteMetadata( names, attributeNames, types, values );
+			rdl2::SceneObject *metadata = createOrGet( "Metadata", "output:" + outputName.string() + ":metadata" );
+			rdl2::SceneObject::UpdateGuard guard( metadata );
+			metadata->set( "name", attributeNames );
+			metadata->set( "type", types );
+			metadata->set( "value", values );
+			return metadata;
+		}
+
 		void buildOutput( const InternedString &name, const IECoreScene::Output *output, const CameraEntry *camera )
 		{
 			if( output->getType() == "ieDisplay" )
 			{
-				msg( Msg::Warning, g_context, fmt::format( "Output \"{}\" : rendering to Gaffer's viewer is not supported yet, only to files", name.string() ) );
+				msg( Msg::Warning, g_context, fmt::format( "Output \"{}\" : rendering to Gaffer's viewer is only supported in interactive renders", name.string() ) );
 				return;
 			}
 
-			const string &data = output->getData();
 			const string fileName = output->getName();
-			if( data == "rgba" )
+			const OutputAlgo::AOV aov = OutputAlgo::parse( name, output );
+			switch( aov.kind )
 			{
-				addRenderOutput( name.string() + ":beauty", fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera );
-				addRenderOutput( name.string() + ":alpha", fileName, rdl2::RenderOutput::RESULT_ALPHA, "A", camera );
-			}
-			else if( data == "rgb" )
-			{
-				addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera );
-			}
-			else if( data == "z" || data == "float Z" )
-			{
-				addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_DEPTH, "Z", camera );
-			}
-			else
-			{
-				msg( Msg::Warning, g_context, fmt::format( "Output \"{}\" : data \"{}\" is not supported yet", name.string(), data ) );
+				case OutputAlgo::AOV::Kind::Beauty :
+					if( aov.alpha )
+					{
+						addRenderOutput( name.string() + ":beauty", fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera );
+						addRenderOutput( name.string() + ":alpha", fileName, rdl2::RenderOutput::RESULT_ALPHA, "A", camera );
+					}
+					else
+					{
+						addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera );
+					}
+					break;
+				case OutputAlgo::AOV::Kind::Depth :
+					addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_DEPTH, "Z", camera );
+					break;
+				case OutputAlgo::AOV::Kind::RenderOutput : {
+					rdl2::SceneObject *metadata = aov.cryptomatte ? cryptomatteMetadata( name, fileName ) : nullptr;
+					rdl2::SceneObject *object = createOrReset( "RenderOutput", "output:" + name.string() );
+					rdl2::SceneObject::UpdateGuard guard( object );
+					OutputAlgo::setRenderOutput( object, output, aov );
+					object->set( "file_name", fileName );
+					if( camera )
+					{
+						object->set( "camera", static_cast<rdl2::SceneObject *>( camera->camera ) );
+					}
+					if( aov.cryptomatte )
+					{
+						object->set( "exr_header_attributes", metadata );
+					}
+					break;
+				}
+				case OutputAlgo::AOV::Kind::Unsupported :
+					msg( Msg::Warning, g_context, fmt::format( "Output \"{}\" : data \"{}\" is not supported", name.string(), output->getData() ) );
+					break;
 			}
 		}
 
@@ -1985,6 +2225,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		std::thread m_outputThread;
 		std::atomic<bool> m_stopOutput = false;
 		bool m_outputsReported = false;
+		// RenderOutputs for `ieDisplay` outputs, by object name.
+		std::map<string, ConstOutputPtr> m_displayRenderOutputs;
 		std::unique_ptr<ArrasSession> m_arras;
 
 		static Renderer::TypeDescription<MoonRayRenderer> g_typeDescription;
@@ -1999,6 +2241,16 @@ MoonRayObject::~MoonRayObject()
 	{
 		m_renderer->removed( m_entry, m_lightEntry );
 	}
+}
+
+void MoonRayObject::assignID( uint32_t id )
+{
+	if( !m_entry )
+	{
+		return;
+	}
+	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
+	m_renderer->assignID( m_entry->geometry, id );
 }
 
 void MoonRayObject::transform( const Renderer::TransformSamples &samples, const Renderer::SampleTimes &times )

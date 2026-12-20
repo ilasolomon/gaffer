@@ -507,6 +507,82 @@ if os.environ.get( "CYCLES_ROOT" ) and os.environ.get( "GAFFERCYCLES_HIDE_UI", "
 		__registerOutputs( dataPasses )
 
 
+# Add standard MoonRay outputs.
+
+with IECore.IgnoredExceptions( ImportError ) :
+
+	# If MoonRay isn't available for any reason, this will fail
+	# and we won't add any unnecessary output definitions.
+	import GafferMoonRay
+
+	# Light path expressions are in MoonRay's syntax : events R(eflection),
+	# T(ransmission), V(olume), L(ight), O (emission), B(ackground), and
+	# scattering D(iffuse), G(lossy), S (mirror) and s (straight).
+	# Data outputs are named as MoonRay names them : `P` and `N` are in
+	# camera space, `Wp` is the world position.
+	moonRayOutputs = [
+		( "Diffuse", "lpe C<RD>.*[LO]" ),
+		( "Diffuse_Direct", "lpe C<RD>[LO]" ),
+		( "Diffuse_Indirect", "lpe C<RD>.+[LO]" ),
+		( "Specular", "lpe C<R[GS]>.*[LO]" ),
+		( "Specular_Direct", "lpe C<R[GS]>[LO]" ),
+		( "Specular_Indirect", "lpe C<R[GS]>.+[LO]" ),
+		( "Transmission", "lpe C<T.>.*[LO]" ),
+		( "Emission", "lpe C[LO]" ),
+		( "Albedo", "color shader:albedo" ),
+		( "Normal_Camera", "normal N" ),
+		( "Position_Camera", "point P" ),
+		( "Position_World", "point Wp" ),
+		( "UV", "uv St" ),
+		( "Motion_Vector", "uv motionvec" ),
+		( "Wireframe", "float wireframe" ),
+	]
+
+	for label, data in moonRayOutputs :
+
+		name = "uv" if label == "UV" else label[0].lower() + label[1:].replace( "_", "" )
+
+		GafferScene.Outputs.registerOutput(
+			"Interactive/MoonRay/" + label,
+			IECoreScene.Output(
+				name,
+				"ieDisplay",
+				data,
+				{
+					"driverType" : "ClientDisplayDriver",
+					"displayHost" : "localhost",
+					"displayPort" : "${image:catalogue:port}",
+					"remoteDisplayType" : "GafferScene::GafferDisplayDriver",
+					"quantize" : IECore.IntVectorData( [ 0, 0, 0, 0 ] ),
+					"layerName" : name,
+				}
+			)
+		)
+
+		GafferScene.Outputs.registerOutput(
+			"Batch/MoonRay/" + label,
+			IECoreScene.Output(
+				"${project:rootDirectory}/renders/${script:name}/${renderPass}/%s/%s.####.exr" % ( name, name ),
+				"exr",
+				data,
+				{
+					"quantize" : IECore.IntVectorData( [ 0, 0, 0, 0 ] ),
+					"layerName" : name,
+				}
+			)
+		)
+
+	# Cryptomatte is batch only : MoonRay doesn't send it to Gaffer's Viewer.
+	GafferScene.Outputs.registerOutput(
+		"Batch/MoonRay/Cryptomatte_Object",
+		IECoreScene.Output(
+			"${project:rootDirectory}/renders/${script:name}/${renderPass}/cryptomatte/cryptomatte.####.exr",
+			"exr",
+			"cryptomatte object",
+			{}
+		)
+	)
+
 # Add standard RenderMan outputs.
 
 if os.environ.get( "GAFFERRENDERMAN_HIDE_UI", "" ) != "1" :
