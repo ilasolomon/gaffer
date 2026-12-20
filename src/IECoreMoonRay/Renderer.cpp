@@ -436,6 +436,14 @@ class ArrasSession
 		{
 			arras4::log::Logger::instance().setThreshold( arras4::log::Logger::LOG_WARN );
 
+			// Messages are sent from two threads : the scene and its edits from
+			// ours, credits from Arras' receiving thread. Synchronous sends from
+			// both write into the same connection buffer unlocked, which breaks
+			// messages once a scene is large enough to still be serialising when
+			// a frame arrives ("Not enough data written to fill frame"). Queue
+			// them all for Arras' sending thread instead, which also keeps large
+			// scenes from blocking us.
+			m_sdk.setAsyncSend();
 			m_sdk.setMessageHandler( [this] ( const arras4::api::Message &message ) { handleMessage( message ); } );
 			m_sdk.setStatusHandler( [this] ( const string &status ) { handleStatus( status ); } );
 			m_sdk.setExceptionCallback(
