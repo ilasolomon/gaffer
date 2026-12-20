@@ -44,6 +44,8 @@ import IECore
 import Gaffer
 import GafferUI
 
+from Qt import QtCore
+
 ## Appends items to the IECore.MenuDefinition object passed to build a File menu containing
 # standard open/save/revert/etc
 def appendDefinitions( menuDefinition, prefix="" ) :
@@ -151,8 +153,25 @@ def __open( currentScript, fileName ) :
 		# the new script into the current window, rather than adding a new window. so make it
 		# look like that.
 		newWindow = GafferUI.ScriptWindow.acquire( script )
+		# Copy the window placement rather than using Qt's `saveGeometry()` and
+		# `restoreGeometry()`. The new window has already been shown and
+		# maximized by its layout, and on Windows `restoreGeometry()` then moves
+		# it to the old window's normal position while keeping it maximized,
+		# leaving it shifted partly off screen. So we return it to normal, move
+		# it to where the old window was (which also takes it to the right
+		# screen), and only then maximize it or make it full screen. The layout
+		# set the state on the QWindow, and the widget only learns of that later,
+		# so we change the state on the QWindow too.
 		## \todo We probably want a way of querying and setting geometry in the public API
-		newWindow._qtWidget().restoreGeometry( currentWindow._qtWidget().saveGeometry() )
+		currentQtWidget = currentWindow._qtWidget()
+		currentState = currentQtWidget.windowHandle().windowState()
+		newQtWindow = newWindow._qtWidget().windowHandle()
+		newQtWindow.setWindowState( QtCore.Qt.WindowNoState )
+		newQtWindow.setGeometry( currentQtWidget.normalGeometry() )
+		if currentState & QtCore.Qt.WindowFullScreen :
+			newQtWindow.setWindowState( QtCore.Qt.WindowFullScreen )
+		elif currentState & QtCore.Qt.WindowMaximized :
+			newQtWindow.setWindowState( QtCore.Qt.WindowMaximized )
 		currentWindow.setVisible( False )
 		application["scripts"].removeChild( currentScript )
 		# Defer destruction of `currentWindow` to avoid Qt crash (because we are invoked from
