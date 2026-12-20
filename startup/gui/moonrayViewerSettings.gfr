@@ -1,0 +1,24 @@
+import Gaffer
+import GafferScene
+
+Gaffer.Metadata.registerValue( parent, "serialiser:milestoneVersion", 1, persistent=False )
+Gaffer.Metadata.registerValue( parent, "serialiser:majorVersion", 7, persistent=False )
+Gaffer.Metadata.registerValue( parent, "serialiser:minorVersion", 8, persistent=False )
+Gaffer.Metadata.registerValue( parent, "serialiser:patchVersion", 0, persistent=False )
+
+__children = {}
+
+__children["ViewerSettings"] = Gaffer.Box( "ViewerSettings" )
+parent.addChild( __children["ViewerSettings"] )
+__children["ViewerSettings"].addChild( Gaffer.BoxIn( "BoxIn" ) )
+__children["ViewerSettings"]["BoxIn"].setup( GafferScene.ScenePlug( "out", ) )
+__children["ViewerSettings"].addChild( GafferScene.ScenePlug( "in", flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
+__children["ViewerSettings"].addChild( Gaffer.BoxOut( "BoxOut" ) )
+__children["ViewerSettings"]["BoxOut"].setup( GafferScene.ScenePlug( "in", ) )
+__children["ViewerSettings"].addChild( GafferScene.ScenePlug( "out", direction = Gaffer.Plug.Direction.Out, flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic, ) )
+__children["ViewerSettings"]["BoxIn"]["__in"].setInput( __children["ViewerSettings"]["in"] )
+__children["ViewerSettings"]["BoxOut"]["in"].setInput( __children["ViewerSettings"]["BoxIn"]["out"] )
+__children["ViewerSettings"]["out"].setInput( __children["ViewerSettings"]["BoxOut"]["__out"] )
+
+
+del __children

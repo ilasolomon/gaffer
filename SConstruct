@@ -1499,6 +1499,9 @@ libraries = {
 			"LIBS" : [
 				"GafferScene", "IECoreScene$CORTEX_LIB_SUFFIX",
 				"scene_rdl2", "render_logging", "render_util", "common_math", "common_platform",
+				# Arras client, for interactive renders shown in Gaffer.
+				"sdk", "client_api", "client_local", "client_receiver", "mcrt_messages", "message_api",
+				"arras4_log", "jsoncpp", "IECoreImage$CORTEX_LIB_SUFFIX",
 			],
 			"LINKFLAGS" : [ "-Wl,-rpath,$MOONRAY_ROOT/lib" ],
 		},

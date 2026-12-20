@@ -607,12 +607,13 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertNotEqual( scene.stat().st_mtime_ns, sceneTime )
 		self.assertEqual( deltas.read_text(), "" )
 
-		# A removed object leaves the sets and layer.
+		# A removed object leaves the sets and layer, and is hidden : rdl2
+		# objects can't be deleted.
 		renderer.pause()
 		del sphere
 		renderer.render()
-		self.assertIn( 'GeometrySet("__geometrySet")', deltas.read_text() )
-		self.assertNotIn( 'Geometry("geometry:/sphere")', deltas.read_text() )
+		self.assertRegex( deltas.read_text(), r'GeometrySet\("__geometrySet"\) \{\s*\}' )
+		self.assertRegex( deltas.read_text(), r'Geometry\("geometry:/sphere"\) \{[^}]*\["visible_in_camera"\] = false' )
 
 		# Closing the render stops the viewer.
 		pid = int( ( directory / "pid" ).read_text() )
@@ -624,6 +625,92 @@ class RendererTest( GafferTest.TestCase ) :
 
 		errors = [ m.message for m in messageHandler.messages if m.level == IECore.Msg.Level.Error ]
 		self.assertEqual( errors, [ "viewer error" ] )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
+	def testInteractiveArras( self ) :
+
+		# With `ieDisplay` outputs, the render runs in an Arras session and
+		# its frames go to the display drivers.
+
+		def light( intensity ) :
+			return renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( { "light" : IECoreScene.ShaderNetwork(
+					shaders = { "l" : IECoreScene.Shader( "DistantLight", "light", { "intensity" : intensity, "normalize" : True } ) },
+					output = ( "l", "out" )
+				) } ) )
+			)
+
+		def centre( handle ) :
+			# The centre pixel once it has stopped changing.
+			last = None
+			stableSince = time.time()
+			start = time.time()
+			while time.time() - start < 60 :
+				time.sleep( 0.1 )
+				image = IECoreImage.ImageDisplayDriver.storedImage( handle )
+				if image is None :
+					continue
+				size = image.dataWindow.size() + imath.V2i( 1 )
+				i = ( size.y // 2 ) * size.x + size.x // 2
+				value = [ image[c][i] for c in image.channelNames() if c in "RGBAZ" ]
+				if value != last :
+					last = value
+					stableSince = time.time()
+				elif time.time() - stableSince > 1.5 :
+					return value
+			self.fail( "No stable image" )
+
+		messageHandler = IECore.CapturingMessageHandler()
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive, "", messageHandler
+		)
+		for name, data in [ ( "beauty", "rgba" ), ( "depth", "float Z" ) ] :
+			renderer.output(
+				name,
+				IECoreScene.Output(
+					name, "ieDisplay", data,
+					{ "driverType" : "ImageDisplayDriver", "handle" : "moonRayArrasTest:" + name, "updateInteractively" : True }
+				)
+			)
+
+		camera = IECoreScene.Camera()
+		camera.setResolution( imath.V2i( 64, 48 ) )
+		renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+			imath.M44f().translate( imath.V3f( 0, 0, 5 ) )
+		)
+		renderer.option( "camera", IECore.StringData( "/camera" ) )
+
+		sphere = renderer.object( "/sphere", IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 32 ) ), renderer.attributes( IECore.CompoundObject() ) )
+		sun = light( 2.0 )
+		renderer.render()
+
+		beauty = centre( "moonRayArrasTest:beauty" )
+		image = IECoreImage.ImageDisplayDriver.storedImage( "moonRayArrasTest:beauty" )
+		self.assertEqual( image.displayWindow, imath.Box2i( imath.V2i( 0 ), imath.V2i( 63, 47 ) ) )
+		self.assertGreater( beauty[3], 0.1 ) # Red, the channels are sorted.
+		self.assertAlmostEqual( beauty[0], 1, places = 5 ) # Alpha
+		depth = centre( "moonRayArrasTest:depth" )
+		self.assertAlmostEqual( depth[0], 4, delta = 0.05 )
+
+		# Light edits are sent as deltas.
+		renderer.pause()
+		del sun
+		sun = light( 6.0 )
+		renderer.render()
+		self.assertAlmostEqual( centre( "moonRayArrasTest:beauty" )[3] / beauty[3], 3, delta = 0.05 )
+
+		# Removed objects are hidden.
+		renderer.pause()
+		del sphere
+		renderer.render()
+		self.assertEqual( centre( "moonRayArrasTest:beauty" ), [ 0, 0, 0, 0 ] )
+
+		del sun
+		del renderer
+
+		errors = [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ]
+		self.assertEqual( errors, [] )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
 	def testBatchRender( self ) :
