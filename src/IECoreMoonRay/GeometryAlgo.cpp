@@ -254,6 +254,30 @@ rdl2::Geometry *convertCurves( const CurvesPrimitive *curves, const string &name
 	set( geometry, "curve_type", curveType );
 	set( geometry, "radius_list", radii( curves, p->readable().size(), verticesPerCurve.size(), &verticesPerCurve ) );
 
+	// MoonRay works out the rate of "uv_list" from its length, and accepts one
+	// value per curve (as groomed hair usually has, from the surface it grows on),
+	// one per vertex, or a single one.
+	auto uvIt = curves->variables.find( "uv" );
+	if( uvIt != curves->variables.end() && runTimeCast<const V2fVectorData>( uvIt->second.data.get() ) )
+	{
+		const PrimitiveVariable &uv = uvIt->second;
+		if( uv.interpolation == PrimitiveVariable::FaceVarying )
+		{
+			msg( Msg::Warning, g_context, fmt::format( "Curves \"{}\" : ignoring \"uv\" with FaceVarying interpolation", name ) );
+		}
+		else
+		{
+			PrimitiveVariable::IndexedView<V2f> view( uv );
+			rdl2::Vec2fVector uvList;
+			uvList.reserve( view.size() );
+			for( const auto &x : view )
+			{
+				uvList.push_back( rdl2::Vec2f( x[0], x[1] ) );
+			}
+			set( geometry, "uv_list", uvList );
+		}
+	}
+
 	return geometry;
 }
 

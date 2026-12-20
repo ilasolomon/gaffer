@@ -133,6 +133,30 @@ class RendererTest( GafferTest.TestCase ) :
 		# 36mm aperture with a 35mm lens, expressed with MoonRay's fixed 50mm focal length.
 		self.assertRegex( rdla, r'\["film_width_aperture"\] = 51\.428' )
 
+	def testCurvesUV( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		# One `uv` per curve, as groomed hair has, and one per vertex.
+		for name, interpolation, uvs in [
+			( "uniform", IECoreScene.PrimitiveVariable.Interpolation.Uniform, [ imath.V2f( 0.25, 0.5 ), imath.V2f( 0.75, 0.5 ) ] ),
+			( "vertex", IECoreScene.PrimitiveVariable.Interpolation.Vertex, [ imath.V2f( x * 0.1 ) for x in range( 4 ) ] ),
+		] :
+			curves = IECoreScene.CurvesPrimitive( IECore.IntVectorData( [ 2, 2 ] ), IECore.CubicBasisf.linear(), False, IECore.V3fVectorData( [ imath.V3f( x ) for x in range( 4 ) ] ) )
+			curves["uv"] = IECoreScene.PrimitiveVariable( interpolation, IECore.V2fVectorData( uvs ) )
+			renderer.object( "/" + name, curves, renderer.attributes( IECore.CompoundObject() ) )
+
+		renderer.render()
+		del renderer
+
+		rdla = fileName.read_text()
+		def block( name ) :
+			start = rdla.index( 'RdlCurveGeometry("geometry:/{}")'.format( name ) )
+			return rdla[start:rdla.index( "\n}", start )]
+		self.assertIn( '["uv_list"] = { Vec2(0.25, 0.5), Vec2(0.75, 0.5)}', block( "uniform" ) )
+		self.assertRegex( block( "vertex" ), r'\["uv_list"\] = \{ Vec2\(0, 0\), Vec2\(0\.1[0-9]*, 0\.1[0-9]*\), Vec2\(0\.2[0-9]*, 0\.2[0-9]*\), Vec2\(0\.3[0-9]*, 0\.3[0-9]*\)\}' )
+
 	def testConnectedParameterValues( self ) :
 
 		# MoonRay multiplies a bound Float or Rgb by its value, so a
