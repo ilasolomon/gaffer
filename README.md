@@ -14,7 +14,9 @@ Arnold at AA 8 (measured from two renders with different seeds, on the sRGB imag
 squares, and the next step, 81 samples, gives 3.59. The render time is the wall time of Gaffer's render task, from scene
 translation to the written image. Most of it is texture reading : MoonRay reads the assets' untiled PNG and JPEG
 textures directly, with no `.tx` cache like the one the Arnold and RenderMan times had, and a render at 1 sample already
-takes 2 m 22 s. MoonRay printed no warnings. Compared with the other three renderers, the gold of the lion is more
+takes 2 m 22 s. With the textures converted to tiled, mipmapped `.tx` files (a test copy of the assets, not used for
+this image) the same render takes 37 s, 2.4 s at 1 sample, with the same noise : the backend doesn't make such a cache
+yet. MoonRay printed no warnings. Compared with the other three renderers, the gold of the lion is more
 yellow, and the low-resolution HDRI shows as blocks in the background, as it does in RenderMan.
 <br><br>
 MaterialX Teapot and Lion Copyright 2026 NVIDIA Corporation. All rights reserved. From the
