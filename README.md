@@ -9,15 +9,15 @@ they are : no MoonRay materials and no changes to the graphs (the backend transl
 time). Lit by Gaffer's studio HDRI only (`resources/hdri/studio.exr`, also the background), 1280×640, on an Intel
 i9-14900HX (32 threads). The scene and the noise target are those of the Cycles, RenderMan and Arnold images on
 [`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0) : 64 samples per pixel (pixel
-samples 8, uniform sampling, the other samples at their defaults) give a noise of 3.97 on the assets, against 3.80 for
+samples 8, uniform sampling, the other samples at their defaults) give a noise of 4.00 on the assets, against 3.80 for
 Arnold at AA 8 (measured from two renders with different seeds, on the sRGB image). MoonRay's uniform sampling goes in
-squares, and the next step, 81 samples, gives 3.59. The render time is the wall time of Gaffer's render task, from scene
-translation to the written image. Most of it is texture reading : MoonRay reads the assets' untiled PNG and JPEG
-textures directly, with no `.tx` cache like the one the Arnold and RenderMan times had, and a render at 1 sample already
-takes 2 m 22 s. With the textures converted to tiled, mipmapped `.tx` files (a test copy of the assets, not used for
-this image) the same render takes 37 s, 2.4 s at 1 sample, with the same noise : the backend doesn't make such a cache
-yet. MoonRay printed no warnings. Compared with the other three renderers, the gold of the lion is more
-yellow, and the low-resolution HDRI shows as blocks in the background, as it does in RenderMan.
+squares, and the next step, 81 samples, gives 3.61. The render time is the wall time of Gaffer's render task, from scene
+translation to the written image, with the `.tx` texture cache already made (as the Arnold and RenderMan times were); a
+render at 1 sample takes 2.5 s. The backend makes that cache by default : tiled, MIP-mapped copies of the assets' PNG and
+JPEG textures, made once in `~/.cache/gaffermoonray/tx` (47 s for these 130 textures, 2.4 GB), never next to the assets.
+Without it MoonRay reads the untiled textures directly and the same render takes 6 m 53 s. MoonRay printed no
+warnings. Compared with the other three renderers, the gold of the lion is more yellow, and the low-resolution HDRI shows
+as blocks in the background, as it does in RenderMan.
 <br><br>
 MaterialX Teapot and Lion Copyright 2026 NVIDIA Corporation. All rights reserved. From the
 <a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">Digital Production Example Library</a>,
@@ -104,6 +104,15 @@ scene and in exported USD; the translation happens only inside the backend.
 - Inputs, nodes and closures MoonRay can't represent are listed in one warning per material, never
   silently dropped (asset-side problems are reported, not worked around).
 - Surface priority : `moonray:surface`, then `mtlx:surface`, then `surface`.
+- **`.tx` texture cache, on by default** : before rendering, image textures that aren't tiled and
+  MIP-mapped (PNG, JPEG, scanline EXR ...) get `.tx` copies, made in parallel with OpenImageIO's
+  `make_texture()` as `maketx --oiio` makes them, in `~/.cache/gaffermoonray/tx` under each source's
+  absolute path (never next to the source). Copies are remade when a source's modification time changes;
+  textures that are already tiled and MIP-mapped, and files that can't be converted, keep their path
+  (the latter with a warning). Only the paths given to MoonRay change : shaders as authored, and exported
+  scene descriptions, keep theirs. `<UDIM>` paths convert every tile. Untiled textures made the README
+  header render take 6 m 53 s, 37 s with the cache. `MoonRayOptions` : *Make .tx Textures* and
+  *.tx Cache Directory* (`moonray:process:autoTx`, `moonray:process:txCachePath`).
 
 **Batch rendering**
 
@@ -169,10 +178,12 @@ Other environment variables :
   the `/tmp/gaffermoonray-*-i*` directories of interactive renders).
 - `GAFFERMOONRAY_HIDE_UI=1` : hide the MoonRay menu.
 - `MOONRAY_TEXTURE_AUTOTILE` (read by the patched MoonRay) : tile size for untiled textures, 0 to read
-  whole images.
+  whole images. With the `.tx` cache MoonRay rarely sees untiled textures.
+- `GAFFERMOONRAY_TX_CACHE` : the default `.tx` cache directory, in place of `~/.cache/gaffermoonray/tx`
+  (`XDG_CACHE_HOME` is respected). It must be readable from where MoonRay runs.
 
 Tests : `gaffer test IECoreMoonRayTest GafferMoonRayTest`. `IECoreMoonRayTest.RendererTest.testBatchRender`
-runs only when `GAFFERMOONRAY_MOONRAY` is set. `testInteractive` uses a stand-in for MoonRay's viewer;
+and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInteractive` uses a stand-in for MoonRay's viewer;
 `testInteractiveArras` runs only when `GAFFERMOONRAY_ARRAS_PATH` is set.
 
 ### Limitations ###

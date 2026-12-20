@@ -43,6 +43,8 @@
 namespace IECoreMoonRay
 {
 
+class TextureCache;
+
 namespace ShaderNetworkAlgo
 {
 
@@ -51,8 +53,9 @@ namespace ShaderNetworkAlgo
 /// `<namePrefix>/<handle>`, and returns the object for the output shader.
 /// Connections become bindings, or plain object references for SceneObject
 /// attributes. Returns nullptr and warns if the output shader can't be
-/// created. The caller must hold any lock protecting `context`.
-scene_rdl2::rdl2::SceneObject *convert( const IECoreScene::ShaderNetwork *network, const std::string &namePrefix, scene_rdl2::rdl2::SceneContext &context );
+/// created. The caller must hold any lock protecting `context`. Texture
+/// paths are mapped through `textureCache` if it is given.
+scene_rdl2::rdl2::SceneObject *convert( const IECoreScene::ShaderNetwork *network, const std::string &namePrefix, scene_rdl2::rdl2::SceneContext &context, TextureCache *textureCache = nullptr );
 
 /// Adapts a UsdPreviewSurface network, as IECoreUSD loads it, to MoonRay's
 /// classes of the same names : each UsdUVTexture's authored colour space sets
@@ -63,8 +66,8 @@ IECoreScene::ShaderNetworkPtr convertUSDShaders( const IECoreScene::ShaderNetwor
 
 /// Sets the attributes of `object` from the parameters of `shader`, warning
 /// about any that don't exist. `object` must be between `beginUpdate()` and
-/// `endUpdate()`.
-void setParameters( scene_rdl2::rdl2::SceneObject *object, const IECoreScene::Shader *shader );
+/// `endUpdate()`. Texture paths are mapped through `textureCache` if it is given.
+void setParameters( scene_rdl2::rdl2::SceneObject *object, const IECoreScene::Shader *shader, TextureCache *textureCache = nullptr );
 
 } // namespace ShaderNetworkAlgo
 

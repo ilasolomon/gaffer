@@ -37,6 +37,7 @@
 #include "ShaderNetworkAlgo.h"
 
 #include "DataAlgo.h"
+#include "TextureCache.h"
 
 #include "IECore/MessageHandler.h"
 #include "IECore/SimpleTypedData.h"
@@ -97,7 +98,7 @@ void setBoundValue( rdl2::SceneObject *object, const rdl2::Attribute &attribute 
 
 using ObjectMap = std::unordered_map<InternedString, rdl2::SceneObject *>;
 
-rdl2::SceneObject *convertWalk( const ShaderNetwork::Parameter &outputParameter, const ShaderNetwork *network, const std::string &namePrefix, rdl2::SceneContext &context, ObjectMap &converted )
+rdl2::SceneObject *convertWalk( const ShaderNetwork::Parameter &outputParameter, const ShaderNetwork *network, const std::string &namePrefix, rdl2::SceneContext &context, ObjectMap &converted, TextureCache *textureCache )
 {
 	auto it = converted.find( outputParameter.shader );
 	if( it != converted.end() )
@@ -128,7 +129,7 @@ rdl2::SceneObject *convertWalk( const ShaderNetwork::Parameter &outputParameter,
 	vector<std::pair<const rdl2::Attribute *, rdl2::SceneObject *>> inputs;
 	for( const auto &connection : network->inputConnections( outputParameter.shader ) )
 	{
-		rdl2::SceneObject *source = convertWalk( connection.source, network, namePrefix, context, converted );
+		rdl2::SceneObject *source = convertWalk( connection.source, network, namePrefix, context, converted, textureCache );
 		if( !source )
 		{
 			continue;
@@ -147,7 +148,7 @@ rdl2::SceneObject *convertWalk( const ShaderNetwork::Parameter &outputParameter,
 	}
 
 	rdl2::SceneObject::UpdateGuard guard( object );
-	ShaderNetworkAlgo::setParameters( object, shader );
+	ShaderNetworkAlgo::setParameters( object, shader, textureCache );
 	for( const auto &[attribute, source] : inputs )
 	{
 		if( attribute->getType() == rdl2::TYPE_SCENE_OBJECT )
@@ -293,7 +294,7 @@ ShaderNetworkPtr ShaderNetworkAlgo::convertUSDShaders( const IECoreScene::Shader
 	return result;
 }
 
-void ShaderNetworkAlgo::setParameters( rdl2::SceneObject *object, const IECoreScene::Shader *shader )
+void ShaderNetworkAlgo::setParameters( rdl2::SceneObject *object, const IECoreScene::Shader *shader, TextureCache *textureCache )
 {
 	for( const auto &[name, value] : shader->parameters() )
 	{
@@ -309,14 +310,24 @@ void ShaderNetworkAlgo::setParameters( rdl2::SceneObject *object, const IECoreSc
 			continue;
 		}
 		auto data = runTimeCast<const Data>( value.get() );
-		if( data )
+		if( !data )
 		{
-			DataAlgo::setAttribute( object, *attribute, data );
+			continue;
 		}
+		if( textureCache && TextureCache::isTextureAttribute( object, *attribute ) )
+		{
+			if( auto path = runTimeCast<const StringData>( data ) )
+			{
+				const StringDataPtr mapped = new StringData( textureCache->map( path->readable(), object, *attribute ) );
+				DataAlgo::setAttribute( object, *attribute, mapped.get() );
+				continue;
+			}
+		}
+		DataAlgo::setAttribute( object, *attribute, data );
 	}
 }
 
-rdl2::SceneObject *ShaderNetworkAlgo::convert( const IECoreScene::ShaderNetwork *network, const std::string &namePrefix, rdl2::SceneContext &context )
+rdl2::SceneObject *ShaderNetworkAlgo::convert( const IECoreScene::ShaderNetwork *network, const std::string &namePrefix, rdl2::SceneContext &context, TextureCache *textureCache )
 {
 	const ShaderNetwork::Parameter output = network->getOutput();
 	if( !output )
@@ -325,5 +336,5 @@ rdl2::SceneObject *ShaderNetworkAlgo::convert( const IECoreScene::ShaderNetwork 
 		return nullptr;
 	}
 	ObjectMap converted;
-	return convertWalk( output, network, namePrefix, context, converted );
+	return convertWalk( output, network, namePrefix, context, converted, textureCache );
 }

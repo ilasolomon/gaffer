@@ -738,5 +738,146 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertLess( centre[1], centre[0] * 0.1 )
 		self.assertEqual( pixel( 0, 0 ), [ 0, 0, 0, 0 ] )
 
+	def __writeTextures( self ) :
+
+		import OpenImageIO
+
+		directory = self.temporaryDirectory() / "textures"
+		directory.mkdir()
+
+		def write( name, colour, texture = False ) :
+			image = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 16, 8, 3, "uint8" ) )
+			OpenImageIO.ImageBufAlgo.fill( image, colour )
+			if texture :
+				config = OpenImageIO.ImageSpec()
+				config.attribute( "maketx:oiio_options", 1 )
+				self.assertTrue( OpenImageIO.ImageBufAlgo.make_texture( OpenImageIO.MakeTxTexture, image, str( directory / name ), config ) )
+			else :
+				self.assertTrue( image.write( str( directory / name ) ) )
+
+		write( "green.png", ( 0, 1, 0 ) )
+		write( "tile.1001.png", ( 1, 0, 0 ) )
+		write( "tile.1002.png", ( 0, 0, 1 ) )
+		write( "tiled.tif", ( 1, 1, 1 ), texture = True )
+
+		return directory
+
+	def __textureScene( self, renderer, imageFileName, textures ) :
+
+		renderer.output( "beauty", IECoreScene.Output( str( imageFileName ), "exr", "rgba", {} ) )
+		renderer.option( "camera", IECore.StringData( "/camera" ) )
+		renderer.option( "moonray:pixel_samples", IECore.IntData( 1 ) )
+
+		camera = IECoreScene.Camera()
+		camera.setResolution( imath.V2i( 32, 24 ) )
+		renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+			imath.M44f().translate( imath.V3f( 0, 0, 5 ) )
+		)
+
+		# A UDIM texture on the sphere, through an ImageMap.
+		material = IECoreScene.ShaderNetwork(
+			shaders = {
+				"m" : IECoreScene.Shader( "DwaBaseMaterial", "moonray:surface", {} ),
+				"t" : IECoreScene.Shader( "ImageMap", "moonray:shader", { "texture" : str( textures / "tile.<UDIM>.png" ) } ),
+			},
+			connections = [ ( ( "t", "" ), ( "m", "albedo" ) ) ],
+			output = ( "m", "out" )
+		)
+		renderer.object( "/sphere", IECoreScene.SpherePrimitive( 0.5 ), renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material } ) ) )
+
+		def light( name, type, **parameters ) :
+			network = IECoreScene.ShaderNetwork( shaders = { "l" : IECoreScene.Shader( type, "moonray:light", parameters ) }, output = ( "l", "out" ) )
+			renderer.light( name, None, renderer.attributes( IECore.CompoundObject( { "moonray:light" : network } ) ) )
+
+		# The green background shows the `.tx` copy is read.
+		light( "/dome", "EnvLight", texture = str( textures / "green.png" ), visible_in_camera = 1 )
+		# Already a texture : used as it is.
+		light( "/tiled", "RectLight", texture = str( textures / "tiled.tif" ) )
+		# Missing : warns, and keeps its path.
+		light( "/missing", "RectLight", texture = str( textures / "missing.png" ) )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testTextureCache( self ) :
+
+		import OpenImageIO
+
+		textures = self.__writeTextures()
+		cache = self.temporaryDirectory() / "txCache"
+		imageFileName = self.temporaryDirectory() / "test.exr"
+
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "" )
+		renderer.option( "moonray:process:txCachePath", IECore.StringData( str( cache ) ) )
+		self.__textureScene( renderer, imageFileName, textures )
+		with IECore.CapturingMessageHandler() as mh :
+			renderer.render()
+		del renderer
+
+		def cached( name ) :
+			return cache / ( textures / name ).relative_to( "/" ).with_name( name + ".tx" )
+
+		for name in [ "green.png", "tile.1001.png", "tile.1002.png" ] :
+			tx = cached( name )
+			self.assertTrue( tx.exists(), tx )
+			# Tiled and MIP-mapped, with the source's modification time.
+			i = OpenImageIO.ImageInput.open( str( tx ) )
+			self.assertEqual( i.spec().tile_width, 64 )
+			self.assertTrue( i.seek_subimage( 0, 1 ) )
+			i.close()
+			self.assertEqual( os.path.getmtime( tx ), os.path.getmtime( textures / name ) )
+
+		self.assertFalse( cached( "tiled.tif" ).exists() )
+		self.assertFalse( cached( "missing.png" ).exists() )
+
+		# MoonRay warns about the missing file too.
+		warnings = [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning and "missing.png" not in m.message ]
+		self.assertEqual( warnings, [] )
+		cacheWarnings = [ m.message for m in mh.messages if m.context == "IECoreMoonRay::TextureCache" ]
+		self.assertEqual( len( cacheWarnings ), 2, cacheWarnings ) # The missing file, and "Made 3"
+		self.assertTrue( any( "Can't make a .tx texture" in m and "missing.png" in m for m in cacheWarnings ) )
+		self.assertTrue( any( "Made 3 .tx textures" in m.message for m in mh.messages ) )
+
+		image = IECore.Reader.create( str( imageFileName ) ).read()
+		corner = [ image[c][0] for c in "RGB" ]
+		self.assertGreater( corner[1], 0.5 )
+		self.assertLess( corner[0], 0.01 )
+
+		# A second render reuses the copies.
+		mtime = os.path.getmtime( cached( "green.png" ) )
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "" )
+		renderer.option( "moonray:process:txCachePath", IECore.StringData( str( cache ) ) )
+		self.__textureScene( renderer, imageFileName, textures )
+		with IECore.CapturingMessageHandler() as mh :
+			renderer.render()
+		del renderer
+		self.assertFalse( any( "Made" in m.message for m in mh.messages ) )
+		self.assertEqual( os.path.getmtime( cached( "green.png" ) ), mtime )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testTextureCacheDisabled( self ) :
+
+		textures = self.__writeTextures()
+		cache = self.temporaryDirectory() / "txCache"
+		fileName = self.temporaryDirectory() / "test.rdla"
+
+		# Scene descriptions keep the authored paths.
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		renderer.option( "moonray:process:txCachePath", IECore.StringData( str( cache ) ) )
+		self.__textureScene( renderer, self.temporaryDirectory() / "test.exr", textures )
+		renderer.render()
+		del renderer
+		self.assertIn( '"{}"'.format( textures / "green.png" ), fileName.read_text() )
+		self.assertFalse( cache.exists() )
+
+		# So do renders with `autoTx` off.
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "" )
+		renderer.option( "moonray:process:txCachePath", IECore.StringData( str( cache ) ) )
+		renderer.option( "moonray:process:autoTx", IECore.BoolData( False ) )
+		self.__textureScene( renderer, self.temporaryDirectory() / "test.exr", textures )
+		with IECore.CapturingMessageHandler() as mh :
+			renderer.render()
+		del renderer
+		self.assertFalse( cache.exists() )
+		self.assertEqual( [ m.message for m in mh.messages if m.context == "IECoreMoonRay::TextureCache" ], [] )
+
 if __name__ == "__main__":
 	unittest.main()

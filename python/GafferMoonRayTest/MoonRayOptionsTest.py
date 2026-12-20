@@ -48,7 +48,7 @@ class MoonRayOptionsTest( GafferTest.TestCase ) :
 	def test( self ) :
 
 		o = GafferMoonRay.MoonRayOptions()
-		for name in [ "moonray:pixel_samples", "moonray:max_depth", "moonray:process:execMode", "moonray:process:threads" ] :
+		for name in [ "moonray:pixel_samples", "moonray:max_depth", "moonray:process:execMode", "moonray:process:threads", "moonray:process:autoTx", "moonray:process:txCachePath" ] :
 			self.assertIn( name, o["options"] )
 		for name in [ "moonray:camera", "moonray:image_width", "moonray:layer" ] :
 			# Set by the Renderer, or Gaffer's standard options.

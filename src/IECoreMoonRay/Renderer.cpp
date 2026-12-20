@@ -39,6 +39,7 @@
 #include "LightAlgo.h"
 #include "MaterialXAlgo.h"
 #include "ShaderNetworkAlgo.h"
+#include "TextureCache.h"
 
 #include "IECoreMoonRay/ClassAlgo.h"
 
@@ -114,6 +115,8 @@ const InternedString g_cameraOptionName( "camera" );
 const InternedString g_frameOptionName( "frame" );
 const InternedString g_execModeOptionName( "moonray:process:execMode" );
 const InternedString g_threadsOptionName( "moonray:process:threads" );
+const InternedString g_autoTxOptionName( "moonray:process:autoTx" );
+const InternedString g_txCachePathOptionName( "moonray:process:txCachePath" );
 
 const InternedString g_surfaceAttributeName( "moonray:surface" );
 const InternedString g_mtlxSurfaceAttributeName( "mtlx:surface" );
@@ -237,16 +240,16 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 	public :
 
 		// Called with the renderer's lock held.
-		MoonRayAttributes( const CompoundObject *attributes, rdl2::SceneContext &context, ShaderCache &shaderCache )
+		MoonRayAttributes( const CompoundObject *attributes, rdl2::SceneContext &context, ShaderCache &shaderCache, TextureCache *textureCache )
 		{
 			for( const auto &name : g_surfaceAttributeNames )
 			{
-				if( ( m_surface = convertNetwork( attributes, name, context, shaderCache ) ) )
+				if( ( m_surface = convertNetwork( attributes, name, context, shaderCache, textureCache ) ) )
 				{
 					break;
 				}
 			}
-			m_displacement = convertNetwork( attributes, g_displacementAttributeName, context, shaderCache );
+			m_displacement = convertNetwork( attributes, g_displacementAttributeName, context, shaderCache, textureCache );
 
 			if( auto n = attributes->member<const ShaderNetwork>( g_lightAttributeName ) )
 			{
@@ -349,7 +352,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 
 	private :
 
-		static rdl2::SceneObject *convertNetwork( const CompoundObject *attributes, const InternedString &name, rdl2::SceneContext &context, ShaderCache &shaderCache )
+		static rdl2::SceneObject *convertNetwork( const CompoundObject *attributes, const InternedString &name, rdl2::SceneContext &context, ShaderCache &shaderCache, TextureCache *textureCache )
 		{
 			auto network = attributes->member<const ShaderNetwork>( name );
 			if( !network || !network->getOutput() )
@@ -367,12 +370,12 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 			{
 				if( ConstShaderNetworkPtr converted = MaterialXAlgo::convert( network ) )
 				{
-					result = ShaderNetworkAlgo::convert( converted.get(), "shader:" + h.toString(), context );
+					result = ShaderNetworkAlgo::convert( converted.get(), "shader:" + h.toString(), context, textureCache );
 				}
 			}
 			else
 			{
-				result = ShaderNetworkAlgo::convert( ShaderNetworkAlgo::convertUSDShaders( network ).get(), "shader:" + h.toString(), context );
+				result = ShaderNetworkAlgo::convert( ShaderNetworkAlgo::convertUSDShaders( network ).get(), "shader:" + h.toString(), context, textureCache );
 			}
 			shaderCache[h] = result;
 			return result;
@@ -956,6 +959,19 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				return;
 			}
 
+			if( name == g_autoTxOptionName )
+			{
+				auto d = value ? reportedCast<const BoolData>( value, "option", name ) : nullptr;
+				m_textureCache.setEnabled( d ? d->readable() : true );
+				return;
+			}
+			if( name == g_txCachePathOptionName )
+			{
+				auto d = value ? reportedCast<const StringData>( value, "option", name ) : nullptr;
+				m_textureCache.setDirectory( d ? d->readable() : "" );
+				return;
+			}
+
 			if( name == g_frameOptionName || startsWith( name.string(), g_moonRayPrefix ) )
 			{
 				if( value )
@@ -991,7 +1007,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		{
 			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
 			std::lock_guard<std::mutex> lock( m_mutex );
-			return new MoonRayAttributes( attributes, m_context, m_shaderCache );
+			return new MoonRayAttributes( attributes, m_context, m_shaderCache, textureCache() );
 		}
 
 		ObjectInterfacePtr camera( const std::string &name, const CameraSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
@@ -1036,7 +1052,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			{
 				rdl2::SceneObject::UpdateGuard guard( object );
-				ShaderNetworkAlgo::setParameters( object, shader );
+				ShaderNetworkAlgo::setParameters( object, shader, textureCache() );
 				if( moonRayAttributes->lightMuted() )
 				{
 					object->set( "on", false );
@@ -1097,6 +1113,12 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			buildScene();
 
+			if( m_renderType != SceneDescription )
+			{
+				// Converts the textures used for the first time, in parallel.
+				m_textureCache.resolve();
+			}
+
 			if( m_renderType == SceneDescription )
 			{
 				rdl2::writeSceneToFile( m_context, m_fileName, /* deltaEncoding = */ false, /* skipDefaults = */ true );
@@ -1124,6 +1146,13 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				msg( Msg::Warning, g_context, fmt::format( "Unknown command \"{}\"", name.string() ) );
 			}
 			return nullptr;
+		}
+
+		// Scene descriptions keep the authored texture paths : the `.tx`
+		// cache is for our own renders.
+		TextureCache *textureCache()
+		{
+			return m_renderType == SceneDescription ? nullptr : &m_textureCache;
 		}
 
 		// Used by MoonRayObject.
@@ -1870,6 +1899,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		vector<std::unique_ptr<LightEntry>> m_lights;
 		vector<std::unique_ptr<GeometryEntry>> m_geometry;
 		ShaderCache m_shaderCache;
+		TextureCache m_textureCache;
 		bool m_membershipChanged = true;
 
 		// What the sets and layer hold.

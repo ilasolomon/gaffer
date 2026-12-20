@@ -1502,6 +1502,8 @@ libraries = {
 				# Arras client, for interactive renders shown in Gaffer.
 				"sdk", "client_api", "client_local", "client_receiver", "mcrt_messages", "message_api",
 				"arras4_log", "jsoncpp", "IECoreImage$CORTEX_LIB_SUFFIX",
+				# `.tx` texture cache.
+				"OpenImageIO$OIIO_LIB_SUFFIX", "OpenImageIO_Util$OIIO_LIB_SUFFIX",
 			],
 			"LINKFLAGS" : [ "-Wl,-rpath,$MOONRAY_ROOT/lib" ],
 		},

@@ -76,3 +76,31 @@ with IECore.IgnoredExceptions( ImportError ) :
 	Gaffer.Metadata.registerValue( "option:moonray:process:threads", "label", "Threads" )
 	Gaffer.Metadata.registerValue( "option:moonray:process:threads", "description", "The number of render threads. 0 uses all cores." )
 	Gaffer.Metadata.registerValue( "option:moonray:process:threads", "layout:section", "Process" )
+
+	Gaffer.Metadata.registerValue( "option:moonray:process:autoTx", "defaultValue", True )
+	Gaffer.Metadata.registerValue( "option:moonray:process:autoTx", "label", "Make .tx Textures" )
+	Gaffer.Metadata.registerValue(
+		"option:moonray:process:autoTx", "description",
+		"""
+		Gives MoonRay tiled, MIP-mapped `.tx` copies of the image textures it reads (as `maketx --oiio`
+		makes them), made before rendering in the cache directory below and remade when a source file
+		changes. Untiled textures without MIP maps, such as PNGs and JPEGs, make MoonRay's texture reads
+		very slow. The scene and its shaders keep their own paths : only the paths given to MoonRay change.
+		Textures that are already tiled and MIP-mapped are used as they are.
+		"""
+	)
+	Gaffer.Metadata.registerValue( "option:moonray:process:autoTx", "layout:section", "Process" )
+
+	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "defaultValue", "" )
+	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "label", ".tx Cache Directory" )
+	Gaffer.Metadata.registerValue(
+		"option:moonray:process:txCachePath", "description",
+		"""
+		Where the `.tx` textures are made, under each source's absolute path. Empty uses
+		`$GAFFERMOONRAY_TX_CACHE`, or `~/.cache/gaffermoonray/tx`. MoonRay must be able to read it
+		(it runs in the distrobox, which shares the home directory).
+		"""
+	)
+	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "layout:section", "Process" )
+	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "plugValueWidget:type", "GafferUI.PathPlugValueWidget" )
+	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "path:leaf", False )
