@@ -40,6 +40,8 @@ import pathlib
 import sys
 import unittest
 
+import IECore
+
 import Gaffer
 import GafferUI
 
@@ -220,8 +222,7 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 					self.assertIn( name, names )
 				for name in [ "albedo_1001.png", "color.1001.png", "metal_1021.exr", "frame_<UDIM>.exr", "tex<UDIM>.exr" ] :
 					self.assertNotIn( name, names )
-				if not includeSequences :
-					self.assertEqual( names, sorted( udims + notUDIMs ) )
+				self.assertEqual( names, sorted( udims + notUDIMs ) )
 
 				udimPath = [ c for c in widget.pathListingWidget().getPath().children() if c[-1] == "albedo_<UDIM>.png" ][0]
 				self.assertTrue( udimPath.isValid() )
@@ -242,18 +243,29 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 			( directory / "beauty.{:04d}.exr".format( frame ) ).write_bytes( b"x" * frame )
 		for frame in ( 1001, 1002 ) :
 			( directory / "plate_{}.dpx".format( frame ) ).write_bytes( b"x" )
-		# Not sequences : a single frame, and version numbers.
+		# Not sequences : a single frame, version numbers, and a number
+		# that isn't a frame number.
 		( directory / "single.0001.exr" ).write_bytes( b"x" )
 		( directory / "shot_v001.gfr" ).write_bytes( b"x" )
 		( directory / "shot_v002.gfr" ).write_bytes( b"x" )
+		( directory / "rock_A1_normal.png" ).write_bytes( b"x" )
 		( directory / "notes.txt" ).write_bytes( b"x" )
 
-		notSequences = [ "notes.txt", "shot_v001.gfr", "shot_v002.gfr", "single.0001.exr" ]
+		notSequences = [ "notes.txt", "rock_A1_normal.png", "shot_v001.gfr", "shot_v002.gfr", "single.0001.exr" ]
+		frames = [ "beauty.0001.exr", "beauty.0002.exr", "beauty.0003.exr", "beauty.0007.exr", "plate_1001.dpx", "plate_1002.dpx" ]
 
-		# Without sequences in the path, as in Gaffer's Open dialogue.
-		path = Gaffer.FileSystemPath( directory )
-		path.setFilter( Gaffer.FileSystemPath.createStandardFilter() )
+		# With sequences in the path, as in an ImageReader's file browser.
+		path = Gaffer.FileSystemPath( directory, includeSequences = True )
+		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( includeSequenceFilter = True ) )
 		widget = GafferUI.PathChooserWidget( path )
+		self.assertTrue( widget._PathChooserWidget__sequenceSwitch.getVisible() )
+
+		# "Group sequences" replaces the standard "Show sequences" filter, which lists
+		# frames rather than sequences, so it doesn't turn `rock_A1_normal.png`
+		# into a one frame sequence.
+		sequenceFilter = [ f for f in path.getFilter().getFilters() if isinstance( f, Gaffer.FileSequencePathFilter ) ][0]
+		self.assertTrue( sequenceFilter.getEnabled() )
+		self.assertEqual( sequenceFilter.getMode(), Gaffer.FileSequencePathFilter.Keep.Verbose )
 
 		self.__setGrouping( widget, False, True )
 		self.assertEqual( self.__listedNames( widget ), sorted( [ "beauty.####.exr", "plate_#.dpx" ] + notSequences ) )
@@ -264,26 +276,36 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 		self.assertEqual( sequence.property( "fileSystem:frameRange" ), "1-3,7" )
 		self.assertEqual( sequence.property( "fileSystem:size" ), 1 + 2 + 3 + 7 )
 
+		# A sequence can be chosen.
+		widget.pathListingWidget().setSelection( IECore.PathMatcher( [ str( sequence ) ] ) )
+		self.assertEqual( widget.getPath()[-1], "beauty.####.exr" )
+		self.assertTrue( widget.getPath().isValid() )
+
 		# UDIM grouping comes first, for names that suit it.
 		self.__setGrouping( widget, True, True )
 		self.assertIn( "plate_<UDIM>.dpx", self.__listedNames( widget ) )
 		self.assertIn( "beauty.####.exr", self.__listedNames( widget ) )
 
 		self.__setGrouping( widget, False, False )
-		self.assertEqual( len( self.__listedNames( widget ) ), 10 )
+		self.assertEqual( self.__listedNames( widget ), sorted( frames + notSequences ) )
 
-		# With sequences in the path, and the "Show sequences" filter off, so that
-		# the path lists both frames and sequences : each sequence is listed once.
-		path = Gaffer.FileSystemPath( directory, includeSequences = True )
-		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( includeSequenceFilter = True ) )
-		sequenceFilter = [ f for f in path.getFilter().getFilters() if isinstance( f, Gaffer.FileSequencePathFilter ) ][0]
-		sequenceFilter.setEnabled( False )
+		# Without sequences in the path, as in Gaffer's Open dialogue or a texture's
+		# file browser, a sequence couldn't be chosen. So frames aren't grouped, and
+		# the switch is hidden.
+		path = Gaffer.FileSystemPath( directory )
+		path.setFilter( Gaffer.FileSystemPath.createStandardFilter() )
 		widget = GafferUI.PathChooserWidget( path )
+		self.assertFalse( widget._PathChooserWidget__sequenceSwitch.getVisible() )
 
 		self.__setGrouping( widget, False, True )
-		names = self.__listedNames( widget )
-		self.assertEqual( names.count( "beauty.####.exr" ), 1 )
-		self.assertNotIn( "beauty.0001.exr", names )
+		self.assertEqual( self.__listedNames( widget ), sorted( frames + notSequences ) )
+
+		# The switch comes back with a path that includes sequences.
+		path = Gaffer.FileSystemPath( directory, includeSequences = True )
+		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( includeSequenceFilter = True ) )
+		widget.setPath( path )
+		self.assertTrue( widget._PathChooserWidget__sequenceSwitch.getVisible() )
+		self.assertIn( "beauty.####.exr", self.__listedNames( widget ) )
 
 	def testFilterSwitches( self ) :
 
@@ -296,11 +318,12 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 		widget = GafferUI.PathChooserWidget( path )
 
 		# The on/off filters are switches in the top row, before the grouping switches.
+		# "Show sequences" isn't one of them, as "Group sequences" takes its place.
 		row = widget._PathChooserWidget__groupingRow._qtWidget()
 		switches = [ c for c in row.findChildren( QtWidgets.QCheckBox ) ]
 		self.assertEqual(
 			[ c.text() for c in switches ],
-			[ "Show only .gfr files", "Show sequences", "Show hidden files", "Group UDIMs", "Group sequences" ]
+			[ "Show only .gfr files", "Show hidden files", "Group UDIMs", "Group sequences" ]
 		)
 		for c in switches :
 			self.assertEqual( c.property( "gafferDisplayMode" ), "Switch" )

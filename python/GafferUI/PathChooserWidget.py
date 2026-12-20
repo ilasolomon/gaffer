@@ -311,6 +311,17 @@ class PathChooserWidget( GafferUI.Widget ) :
 		if self.__filter is not None and self.__filter.isSame( newFilter ) :
 			return
 
+		# For file system paths, "Group sequences" takes the place of the standard
+		# "Show sequences" filter. That filter's Concise mode would also turn single
+		# numbered files, such as `rock_A1_normal.png`, into one frame sequences
+		# (`rock_A#_normal.png`), so we set it to list the frames instead, and leave
+		# the grouping to our own filter, which needs at least two frames.
+		if isinstance( self.__path, Gaffer.FileSystemPath ) :
+			with Gaffer.Signals.BlockedConnection( ( self.__pathChangedConnection, self.__dirPathChangedConnection, self.__listingPathChangedConnection ) ) :
+				for f in _fileSequenceFilters( newFilter ) :
+					f.setEnabled( True )
+					f.setMode( Gaffer.FileSequencePathFilter.Keep.Verbose )
+
 		# update the directory path filter to include
 		# the new filter, but with the additional removal
 		# of leaf paths. block the signal because otherwise
@@ -336,6 +347,8 @@ class PathChooserWidget( GafferUI.Widget ) :
 		if isinstance( self.__path, Gaffer.FileSystemPath ) and isinstance( newFilter, Gaffer.CompoundPathFilter ) :
 			otherWidgets = []
 			for f in newFilter.getFilters() :
+				if isinstance( f, Gaffer.FileSequencePathFilter ) :
+					continue
 				widget = GafferUI.PathFilterWidget.create( f )
 				if widget is None :
 					continue
@@ -497,6 +510,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 
 		isFileSystem = isinstance( self.__path, Gaffer.FileSystemPath )
 		self.__groupingRow.setVisible( isFileSystem )
+		self.__sequenceSwitch.setVisible( self.__sequencesAllowed() )
 
 		pathFilter = self.__path.getFilter()
 		if isFileSystem :
@@ -506,6 +520,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 			)
 
 		with Gaffer.Signals.BlockedConnection( getattr( self, "_PathChooserWidget__listingPathChangedConnection", () ) ) :
+			self.__updateSequenceFilter()
 			self.__listingPath.setFilter( pathFilter )
 
 	def __udimSwitchChanged( self, switch ) :
@@ -516,7 +531,21 @@ class PathChooserWidget( GafferUI.Widget ) :
 	def __sequenceSwitchChanged( self, switch ) :
 
 		PathChooserWidget.__groupSequences = switch.getState()
-		self.__sequenceFilter.setEnabled( switch.getState() )
+		self.__updateSequenceFilter()
+
+	## Sequences can only be chosen if the path includes them. Otherwise a sequence
+	# would be an invalid path, so we don't group frames into sequences at all, and
+	# hide the switch.
+	def __sequencesAllowed( self ) :
+
+		path = getattr( self, "_PathChooserWidget__path", None )
+		return isinstance( path, Gaffer.FileSystemPath ) and path.getIncludeSequences()
+
+	def __updateSequenceFilter( self ) :
+
+		enabled = self.__sequenceSwitch.getState() and self.__sequencesAllowed()
+		if self.__sequenceFilter.getEnabled() != enabled :
+			self.__sequenceFilter.setEnabled( enabled )
 
 	# Places
 	# ======
@@ -682,6 +711,17 @@ def _isSearchFilter( pathFilter ) :
 		return pathFilter.userData()["UI"]["editable"].value
 
 	return False
+
+## Returns the FileSequencePathFilters in `pathFilter`, which may be one
+# itself, or a CompoundPathFilter holding them.
+def _fileSequenceFilters( pathFilter ) :
+
+	if isinstance( pathFilter, Gaffer.FileSequencePathFilter ) :
+		return [ pathFilter ]
+	elif isinstance( pathFilter, Gaffer.CompoundPathFilter ) :
+		return [ f for f in pathFilter.getFilters() if isinstance( f, Gaffer.FileSequencePathFilter ) ]
+
+	return []
 
 ## Shows the check boxes of a PathFilterWidget as switches, to match the
 # grouping switches beside them.
