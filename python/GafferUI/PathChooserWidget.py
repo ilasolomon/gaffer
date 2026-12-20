@@ -113,41 +113,41 @@ class PathChooserWidget( GafferUI.Widget ) :
 					self.__editPathButton = GafferUI.Button( image = "editOff.png", hasFrame = False, toolTip = "Type or paste a path" )
 					self.__editPathButton.clickedSignal().connect( Gaffer.WeakMethod( self.__editPathButtonClicked ) )
 
-				# A row of switches, shown for file system paths only : those for the
+				# A row of check boxes, shown for file system paths only : those for the
 				# filters of the path, then those for grouping UDIM tiles and frame
 				# sequences.
 				with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 16, borderWidth = 4 ) as self.__groupingRow :
 
 					GafferUI.Spacer( imath.V2i( 4, 1 ) )
 
-					self.__filterSwitchRow = GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 16 )
+					self.__filterCheckBoxRow = GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 16 )
 
 					with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 16 ) :
 
-						self.__udimSwitch = GafferUI.BoolWidget(
-							"Group UDIMs", displayMode = GafferUI.BoolWidget.DisplayMode.Switch,
+						self.__udimCheckBox = GafferUI.BoolWidget(
+							"Group UDIMs",
 							toolTip = "Shows the tiles of each UDIM texture, named <code>name.1001.ext</code> or "
 								"<code>name_1001.ext</code> with tile numbers from 1001 to 1999, as a single "
 								"<code>name.&lt;UDIM&gt;.ext</code> file. Frame sequences numbered in that range are "
 								"grouped too, so turn this off to choose single frames."
 						)
-						self.__udimSwitch.stateChangedSignal().connect( Gaffer.WeakMethod( self.__udimSwitchChanged ) )
+						self.__udimCheckBox.stateChangedSignal().connect( Gaffer.WeakMethod( self.__udimCheckBoxChanged ) )
 
-						self.__sequenceSwitch = GafferUI.BoolWidget(
-							"Group sequences", displayMode = GafferUI.BoolWidget.DisplayMode.Switch,
+						self.__sequenceCheckBox = GafferUI.BoolWidget(
+							"Group sequences",
 							toolTip = "Shows numbered frames, such as <code>name.0001.ext</code>, <code>name.0002.ext</code> "
 								"and so on, as a single <code>name.####.ext</code> sequence. Turn this off to choose single frames."
 						)
-						self.__sequenceSwitch.stateChangedSignal().connect( Gaffer.WeakMethod( self.__sequenceSwitchChanged ) )
+						self.__sequenceCheckBox.stateChangedSignal().connect( Gaffer.WeakMethod( self.__sequenceCheckBoxChanged ) )
 
 					GafferUI.Spacer( imath.V2i( 1 ), parenting = { "expand" : True } )
 
 				self.__udimFilter = _UDIMPathFilter()
 				self.__udimFilter.setEnabled( PathChooserWidget.__groupUDIMs )
-				self.__udimSwitch.setState( PathChooserWidget.__groupUDIMs )
+				self.__udimCheckBox.setState( PathChooserWidget.__groupUDIMs )
 				self.__sequenceFilter = _SequencePathFilter()
 				self.__sequenceFilter.setEnabled( PathChooserWidget.__groupSequences )
-				self.__sequenceSwitch.setState( PathChooserWidget.__groupSequences )
+				self.__sequenceCheckBox.setState( PathChooserWidget.__groupSequences )
 
 				# Places on the left, then the directory listing and preview. The listing
 				# and preview keep a SplitContainer of their own, because clients such as
@@ -340,10 +340,10 @@ class PathChooserWidget( GafferUI.Widget ) :
 				self.__dirPath.setFilter( Gaffer.LeafPathFilter() )
 
 		# update ui for displaying the filter. For file system paths, the on/off
-		# filters are shown as switches in the row at the top, and only the others,
+		# filters are shown as check boxes in the row at the top, and only the others,
 		# such as the search field, are shown at the bottom.
 		newFilterUI = None
-		switchWidgets = []
+		checkBoxWidgets = []
 		if isinstance( self.__path, Gaffer.FileSystemPath ) and isinstance( newFilter, Gaffer.CompoundPathFilter ) :
 			otherWidgets = []
 			for f in newFilter.getFilters() :
@@ -355,8 +355,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 				if _isSearchFilter( f ) :
 					otherWidgets.append( widget )
 				else :
-					_showAsSwitches( widget )
-					switchWidgets.append( widget )
+					checkBoxWidgets.append( widget )
 			if len( otherWidgets ) == 1 :
 				newFilterUI = otherWidgets[0]
 			elif otherWidgets :
@@ -365,7 +364,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 		elif newFilter is not None :
 			newFilterUI = GafferUI.PathFilterWidget.create( newFilter )
 
-		self.__filterSwitchRow[:] = switchWidgets
+		self.__filterCheckBoxRow[:] = checkBoxWidgets
 
 		self.__filterFrame.setChild( newFilterUI )
 		self.__filterFrame.setVisible( newFilterUI is not None )
@@ -510,7 +509,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 
 		isFileSystem = isinstance( self.__path, Gaffer.FileSystemPath )
 		self.__groupingRow.setVisible( isFileSystem )
-		self.__sequenceSwitch.setVisible( self.__sequencesAllowed() )
+		self.__sequenceCheckBox.setVisible( self.__sequencesAllowed() )
 
 		pathFilter = self.__path.getFilter()
 		if isFileSystem :
@@ -523,19 +522,19 @@ class PathChooserWidget( GafferUI.Widget ) :
 			self.__updateSequenceFilter()
 			self.__listingPath.setFilter( pathFilter )
 
-	def __udimSwitchChanged( self, switch ) :
+	def __udimCheckBoxChanged( self, checkBox ) :
 
-		PathChooserWidget.__groupUDIMs = switch.getState()
-		self.__udimFilter.setEnabled( switch.getState() )
+		PathChooserWidget.__groupUDIMs = checkBox.getState()
+		self.__udimFilter.setEnabled( checkBox.getState() )
 
-	def __sequenceSwitchChanged( self, switch ) :
+	def __sequenceCheckBoxChanged( self, checkBox ) :
 
-		PathChooserWidget.__groupSequences = switch.getState()
+		PathChooserWidget.__groupSequences = checkBox.getState()
 		self.__updateSequenceFilter()
 
 	## Sequences can only be chosen if the path includes them. Otherwise a sequence
 	# would be an invalid path, so we don't group frames into sequences at all, and
-	# hide the switch.
+	# hide the check box.
 	def __sequencesAllowed( self ) :
 
 		path = getattr( self, "_PathChooserWidget__path", None )
@@ -543,7 +542,7 @@ class PathChooserWidget( GafferUI.Widget ) :
 
 	def __updateSequenceFilter( self ) :
 
-		enabled = self.__sequenceSwitch.getState() and self.__sequencesAllowed()
+		enabled = self.__sequenceCheckBox.getState() and self.__sequencesAllowed()
 		if self.__sequenceFilter.getEnabled() != enabled :
 			self.__sequenceFilter.setEnabled( enabled )
 
@@ -698,8 +697,8 @@ class PathChooserWidget( GafferUI.Widget ) :
 		self.__bookmarks.remove( name )
 		self.__updatePlaces()
 
-# Filter switches
-# ===============
+# Filter check boxes
+# ==================
 
 ## Returns True for the search filter made by `FileSystemPath.createStandardFilter()`.
 def _isSearchFilter( pathFilter ) :
@@ -722,19 +721,6 @@ def _fileSequenceFilters( pathFilter ) :
 		return [ f for f in pathFilter.getFilters() if isinstance( f, Gaffer.FileSequencePathFilter ) ]
 
 	return []
-
-## Shows the check boxes of a PathFilterWidget as switches, to match the
-# grouping switches beside them.
-def _showAsSwitches( widget ) :
-
-	checkBoxes = widget._qtWidget().findChildren( QtWidgets.QCheckBox )
-	if isinstance( widget._qtWidget(), QtWidgets.QCheckBox ) :
-		checkBoxes.append( widget._qtWidget() )
-
-	for checkBox in checkBoxes :
-		checkBox.setProperty( "gafferDisplayMode", "Switch" )
-		checkBox.style().unpolish( checkBox )
-		checkBox.style().polish( checkBox )
 
 # UDIM grouping
 # =============

@@ -180,8 +180,8 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 
 	def __setGrouping( self, widget, udims, sequences ) :
 
-		widget._PathChooserWidget__udimSwitch.setState( udims )
-		widget._PathChooserWidget__sequenceSwitch.setState( sequences )
+		widget._PathChooserWidget__udimCheckBox.setState( udims )
+		widget._PathChooserWidget__sequenceCheckBox.setState( sequences )
 
 	def tearDown( self ) :
 
@@ -234,7 +234,7 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 
 		# The choice is remembered for the next chooser.
 		widget = GafferUI.PathChooserWidget( Gaffer.FileSystemPath( directory ) )
-		self.assertFalse( widget._PathChooserWidget__udimSwitch.getState() )
+		self.assertFalse( widget._PathChooserWidget__udimCheckBox.getState() )
 
 	def testSequenceGrouping( self ) :
 
@@ -258,7 +258,7 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 		path = Gaffer.FileSystemPath( directory, includeSequences = True )
 		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( includeSequenceFilter = True ) )
 		widget = GafferUI.PathChooserWidget( path )
-		self.assertTrue( widget._PathChooserWidget__sequenceSwitch.getVisible() )
+		self.assertTrue( widget._PathChooserWidget__sequenceCheckBox.getVisible() )
 
 		# "Group sequences" replaces the standard "Show sequences" filter, which lists
 		# frames rather than sequences, so it doesn't turn `rock_A1_normal.png`
@@ -291,23 +291,23 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 
 		# Without sequences in the path, as in Gaffer's Open dialogue or a texture's
 		# file browser, a sequence couldn't be chosen. So frames aren't grouped, and
-		# the switch is hidden.
+		# the check box is hidden.
 		path = Gaffer.FileSystemPath( directory )
 		path.setFilter( Gaffer.FileSystemPath.createStandardFilter() )
 		widget = GafferUI.PathChooserWidget( path )
-		self.assertFalse( widget._PathChooserWidget__sequenceSwitch.getVisible() )
+		self.assertFalse( widget._PathChooserWidget__sequenceCheckBox.getVisible() )
 
 		self.__setGrouping( widget, False, True )
 		self.assertEqual( self.__listedNames( widget ), sorted( frames + notSequences ) )
 
-		# The switch comes back with a path that includes sequences.
+		# The check box comes back with a path that includes sequences.
 		path = Gaffer.FileSystemPath( directory, includeSequences = True )
 		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( includeSequenceFilter = True ) )
 		widget.setPath( path )
-		self.assertTrue( widget._PathChooserWidget__sequenceSwitch.getVisible() )
+		self.assertTrue( widget._PathChooserWidget__sequenceCheckBox.getVisible() )
 		self.assertIn( "beauty.####.exr", self.__listedNames( widget ) )
 
-	def testFilterSwitches( self ) :
+	def testFilterCheckBoxes( self ) :
 
 		directory = self.temporaryDirectory()
 		( directory / "a.gfr" ).write_bytes( b"x" )
@@ -317,30 +317,32 @@ class PathChooserWidgetTest( GafferUITest.TestCase ) :
 		path.setFilter( Gaffer.FileSystemPath.createStandardFilter( [ "gfr" ], includeSequenceFilter = True ) )
 		widget = GafferUI.PathChooserWidget( path )
 
-		# The on/off filters are switches in the top row, before the grouping switches.
+		# The on/off filters are check boxes in the top row, before the grouping check boxes.
 		# "Show sequences" isn't one of them, as "Group sequences" takes its place.
 		row = widget._PathChooserWidget__groupingRow._qtWidget()
-		switches = [ c for c in row.findChildren( QtWidgets.QCheckBox ) ]
+		checkBoxes = [ c for c in row.findChildren( QtWidgets.QCheckBox ) ]
 		self.assertEqual(
-			[ c.text() for c in switches ],
+			[ c.text() for c in checkBoxes ],
 			[ "Show only .gfr files", "Show hidden files", "Group UDIMs", "Group sequences" ]
 		)
-		for c in switches :
-			self.assertEqual( c.property( "gafferDisplayMode" ), "Switch" )
+		# They're all drawn as plain check boxes, which show their state more clearly
+		# than switches.
+		for c in checkBoxes :
+			self.assertNotEqual( c.property( "gafferDisplayMode" ), "Switch" )
 
 		# Only the search field is left at the bottom.
 		bottom = widget._PathChooserWidget__filterFrame.getChild()
 		self.assertIsInstance( bottom, GafferUI.MatchPatternPathFilterWidget )
 		self.assertEqual( [ c.text() for c in bottom._qtWidget().findChildren( QtWidgets.QCheckBox ) if c.isVisibleTo( bottom._qtWidget() ) ], [] )
 
-		# The switches still control the filters.
+		# The checkBoxes still control the filters.
 		self.assertEqual( self.__listedNames( widget ), [ "a.gfr" ] )
-		switches[0].click()
+		checkBoxes[0].click()
 		self.assertEqual( self.__listedNames( widget ), [ "a.gfr", "b.exr" ] )
 
 		# Paths other than file system paths keep the standard filter UI.
 		widget = GafferUI.PathChooserWidget( Gaffer.DictPath( { "a" : 1 }, "/" ) )
-		self.assertEqual( widget._PathChooserWidget__filterSwitchRow[:], [] )
+		self.assertEqual( widget._PathChooserWidget__filterCheckBoxRow[:], [] )
 
 	def testGroupingOnlyForFileSystemPaths( self ) :
 
