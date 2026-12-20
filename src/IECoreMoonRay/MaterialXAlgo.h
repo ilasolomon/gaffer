@@ -50,6 +50,14 @@ namespace MaterialXAlgo
 /// `DwaBaseMaterial`. Returns null, with a warning, for networks MoonRay can't render.
 IECoreScene::ShaderNetworkPtr convert( const IECoreScene::ShaderNetwork *network );
 
+/// As `convert()`, for curves. MoonRay derives texture filtering widths on curves
+/// from their parametrisation rather than from "uv", so an image looked up with
+/// the curves' uv (one per hair, from the surface it grows on) is filtered over a
+/// large part of the texture. Such images become MoonRay's ImageMap, point sampled,
+/// as its own "hair surface" texture coordinates are. Returns null if the network
+/// has none, for the result of `convert()` to be used.
+IECoreScene::ShaderNetworkPtr convertForCurves( const IECoreScene::ShaderNetwork *network );
+
 } // namespace MaterialXAlgo
 
 } // namespace IECoreMoonRay

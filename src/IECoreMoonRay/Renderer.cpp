@@ -46,6 +46,7 @@
 #include "GafferScene/Private/IECoreScenePreview/Renderer.h"
 
 #include "IECoreScene/Camera.h"
+#include "IECoreScene/CurvesPrimitive.h"
 #include "IECoreScene/Output.h"
 #include "IECoreScene/ShaderNetwork.h"
 
@@ -246,6 +247,10 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 			{
 				if( ( m_surface = convertNetwork( attributes, name, context, shaderCache, textureCache ) ) )
 				{
+					if( startsWith( name.string(), "mtlx:" ) )
+					{
+						m_mtlxSurface = attributes->member<const ShaderNetwork>( name );
+					}
 					break;
 				}
 			}
@@ -317,6 +322,37 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		}
 
 		rdl2::Material *surface() const { return m_surface ? m_surface->asA<rdl2::Material>() : nullptr; }
+
+		// The surface for curves : a variant of a MaterialX surface whose images
+		// are point sampled (see `MaterialXAlgo::convertForCurves()`), or `surface()`.
+		// Called with the lock held.
+		rdl2::Material *curvesSurface( rdl2::SceneContext &context, ShaderCache &shaderCache, TextureCache *textureCache ) const
+		{
+			if( !m_mtlxSurface )
+			{
+				return surface();
+			}
+			if( !m_curvesSurfaceConverted )
+			{
+				IECore::MurmurHash h = m_mtlxSurface->Object::hash();
+				h.append( "curves" );
+				auto it = shaderCache.find( h );
+				if( it != shaderCache.end() )
+				{
+					m_curvesSurface = it->second;
+				}
+				else
+				{
+					if( ConstShaderNetworkPtr converted = MaterialXAlgo::convertForCurves( m_mtlxSurface.get() ) )
+					{
+						m_curvesSurface = ShaderNetworkAlgo::convert( converted.get(), "shader:" + h.toString(), context, textureCache );
+					}
+					shaderCache[h] = m_curvesSurface;
+				}
+				m_curvesSurfaceConverted = true;
+			}
+			return m_curvesSurface ? m_curvesSurface->asA<rdl2::Material>() : surface();
+		}
 		rdl2::Displacement *displacement() const { return m_displacement ? m_displacement->asA<rdl2::Displacement>() : nullptr; }
 		const ShaderNetwork *lightShader() const { return m_lightShader.get(); }
 		/// Applied before the light's transform.
@@ -382,6 +418,9 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		}
 
 		rdl2::SceneObject *m_surface = nullptr;
+		ConstShaderNetworkPtr m_mtlxSurface;
+		mutable rdl2::SceneObject *m_curvesSurface = nullptr;
+		mutable bool m_curvesSurfaceConverted = false;
 		rdl2::SceneObject *m_displacement = nullptr;
 		ConstShaderNetworkPtr m_lightShader;
 		M44f m_lightCorrection;
@@ -863,6 +902,8 @@ struct GeometryEntry
 {
 	rdl2::Geometry *geometry = nullptr;
 	ConstMoonRayAttributesPtr attributes;
+	// Curves get their own variant of MaterialX surfaces.
+	bool curves = false;
 	bool removed = false;
 };
 
@@ -1107,6 +1148,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			m_geometry.push_back( std::make_unique<GeometryEntry>() );
 			GeometryEntry *entry = m_geometry.back().get();
 			entry->geometry = geometry;
+			entry->curves = runTimeCast<const IECoreScene::CurvesPrimitive>( samples[0].get() );
 			entry->attributes = static_cast<const MoonRayAttributes *>( attributes );
 			entry->attributes->apply( geometry );
 			m_membershipChanged = true;
@@ -1301,7 +1343,14 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 					{
 						continue;
 					}
-					rdl2::Material *surface = entry->attributes ? entry->attributes->surface() : nullptr;
+					rdl2::Material *surface = nullptr;
+					if( entry->attributes )
+					{
+						surface = entry->curves ?
+							entry->attributes->curvesSurface( m_context, m_shaderCache, textureCache() ) :
+							entry->attributes->surface()
+						;
+					}
 					layerContents.push_back( {
 						entry->geometry, surface ? surface : defaultMaterial,
 						entry->attributes ? entry->attributes->displacement() : nullptr

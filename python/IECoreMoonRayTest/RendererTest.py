@@ -314,6 +314,78 @@ class RendererTest( GafferTest.TestCase ) :
 		# Shadow rays only see presence when presence shadows are on.
 		self.assertIn( '["enable_presence_shadows"] = true', rdla )
 
+	def testMaterialXCurvesImages( self ) :
+
+		# MoonRay filters textures on curves over their parametrisation, not their
+		# uv : curves get their own material, whose uv images are point-sampled
+		# ImageMaps. Other geometry keeps the MaterialX images.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		material = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ),
+				"texcoord" : IECoreScene.Shader( "ND_texcoord_vector2", "shader" ),
+				"image" : IECoreScene.Shader(
+					"ND_image_color3", "shader",
+					{ "file" : "albedo.png", "file_colorspace" : IECore.InternedStringData( "srgb_texture" ), "uaddressmode" : "clamp", "vaddressmode" : "clamp" }
+				),
+				"roughness" : IECoreScene.Shader( "ND_image_float", "shader", { "file" : "roughness.png" } ),
+				"texcoord1" : IECoreScene.Shader( "ND_texcoord_vector2", "shader", { "index" : 1 } ),
+			},
+			connections = [
+				( ( "texcoord", "out" ), ( "image", "texcoord" ) ),
+				( ( "image", "out" ), ( "surface", "base_color" ) ),
+				( ( "roughness", "out" ), ( "surface", "specular_roughness" ) ),
+				# An image looked up with other texture coordinates is left as it is.
+				( ( "texcoord1", "out" ), ( "roughness", "texcoord" ) ),
+			],
+			output = ( "surface", "out" )
+		)
+		plain = IECoreScene.ShaderNetwork(
+			shaders = { "surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "base" : 0.5 } ) },
+			output = ( "surface", "out" )
+		)
+
+		curves = IECoreScene.CurvesPrimitive( IECore.IntVectorData( [ 2 ] ), IECore.CubicBasisf.linear(), False, IECore.V3fVectorData( [ imath.V3f( 0 ), imath.V3f( 0, 1, 0 ) ] ) )
+		for name, primitive, network in (
+			( "sphere", IECoreScene.SpherePrimitive( 1 ), material ),
+			( "curves", curves, material ),
+			( "plainCurves", curves, plain ),
+		) :
+			renderer.object( "/" + name, primitive, renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : network } ) ) )
+
+		renderer.render()
+		del renderer
+
+		rdla = fileName.read_text()
+
+		def assignment( name ) :
+			return re.search( r'Geometry\("geometry:/{}"\), "", DwaBaseMaterial\("(shader:[0-9a-f]+)/surface"\)'.format( name ), rdla ).group( 1 )
+
+		def block( objectName ) :
+			start = rdla.index( '("{}") {{'.format( objectName ) )
+			return rdla[start:rdla.index( "\n}", start )]
+
+		sphere = assignment( "sphere" )
+		curvesPrefix = assignment( "curves" )
+		self.assertNotEqual( sphere, curvesPrefix )
+		self.assertIn( 'ND_image_color3("{}/image")'.format( sphere ), rdla )
+		self.assertIn( 'ND_image_float("{}/roughness")'.format( sphere ), rdla )
+
+		image = block( curvesPrefix + "/image" )
+		self.assertTrue( rdla[:rdla.index( '("{}/image") {{'.format( curvesPrefix ) )].endswith( "ImageMap" ) )
+		self.assertIn( '["texture"] = "albedo.png"', image )
+		self.assertIn( '["gamma"] = "on"', image )
+		self.assertIn( '["mip_bias"] = -1', image )
+		self.assertIn( '["wrap_around"] = false', image )
+		self.assertIn( 'ND_image_float("{}/roughness")'.format( curvesPrefix ), rdla )
+
+		# Without images, curves share the material.
+		self.assertEqual( rdla.count( 'Geometry("geometry:/plainCurves"), "", DwaBaseMaterial("{}/surface")'.format( assignment( "plainCurves" ) ) ), 1 )
+		self.assertEqual( rdla.count( "DwaBaseMaterial(\"" + assignment( "plainCurves" ) + "/surface\") {" ), 1 )
+
 	def testMaterialXSeparate( self ) :
 
 		# MoonRay has no `separate` classes : each output becomes an `extract`.

@@ -39,6 +39,7 @@
 #include "IECoreScene/ShaderNetworkAlgo.h"
 
 #include "IECore/MessageHandler.h"
+#include "IECore/NullMessageHandler.h"
 #include "IECore/SimpleTypedData.h"
 
 #include "boost/algorithm/string/case_conv.hpp"
@@ -303,6 +304,87 @@ void convertImages( ShaderNetwork *network )
 			image->parameters().erase( it );
 		}
 		network->setShader( handle, std::move( image ) );
+	}
+}
+
+// True if `parameter` is the default texture coordinates : unconnected, or
+// connected to a `texcoord` of index 0.
+bool defaultTexcoord( const ShaderNetwork *network, const InternedString &handle )
+{
+	const ShaderNetwork::Parameter source = network->input( { handle, "texcoord" } );
+	if( !source )
+	{
+		return true;
+	}
+	const Shader *texcoord = network->getShader( source.shader );
+	if( texcoord->getName() != "ND_texcoord_vector2" )
+	{
+		return false;
+	}
+	auto it = texcoord->parameters().find( "index" );
+	return it == texcoord->parameters().end() || floatValue( it->second.get() ) == 0.0f;
+}
+
+// Images that `convertCurveImages()` converts : those looked up with the
+// default texture coordinates, with no other input connected.
+vector<InternedString> curveImages( const ShaderNetwork *network )
+{
+	vector<InternedString> handles;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		const string &name = shader->getName();
+		if( name != "ND_image_color3" && name != "ND_image_vector3" && name != "ND_image_float" )
+		{
+			continue;
+		}
+		bool otherInputs = false;
+		for( const auto &c : network->inputConnections( handle ) )
+		{
+			otherInputs = otherInputs || c.destination.name != "texcoord";
+		}
+		if( !otherInputs && defaultTexcoord( network, handle ) )
+		{
+			handles.push_back( handle );
+		}
+	}
+	return handles;
+}
+
+// For curves : images looked up with the default texture coordinates become
+// point-sampled ImageMaps (see `convertForCurves()`).
+void convertCurveImages( ShaderNetwork *network )
+{
+	const vector<InternedString> handles = curveImages( network );
+
+	for( const auto &handle : handles )
+	{
+		const Shader *image = network->getShader( handle );
+		ShaderPtr imageMap = new Shader( "ImageMap", image->getType() );
+		auto &parameters = imageMap->parameters();
+		auto parameter = [&] ( const char *name ) -> const Data * {
+			auto it = image->parameters().find( name );
+			return it != image->parameters().end() ? runTimeCast<const Data>( it->second.get() ) : nullptr;
+		};
+		if( auto file = parameter( "file" ) )
+		{
+			parameters["texture"] = new StringData( stringValue( file ) );
+		}
+		// `convertImages()` has set the decoding from the file's colour space.
+		auto gamma = runTimeCast<const IntData>( parameter( "gamma" ) );
+		parameters["gamma"] = new IntData( gamma ? gamma->readable() : 0 );
+		// MoonRay scales its filtering widths by one plus the bias : zero, as
+		// ImageMap's "hair surface" texture coordinates are.
+		parameters["mip_bias"] = new FloatData( -1.0f );
+		const string uMode = stringValue( parameter( "uaddressmode" ) );
+		const string vMode = stringValue( parameter( "vaddressmode" ) );
+		const bool clamped = ( uMode == "clamp" || uMode == "constant" ) && ( vMode == "clamp" || vMode == "constant" );
+		parameters["wrap_around"] = new BoolData( !clamped );
+
+		if( const ShaderNetwork::Parameter texcoord = network->input( { handle, "texcoord" } ) )
+		{
+			network->removeConnection( { texcoord, { handle, "texcoord" } } );
+		}
+		network->setShader( handle, std::move( imageMap ) );
 	}
 }
 
@@ -1627,7 +1709,10 @@ void addTransparentShadows( ShaderNetwork *network )
 
 } // namespace
 
-ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
+namespace
+{
+
+ShaderNetworkPtr convertInternal( const ShaderNetwork *network, bool curves )
 {
 	const Shader *output = network->outputShader();
 	if( !output )
@@ -1650,6 +1735,10 @@ ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
 	convertSeparates( result.get() );
 	convertDots( result.get() );
 	convertImages( result.get() );
+	if( curves )
+	{
+		convertCurveImages( result.get() );
+	}
 	removeMissingInputs( result.get() );
 	if( bsdfGraph )
 	{
@@ -1662,4 +1751,22 @@ ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
 	addTransparentShadows( result.get() );
 
 	return result;
+}
+
+} // namespace
+
+ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
+{
+	return convertInternal( network, /* curves = */ false );
+}
+
+ShaderNetworkPtr MaterialXAlgo::convertForCurves( const ShaderNetwork *network )
+{
+	if( curveImages( network ).empty() )
+	{
+		return nullptr;
+	}
+	// `convert()` has reported anything else already.
+	IECore::MessageHandler::Scope scope( new IECore::NullMessageHandler );
+	return convertInternal( network, /* curves = */ true );
 }
