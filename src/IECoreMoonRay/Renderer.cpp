@@ -76,6 +76,8 @@
 
 #include "fmt/format.h"
 
+#include "boost/algorithm/string/predicate.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -328,6 +330,14 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 
 			for( const auto &[name, value] : attributes->members() )
 			{
+				if( boost::starts_with( name.string(), "user:" ) )
+				{
+					if( auto d = runTimeCast<const Data>( value.get() ) )
+					{
+						m_userAttributes.push_back( { name, d } );
+					}
+					continue;
+				}
 				if( !isGeometryAttribute( name ) )
 				{
 					continue;
@@ -424,6 +434,29 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		bool lightMuted() const { return m_lightMuted; }
 		bool lightCastsShadows() const { return m_lightCastsShadows; }
 
+		// `user:` attributes, for shaders. Not part of `hashInstance()` :
+		// instances carry their own (see `applyUserAttributes()`).
+		bool sameUserAttributes( const MoonRayAttributes &other ) const
+		{
+			if( m_userAttributes.size() != other.m_userAttributes.size() )
+			{
+				return false;
+			}
+			for( size_t i = 0; i < m_userAttributes.size(); ++i )
+			{
+				if(
+					m_userAttributes[i].first != other.m_userAttributes[i].first ||
+					!m_userAttributes[i].second->isEqualTo( other.m_userAttributes[i].second.get() )
+				)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		const GeometryAlgo::UserAttributes &userAttributes() const { return m_userAttributes; }
+
 		// Called with the lock held.
 		void apply( rdl2::Geometry *geometry ) const
 		{
@@ -495,6 +528,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		rdl2::Int m_sideType = -1;
 		bool m_automaticInstancing = true;
 		vector<std::pair<string, ConstDataPtr>> m_geometryAttributes;
+		GeometryAlgo::UserAttributes m_userAttributes;
 
 };
 
@@ -1097,6 +1131,9 @@ struct GeometryEntry
 	InstancePrototype *prototype = nullptr;
 	// The prototypes of a point instancer, which `geometry` instances.
 	std::vector<InstancePrototype *> pointPrototypes;
+	// The attributes of each of `pointPrototypes`, for their `user:` attributes,
+	// which their instances carry.
+	std::vector<ConstMoonRayAttributesPtr> pointPrototypeAttributes;
 	// A mesh, curves or points, which are instanced unless the attributes
 	// turn automatic instancing off.
 	bool instanceable = false;
@@ -1445,6 +1482,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				entry->instanceable = true;
 				entry->curves = curves;
 				entry->attributes = moonRayAttributes;
+				applyUserAttributes( entry, moonRayAttributes );
 				m_membershipChanged = true;
 				return new MoonRayObject( this, instancer, entry );
 			}
@@ -1490,6 +1528,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			entry->instanceable = !deforming && canInstance( samples[0].get() );
 			entry->attributes = moonRayAttributes;
 			entry->attributes->apply( geometry );
+			GeometryAlgo::convertUserAttributes( moonRayAttributes->userAttributes(), geometry, m_context );
 			m_membershipChanged = true;
 			return entry;
 		}
@@ -1514,6 +1553,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			// Prototypes MoonRay can share : others are left out, with their points.
 			vector<InstancePrototype *> pointPrototypes;
+			vector<ConstMoonRayAttributesPtr> pointPrototypeAttributes;
 			vector<int> referenceIndices( prototypes.size(), -1 );
 			for( size_t i = 0; i < prototypes.size(); ++i )
 			{
@@ -1538,6 +1578,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				{
 					referenceIndices[i] = pointPrototypes.size();
 					pointPrototypes.push_back( prototype );
+					pointPrototypeAttributes.push_back( static_cast<const MoonRayAttributes *>( prototypes[i].attributes.get() ) );
 				}
 			}
 			if( pointPrototypes.empty() )
@@ -1584,11 +1625,14 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			GeometryAlgo::convertInstanceAttributes( pointInstancer, instancer, m_context );
 			moonRayAttributes->apply( instancer );
 
+
 			m_geometry.push_back( std::make_unique<GeometryEntry>() );
 			GeometryEntry *entry = m_geometry.back().get();
 			entry->geometry = instancer;
 			entry->pointPrototypes = pointPrototypes;
+			entry->pointPrototypeAttributes = pointPrototypeAttributes;
 			entry->attributes = moonRayAttributes;
+			applyUserAttributes( entry, moonRayAttributes );
 			m_membershipChanged = true;
 			return new MoonRayObject( this, instancer, entry );
 		}
@@ -1906,6 +1950,44 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 			rdl2::SceneObject::UpdateGuard guard( entry->geometry );
 			entry->geometry->set( "references", references );
+		}
+
+		// Called by MoonRayObject with the lock held.
+		// `user:` attributes : instances carry them (their prototypes are shared),
+		// a point instancer's from their prototypes', then the instancer's own.
+		void applyUserAttributes( const GeometryEntry *entry, const MoonRayAttributes *attributes )
+		{
+			if( entry->prototype )
+			{
+				GeometryAlgo::convertInstanceUserAttributes( { &attributes->userAttributes() }, entry->geometry, m_context );
+			}
+			else if( !entry->pointPrototypes.empty() )
+			{
+				const rdl2::IntVector &refIndices = entry->geometry->get<rdl2::IntVector>( "ref_indices" );
+				vector<GeometryAlgo::UserAttributes> merged( entry->pointPrototypeAttributes.size() );
+				for( size_t i = 0; i < merged.size(); ++i )
+				{
+					merged[i] = entry->pointPrototypeAttributes[i]->userAttributes();
+					for( const auto &a : attributes->userAttributes() )
+					{
+						if( std::find_if( merged[i].begin(), merged[i].end(), [&a]( const auto &m ) { return m.first == a.first; } ) == merged[i].end() )
+						{
+							merged[i].push_back( a );
+						}
+					}
+				}
+				vector<const GeometryAlgo::UserAttributes *> instances;
+				instances.reserve( refIndices.size() );
+				for( int r : refIndices )
+				{
+					instances.push_back( r >= 0 && r < (int)merged.size() ? &merged[r] : &attributes->userAttributes() );
+				}
+				GeometryAlgo::convertInstanceUserAttributes( instances, entry->geometry, m_context );
+			}
+			else
+			{
+				GeometryAlgo::convertUserAttributes( attributes->userAttributes(), entry->geometry, m_context );
+			}
 		}
 
 		// Called by MoonRayObject with the lock held : true if `attributes`
@@ -3272,6 +3354,10 @@ bool MoonRayObject::attributes( const Renderer::AttributesInterface *attributes 
 	if( !previous || !previous->sameGeometryAttributes( *moonRayAttributes ) )
 	{
 		moonRayAttributes->apply( m_entry->geometry );
+	}
+	if( !previous || !previous->sameUserAttributes( *moonRayAttributes ) )
+	{
+		m_renderer->applyUserAttributes( m_entry, moonRayAttributes );
 	}
 	if( !previous || previous->surface() != moonRayAttributes->surface() || previous->displacement() != moonRayAttributes->displacement() )
 	{

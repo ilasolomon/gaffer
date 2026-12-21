@@ -90,6 +90,10 @@ renders on.
   attribute, read by MaterialX `geompropvalue`, MoonRay's attribute maps and `primvar:` outputs. MoonRay
   keys them by type, so a `geompropvalue` has to match the variable's type (`color3` for colours, `vector3`
   for V3f). Color4f has no MoonRay equivalent and is skipped; spheres take none.
+- `user:` attributes : read by shaders by their full name (`geompropvalue` of `user:myColor`), as in
+  Gaffer's other renderers. Instances share their prototype and carry their own values (MoonRay instancer
+  attributes, one value per instance); a point instancer's points take their prototype's. Single values of
+  the types above.
   Curves' `uv` goes to MoonRay as `uv_list` (per curve, as groomed hair has, per vertex, or constant), so
   textures on hair use the surface's uv rather than MoonRay's along-the-curve parametrisation.
 - With no camera chosen, the scene renders through a default camera, as with Gaffer's other renderers.
@@ -323,7 +327,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 - In MoonRay's viewer : moving its camera doesn't move Gaffer's; geometry edits reload the whole scene,
   which takes a while for large scenes (textures are read again).
 - Not translated yet : crop and overscan,
-  `instanceID` outputs, `header:` output metadata, `user:` attributes read by shaders.
+  `instanceID` outputs, `header:` output metadata.
   Encapsulated Instancers (capsules) render nothing.
 - MaterialX : `generalized_schlick_bsdf` is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
   0.5 mix, from Dwa's metallic model), and Dwa's fuzz is brighter than MaterialX's sheen. MoonRay's noise

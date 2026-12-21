@@ -36,11 +36,16 @@
 
 #pragma once
 
+#include "IECore/Data.h"
+#include "IECore/InternedString.h"
 #include "IECore/Object.h"
 
 #include "IECoreScene/PointInstancer.h"
 
 #include "scene_rdl2/scene/rdl2/rdl2.h"
+
+#include <utility>
+#include <vector>
 
 namespace IECoreMoonRay
 {
@@ -60,6 +65,18 @@ scene_rdl2::rdl2::Geometry *convert( const IECore::Object *object, const std::st
 /// sample, the positions of `end`, the last sample, at MoonRay's second
 /// motion step. Warns and does nothing if they can't be matched.
 void convertMotion( const IECore::Object *end, scene_rdl2::rdl2::Geometry *geometry );
+
+/// `user:` attributes, for shaders to read by name.
+using UserAttributes = std::vector<std::pair<IECore::InternedString, IECore::ConstDataPtr>>;
+
+/// Constant UserData in `geometry`'s `primitive_attributes`. Replaces those of an
+/// earlier call.
+void convertUserAttributes( const UserAttributes &attributes, scene_rdl2::rdl2::Geometry *geometry, scene_rdl2::rdl2::SceneContext &context );
+
+/// For an RdlInstancerGeometry : one value per instance, from `instances` (one
+/// for each, null for none). MoonRay gives shaders an instancer's attributes only
+/// if they have a value for every instance. Replaces those of an earlier call.
+void convertInstanceUserAttributes( const std::vector<const UserAttributes *> &instances, scene_rdl2::rdl2::Geometry *geometry, scene_rdl2::rdl2::SceneContext &context );
 
 /// Lists the point instancer's per-instance attributes in the `primitive_attributes`
 /// of `instancer` (an RdlInstancerGeometry), which gives each instance its value.

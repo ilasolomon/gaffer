@@ -47,6 +47,7 @@
 #include "IECore/SimpleTypedData.h"
 #include "IECore/VectorTypedData.h"
 
+#include <algorithm>
 #include <set>
 
 #include "fmt/format.h"
@@ -249,7 +250,16 @@ bool setUserData( rdl2::SceneObject *userData, const string &name, const Primiti
 
 const std::string g_primitiveVariablePrefix = "primvar:";
 
+void convertPrimitiveVariables( const PrimitiveVariableMap &variables, rdl2::Geometry *geometry, rdl2::SceneContext &context, const std::set<string> &skip, const string &prefix = g_primitiveVariablePrefix );
+
 void convertPrimitiveVariables( const Primitive *primitive, rdl2::Geometry *geometry, rdl2::SceneContext &context, const std::set<string> &skip )
+{
+	convertPrimitiveVariables( primitive->variables, geometry, context, skip );
+}
+
+// UserData objects are named `<prefix><geometry name>:<variable name>`, and
+// each call replaces those with the same prefix.
+void convertPrimitiveVariables( const PrimitiveVariableMap &variables, rdl2::Geometry *geometry, rdl2::SceneContext &context, const std::set<string> &skip, const string &prefix )
 {
 	const rdl2::Attribute *attribute = nullptr;
 	try
@@ -266,7 +276,7 @@ void convertPrimitiveVariables( const Primitive *primitive, rdl2::Geometry *geom
 	const rdl2::AttributeKey<rdl2::SceneObjectVector> key( *attribute );
 
 	// Keep what others listed (the renderer's IDs), drop our previous variables.
-	const string userDataPrefix = g_primitiveVariablePrefix + geometry->getName() + ":";
+	const string userDataPrefix = prefix + geometry->getName() + ":";
 	rdl2::SceneObjectVector userDatas;
 	for( rdl2::SceneObject *o : geometry->get( key ) )
 	{
@@ -276,7 +286,7 @@ void convertPrimitiveVariables( const Primitive *primitive, rdl2::Geometry *geom
 		}
 	}
 
-	for( const auto &[name, primitiveVariable] : primitive->variables )
+	for( const auto &[name, primitiveVariable] : variables )
 	{
 		if( skip.count( name ) || !primitiveVariable.data )
 		{
@@ -577,6 +587,101 @@ void GeometryAlgo::convertMotion( const IECore::Object *end, rdl2::Geometry *geo
 	}
 	rdl2::SceneObject::UpdateGuard guard( geometry );
 	geometry->set( "vertex_list_1", vec3fVector( p->readable() ) );
+}
+
+namespace
+{
+
+// One value per instance, from each instance's attributes : those without
+// `name` (or with another type) get the type's default.
+template<typename DataType, typename VectorDataType>
+DataPtr perInstance( const InternedString &name, const Data *first, const std::vector<const GeometryAlgo::UserAttributes *> &instances )
+{
+	if( !runTimeCast<const DataType>( first ) )
+	{
+		return nullptr;
+	}
+	typename VectorDataType::Ptr result = new VectorDataType;
+	auto &values = result->writable();
+	values.reserve( instances.size() );
+	for( const GeometryAlgo::UserAttributes *attributes : instances )
+	{
+		typename DataType::ValueType value = typename DataType::ValueType();
+		if( attributes )
+		{
+			for( const auto &[n, d] : *attributes )
+			{
+				if( n == name )
+				{
+					if( auto typed = runTimeCast<const DataType>( d.get() ) )
+					{
+						value = typed->readable();
+					}
+					break;
+				}
+			}
+		}
+		values.push_back( value );
+	}
+	return result;
+}
+
+void convertUserAttributes( const PrimitiveVariableMap &variables, rdl2::Geometry *geometry, rdl2::SceneContext &context )
+{
+	rdl2::SceneObject::UpdateGuard guard( geometry );
+	convertPrimitiveVariables( variables, geometry, context, {}, "attribute:" );
+}
+
+} // namespace
+
+void GeometryAlgo::convertUserAttributes( const UserAttributes &attributes, rdl2::Geometry *geometry, rdl2::SceneContext &context )
+{
+	PrimitiveVariableMap variables;
+	for( const auto &[name, data] : attributes )
+	{
+		variables[name] = PrimitiveVariable( PrimitiveVariable::Constant, const_cast<Data *>( data.get() ) );
+	}
+	::convertUserAttributes( variables, geometry, context );
+}
+
+void GeometryAlgo::convertInstanceUserAttributes( const std::vector<const UserAttributes *> &instances, rdl2::Geometry *geometry, rdl2::SceneContext &context )
+{
+	// Every name, typed by its first value.
+	UserAttributes names;
+	for( const UserAttributes *attributes : instances )
+	{
+		if( !attributes )
+		{
+			continue;
+		}
+		for( const auto &[name, data] : *attributes )
+		{
+			if( std::find_if( names.begin(), names.end(), [&name]( const auto &n ) { return n.first == name; } ) == names.end() )
+			{
+				names.push_back( { name, data } );
+			}
+		}
+	}
+
+	PrimitiveVariableMap variables;
+	for( const auto &[name, first] : names )
+	{
+		DataPtr value = perInstance<FloatData, FloatVectorData>( name, first.get(), instances );
+		if( !value ) value = perInstance<IntData, IntVectorData>( name, first.get(), instances );
+		if( !value ) value = perInstance<BoolData, BoolVectorData>( name, first.get(), instances );
+		if( !value ) value = perInstance<StringData, StringVectorData>( name, first.get(), instances );
+		if( !value ) value = perInstance<Color3fData, Color3fVectorData>( name, first.get(), instances );
+		if( !value ) value = perInstance<V3fData, V3fVectorData>( name, first.get(), instances );
+		if( !value ) value = perInstance<V2fData, V2fVectorData>( name, first.get(), instances );
+		if( !value ) value = perInstance<M44fData, M44fVectorData>( name, first.get(), instances );
+		if( !value )
+		{
+			msg( Msg::Debug, g_context, fmt::format( "\"{}\" : attribute \"{}\" has a type MoonRay can't give instances ({})", geometry->getName(), name.string(), first->typeName() ) );
+			continue;
+		}
+		variables[name] = PrimitiveVariable( PrimitiveVariable::Vertex, value );
+	}
+	::convertUserAttributes( variables, geometry, context );
 }
 
 bool GeometryAlgo::canConvert( const IECore::Object *object )

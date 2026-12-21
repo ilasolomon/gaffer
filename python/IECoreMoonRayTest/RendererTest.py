@@ -1506,6 +1506,46 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertNotIn( "light_filters", self.__block( rdla, "light:/unfiltered" ) )
 		self.assertNotIn( "light_filters", self.__block( rdla, "light:/unlinked" ) )
 
+	def testUserAttributes( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		def attributes( colour, instanced = True ) :
+			return renderer.attributes( IECore.CompoundObject( {
+				"user:myColor" : IECore.Color3fData( colour ),
+				"user:myFloat" : IECore.FloatData( colour[0] ),
+				"gaffer:automaticInstancing" : IECore.BoolData( instanced ),
+			} ) )
+
+		mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) )
+		red = renderer.object( "/red", mesh, attributes( imath.Color3f( 1, 0, 0 ) ) )
+		green = renderer.object( "/green", mesh, attributes( imath.Color3f( 0, 1, 0 ) ) )
+		blue = renderer.object( "/blue", mesh, attributes( imath.Color3f( 0, 0, 1 ), instanced = False ) )
+		# An edit : the instance keeps its prototype, and takes the new value.
+		self.assertTrue( green.attributes( attributes( imath.Color3f( 0, 0.5, 0 ) ) ) )
+
+		renderer.render()
+		del red, green, blue
+		del renderer
+
+		rdla = fileName.read_text()
+
+		# Instances share a prototype, and carry their own values, one per instance.
+		self.assertEqual( self.__prototype( rdla, "/red" ), self.__prototype( rdla, "/green" ) )
+		for name, colour in ( ( "/red", "Rgb(1, 0, 0)" ), ( "/green", "Rgb(0, 0.5, 0)" ) ) :
+			block = self.__block( rdla, "geometry:" + name )
+			self.assertIn( 'UserData("attribute:geometry:{}:user:myColor")'.format( name ), block )
+			userData = self.__block( rdla, "attribute:geometry:{}:user:myColor".format( name ) )
+			self.assertIn( '["color_key"] = "user:myColor"', userData )
+			self.assertRegex( userData, r'\["color_values_0"\] = \{\s*' + re.escape( colour ) + r',?\s*\}' )
+		self.assertIn( '["float_key"] = "user:myFloat"', self.__block( rdla, "attribute:geometry:/red:user:myFloat" ) )
+
+		# Not instanced : a constant on the geometry.
+		self.assertIn( 'RdlMeshGeometry("geometry:/blue")', rdla )
+		self.assertIn( 'UserData("attribute:geometry:/blue:user:myColor")', self.__block( rdla, "geometry:/blue" ) )
+		self.assertIn( '["rate"] = "constant"', self.__block( rdla, "attribute:geometry:/blue:user:myColor" ) )
+
 	def testUSDLightExtras( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"

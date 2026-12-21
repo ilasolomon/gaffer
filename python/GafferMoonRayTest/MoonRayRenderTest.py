@@ -64,10 +64,6 @@ class MoonRayRenderTest( GafferSceneTest.RenderTest ) :
 	def testPointInstancerIDOutputs( self ) :
 		pass
 
-	@unittest.skip( "`user:` attributes are not given to shaders yet" )
-	def testPointInstancerPrototypeAttributes( self ) :
-		pass
-
 	@unittest.skip( "`header:` metadata is not written to outputs yet" )
 	def testOutputMetadata( self ) :
 		pass
