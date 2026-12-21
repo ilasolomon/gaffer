@@ -553,6 +553,32 @@ void GeometryAlgo::convertInstanceAttributes( const IECoreScene::PointInstancer 
 	convertPrimitiveVariables( pointInstancer, instancer, context, skip );
 }
 
+void GeometryAlgo::convertMotion( const IECore::Object *end, rdl2::Geometry *geometry )
+{
+	auto primitive = runTimeCast<const Primitive>( end );
+	if( !primitive || runTimeCast<const SpherePrimitive>( end ) )
+	{
+		// Spheres have no points : their transform carries their motion.
+		return;
+	}
+	auto p = primitive->variableData<V3fVectorData>( "P" );
+	if( !p )
+	{
+		return;
+	}
+	const rdl2::Vec3fVector &begin = geometry->get<rdl2::Vec3fVector>( "vertex_list_0" );
+	if( begin.size() != p->readable().size() )
+	{
+		msg( Msg::Warning, g_context, fmt::format(
+			"\"{}\" : motion samples have {} and {} points : deformation blur ignored",
+			geometry->getName(), begin.size(), p->readable().size()
+		) );
+		return;
+	}
+	rdl2::SceneObject::UpdateGuard guard( geometry );
+	geometry->set( "vertex_list_1", vec3fVector( p->readable() ) );
+}
+
 bool GeometryAlgo::canConvert( const IECore::Object *object )
 {
 	return

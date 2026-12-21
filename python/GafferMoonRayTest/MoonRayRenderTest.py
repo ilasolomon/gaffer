@@ -64,10 +64,6 @@ class MoonRayRenderTest( GafferSceneTest.RenderTest ) :
 	def testPointInstancerIDOutputs( self ) :
 		pass
 
-	@unittest.skip( "Motion blur is not translated yet" )
-	def testPointInstancerMotionBlur( self ) :
-		pass
-
 	@unittest.skip( "`user:` attributes are not given to shaders yet" )
 	def testPointInstancerPrototypeAttributes( self ) :
 		pass

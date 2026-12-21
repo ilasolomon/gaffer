@@ -56,6 +56,11 @@ bool canConvert( const IECore::Object *object );
 /// objects. The caller must hold any lock protecting `context`.
 scene_rdl2::rdl2::Geometry *convert( const IECore::Object *object, const std::string &name, scene_rdl2::rdl2::SceneContext &context );
 
+/// Deformation blur : gives `geometry`, converted from the first motion
+/// sample, the positions of `end`, the last sample, at MoonRay's second
+/// motion step. Warns and does nothing if they can't be matched.
+void convertMotion( const IECore::Object *end, scene_rdl2::rdl2::Geometry *geometry );
+
 /// Lists the point instancer's per-instance attributes in the `primitive_attributes`
 /// of `instancer` (an RdlInstancerGeometry), which gives each instance its value.
 void convertInstanceAttributes( const IECoreScene::PointInstancer *pointInstancer, scene_rdl2::rdl2::Geometry *instancer, scene_rdl2::rdl2::SceneContext &context );

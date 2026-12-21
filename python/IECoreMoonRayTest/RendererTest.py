@@ -1391,6 +1391,73 @@ class RendererTest( GafferTest.TestCase ) :
 			self.assertNotIn( '"dof"', block )
 			self.assertNotIn( '"dof_aperture"', block )
 
+	def testMotionBlur( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		renderer.option( "frame", IECore.IntData( 10 ) )
+
+		# Gaffer's camera shutter is absolute; MoonRay's is relative to the frame,
+		# as are its motion steps.
+		camera = IECoreScene.Camera()
+		camera.setShutter( imath.V2f( 9.6, 10.4 ) )
+		renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) )
+		renderer.option( "camera", IECore.StringData( "/camera" ) )
+
+		attributes = renderer.attributes( IECore.CompoundObject() )
+		times = [ 9.6, 10.0, 10.4 ]
+
+		# Deformation : the last sample's points at the second motion step.
+		mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) )
+		moved = mesh.copy()
+		moved["P"] = IECoreScene.PrimitiveVariable(
+			IECoreScene.PrimitiveVariable.Interpolation.Vertex,
+			IECore.V3fVectorData( [ p + imath.V3f( 0, 0, 1 ) for p in mesh["P"].data ] )
+		)
+		deforming = renderer.object( "/deforming", [ mesh, mesh, moved ], times, attributes )
+
+		# Transform : the first and last samples.
+		moving = renderer.object( "/moving", mesh, attributes )
+		moving.transform( [ imath.M44f().translate( imath.V3f( x, 0, 0 ) ) for x in ( 1, 5, 2 ) ], times )
+
+		# Points : velocities from the first sample to the last, in units a
+		# second at 24 fps.
+		pointInstancer = IECoreScene.PointInstancer( 1 )
+		pointInstancer.setPosition( IECore.V3fVectorData( [ imath.V3f( 0 ) ] ) )
+		pointInstancer.setPrototypeIndex( IECore.IntVectorData( [ 0 ] ) )
+		endInstancer = pointInstancer.copy()
+		endInstancer.setPosition( IECore.V3fVectorData( [ imath.V3f( 0, 0.8, 0 ) ] ) )
+		prototype = GafferScene.Private.IECoreScenePreview.Renderer.Prototype( [ mesh ], [], attributes )
+		instancer = renderer.pointInstancer( "/instancer", [ pointInstancer, endInstancer ], [ 9.6, 10.4 ], [ prototype ], attributes )
+
+		renderer.render()
+		del deforming, moving, instancer, attributes
+		del renderer
+
+		rdla = fileName.read_text()
+		def floats( text, attribute ) :
+			value = re.search( r'\["{}"\] = \{{?([^}}\n]*)\}}?,'.format( attribute ), text ).group( 1 )
+			value = value.replace( "Vec3(", "" ).replace( ")", "" )
+			return [ round( float( v ), 4 ) for v in value.split( "," ) ]
+
+		self.assertEqual( floats( rdla, "motion_steps" ), [ -0.4, 0.4 ] )
+		camera = self.__block( rdla, "camera:/camera" )
+		self.assertEqual( floats( camera, "mb_shutter_open" ), [ -0.4 ] )
+		self.assertEqual( floats( camera, "mb_shutter_close" ), [ 0.4 ] )
+
+		block = self.__block( rdla, "geometry:/deforming" )
+		self.assertIn( '["vertex_list_1"] = { Vec3(-1, -1, 1), Vec3(1, -1, 1), Vec3(-1, 1, 1), Vec3(1, 1, 1)}', block )
+		self.assertNotIn( "RdlInstancerGeometry(\"geometry:/deforming\")", rdla )
+
+		self.assertIn(
+			'["node_xform"] = blur(Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1), Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 1))',
+			self.__block( rdla, "geometry:/moving" )
+		)
+
+		block = self.__block( rdla, "geometry:/instancer" )
+		self.assertEqual( [ round( v, 2 ) for v in floats( block, "velocities" ) ], [ 0, 24, 0 ] )
+		self.assertEqual( floats( block, "evaluation_frame" ), [ -0.4 ] )
+
 	def testLightLinking( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"

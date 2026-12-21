@@ -120,6 +120,7 @@ const string g_moonRayPrefix = "moonray:";
 // Options handled by the Renderer itself rather than set on SceneVariables.
 const InternedString g_cameraOptionName( "camera" );
 const InternedString g_frameOptionName( "frame" );
+const InternedString g_fpsOptionName( "moonray:fps" );
 const InternedString g_execModeOptionName( "moonray:process:execMode" );
 
 // RenderOutputs that send `ieDisplay` outputs' AOVs from Arras sessions.
@@ -1150,6 +1151,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			V2i resolution;
 			// Depth of field : the lens radius in world units, 0 for none.
 			float lensRadius = 0.0f;
+			// Absolute, in frames.
+			V2f shutter;
 		};
 
 		MoonRayRenderer( RenderType renderType, const std::string &fileName, const IECore::MessageHandlerPtr &messageHandler )
@@ -1324,7 +1327,9 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			auto moonRayAttributes = static_cast<const MoonRayAttributes *>( attributes );
 			const bool curves = runTimeCast<const IECoreScene::CurvesPrimitive>( samples[0].get() );
 
-			if( moonRayAttributes->automaticInstancing() && canInstance( samples[0].get() ) )
+			// Deforming objects aren't instanced : their prototypes would rarely be shared.
+			const bool deforming = samples.size() > 1;
+			if( moonRayAttributes->automaticInstancing() && !deforming && canInstance( samples[0].get() ) )
 			{
 				InstancePrototype *prototype = acquirePrototype( samples[0].get(), moonRayAttributes, curves );
 				if( !prototype )
@@ -1370,12 +1375,16 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			{
 				return nullptr;
 			}
+			if( deforming )
+			{
+				GeometryAlgo::convertMotion( samples.back().get(), geometry );
+			}
 
 			m_geometry.push_back( std::make_unique<GeometryEntry>() );
 			GeometryEntry *entry = m_geometry.back().get();
 			entry->geometry = geometry;
 			entry->curves = curves;
-			entry->instanceable = canInstance( samples[0].get() );
+			entry->instanceable = !deforming && canInstance( samples[0].get() );
 			entry->attributes = moonRayAttributes;
 			entry->attributes->apply( geometry );
 			m_membershipChanged = true;
@@ -1386,7 +1395,9 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		// One RdlInstancerGeometry, with a transform for each point and an
 		// index into its prototypes, which are shared as automatic instancing's
 		// are. Per-point primitive variables become per-instance attributes.
-		// Motion blur is not supported : the first sample is used.
+		// Motion blur : the instancer's transform moves, and its points move in a
+		// straight line from their first sample's position to their last (see
+		// `instancerMotion()`).
 		ObjectInterfacePtr pointInstancer( const std::string &name, const PointInstancerSamples &samples, const SampleTimes &times, const std::vector<Prototype> &prototypes, const AttributesInterface *attributes ) override
 		{
 			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
@@ -1466,6 +1477,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				instancer->set( "xform_list", xforms );
 				instancer->set( "ref_indices", refIndices );
 				instancer->set( "disable_indices", disabled );
+				instancerMotion( samples, times, xforms, instancer );
 			}
 			GeometryAlgo::convertInstanceAttributes( pointInstancer, instancer, m_context );
 			moonRayAttributes->apply( instancer );
@@ -2078,6 +2090,37 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				}
 			}
 
+			if( camera )
+			{
+				// Motion blur. MoonRay takes two motion samples, at the frame-relative
+				// `motion_steps`, and the camera's shutter in the same units. Gaffer's
+				// samples span its shutter, which the camera carries in absolute frames :
+				// objects give their first and last samples (see `MoonRayObject::transform()`
+				// and `GeometryAlgo::convertMotion()`).
+				float frame = 1.0f;
+				auto frameIt = m_options.find( g_frameOptionName );
+				if( frameIt != m_options.end() )
+				{
+					if( auto frameData = runTimeCast<const IntData>( frameIt->second.get() ) )
+					{
+						frame = frameData->readable();
+					}
+				}
+				const V2f shutter = camera->shutter - V2f( frame );
+				const rdl2::FloatVector motionSteps = { shutter[0], shutter[1] };
+				if( sceneVariables.get( rdl2::SceneVariables::sMotionSteps ) != motionSteps )
+				{
+					rdl2::SceneObject::UpdateGuard guard( &sceneVariables );
+					sceneVariables.set( rdl2::SceneVariables::sMotionSteps, motionSteps );
+				}
+				if( camera->camera->get( rdl2::Camera::sMbShutterOpenKey ) != shutter[0] || camera->camera->get( rdl2::Camera::sMbShutterCloseKey ) != shutter[1] )
+				{
+					rdl2::SceneObject::UpdateGuard guard( camera->camera );
+					camera->camera->set( rdl2::Camera::sMbShutterOpenKey, shutter[0] );
+					camera->camera->set( rdl2::Camera::sMbShutterCloseKey, shutter[1] );
+				}
+			}
+
 			if( camera && camera->lensRadius > 0.0f )
 			{
 				// MoonRay's lens radius is `focal / dof_aperture / 2` millimetres,
@@ -2164,6 +2207,60 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		}
 
 		// Called with `m_mutex` held.
+		float floatOption( const IECore::InternedString &name, float defaultValue ) const
+		{
+			auto it = m_options.find( name );
+			if( it != m_options.end() )
+			{
+				if( auto f = runTimeCast<const FloatData>( it->second.get() ) )
+				{
+					return f->readable();
+				}
+				if( auto i = runTimeCast<const IntData>( it->second.get() ) )
+				{
+					return i->readable();
+				}
+			}
+			return defaultValue;
+		}
+
+		// Point motion for an RdlInstancerGeometry made from the first of `samples`.
+		// MoonRay moves each instance by its `velocities` (units per second, at the
+		// `fps` scene variable) from the `evaluation_frame`, relative to the frame :
+		// the velocities take the points from their first sample's positions to their
+		// last's. Rotation and scale don't blur. Called with `m_mutex` held.
+		void instancerMotion( const PointInstancerSamples &samples, const SampleTimes &times, const rdl2::Mat4dVector &xforms, rdl2::Geometry *instancer )
+		{
+			if( samples.size() < 2 || times.back() <= times.front() )
+			{
+				return;
+			}
+			const IECoreScene::PointInstancer::TransformQuery endQuery( *samples.back() );
+			if( samples.back()->getNumPoints() != xforms.size() )
+			{
+				msg( Msg::Warning, g_context, fmt::format(
+					"\"{}\" : motion samples have {} and {} points : point motion ignored",
+					instancer->getName(), xforms.size(), samples.back()->getNumPoints()
+				) );
+				return;
+			}
+			const float fps = floatOption( g_fpsOptionName, 24.0f );
+			const float scale = fps / ( times.back() - times.front() );
+			rdl2::Vec3fVector velocities;
+			velocities.reserve( xforms.size() );
+			for( size_t i = 0; i < xforms.size(); ++i )
+			{
+				const V3f end = endQuery.transform( i ).translation();
+				const rdl2::Mat4d &begin = xforms[i];
+				velocities.push_back( rdl2::Vec3f(
+					( end.x - begin.vw.x ) * scale, ( end.y - begin.vw.y ) * scale, ( end.z - begin.vw.z ) * scale
+				) );
+			}
+			instancer->set( "velocities", velocities );
+			instancer->set( "evaluation_frame", rdl2::Float( times.front() - floatOption( g_frameOptionName, 1.0f ) ) );
+		}
+
+		// Called with `m_mutex` held.
 		rdl2::SceneObject *createCamera( const std::string &name, const IECoreScene::Camera *camera )
 		{
 			const bool orthographic = camera->getProjection() == "orthographic";
@@ -2204,7 +2301,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				}
 			}
 
-			m_cameras[name] = CameraEntry{ object->asA<rdl2::Camera>(), camera->renderResolution(), lensRadius };
+			m_cameras[name] = CameraEntry{ object->asA<rdl2::Camera>(), camera->renderResolution(), lensRadius, camera->getShutter() };
 			return object;
 		}
 
@@ -2831,8 +2928,18 @@ void MoonRayObject::transform( const Renderer::TransformSamples &samples, const 
 {
 	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
 	rdl2::SceneObject::UpdateGuard guard( m_object );
-	// Motion blur is not supported yet : use the first sample.
-	m_object->set( "node_xform", DataAlgo::convert( m_correction * samples[0] ) );
+	if( samples.size() == 1 )
+	{
+		// Sets both motion steps.
+		m_object->set( "node_xform", DataAlgo::convert( m_correction * samples[0] ) );
+	}
+	else
+	{
+		// MoonRay has two motion steps, at the shutter's open and close (see
+		// `buildScene()`) : the first and last samples. Any between are ignored.
+		m_object->set( "node_xform", DataAlgo::convert( m_correction * samples.front() ), rdl2::TIMESTEP_BEGIN );
+		m_object->set( "node_xform", DataAlgo::convert( m_correction * samples.back() ), rdl2::TIMESTEP_END );
+	}
 }
 
 bool MoonRayObject::attributes( const Renderer::AttributesInterface *attributes )

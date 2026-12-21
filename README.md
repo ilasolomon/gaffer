@@ -169,6 +169,14 @@ scene and in exported USD; the translation happens only inside the backend.
   (`checks/moonray_pointinstancer.py`) : 3.9 s and 1.15 GB peak with the adaptor off, 17.7 s and 1.91 GB
   with it on. Gaffer's own `RenderTest` runs for MoonRay (`GafferMoonRayTest.MoonRayRenderTest`), with
   the features below skipped.
+- **Motion blur** : transform blur (objects, lights, cameras), deformation blur (meshes, curves, points)
+  and point instancer motion. MoonRay has two motion steps : they are put at Gaffer's shutter open and
+  close (`motion_steps` and the camera's `mb_shutter_open` / `mb_shutter_close`, relative to the frame),
+  and objects give their first and last samples, so extra blur segments are ignored and motion between
+  the steps is a straight line (rotations are interpolated as rotations). Deforming objects get
+  `vertex_list_1` and are not automatically instanced. A point instancer's points move by `velocities`
+  from their first positions to their last; their rotation and scale don't blur. Matches Cycles in
+  `checks/moonray_motionblur.py`, and Gaffer's point instancer motion blur test passes.
 - **Depth of field** (`render:depthOfField`, perspective cameras) : the camera's focus distance and a
   lens radius of `0.5 * focalLength * focalLengthWorldScale / fStop` world units, as in Cycles, converted to
   MoonRay's `dof_aperture` with the `moonray:scene_scale` option. Blur matches Cycles pixel for pixel in
@@ -297,7 +305,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
   `primvar:` outputs need a primvar of the type they ask for.
 - In MoonRay's viewer : moving its camera doesn't move Gaffer's; geometry edits reload the whole scene,
   which takes a while for large scenes (textures are read again).
-- Not translated yet : motion blur, light filters, crop and overscan,
+- Not translated yet : light filters, crop and overscan,
   `instanceID` outputs, `header:` output metadata, `user:` attributes read by shaders.
   Encapsulated Instancers (capsules) render nothing.
 - MaterialX : `generalized_schlick_bsdf` is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
@@ -316,7 +324,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
    Arras session.
 4. Production features : AOVs (*done* : LPEs, state and material AOVs, IDs, Cryptomatte), instancing
    (*done* : automatic instancing and point instancers; capsules to do),
-   light linking (*done*), motion blur, volumes, denoising.
+   light linking (*done*), motion blur (*done*), volumes, denoising.
 
 # Gaffer #
 
