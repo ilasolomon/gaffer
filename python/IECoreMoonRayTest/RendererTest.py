@@ -294,8 +294,18 @@ class RendererTest( GafferTest.TestCase ) :
 			className, prefix = assignment( name )
 			self.assertEqual( className, "RaySwitchMaterial" )
 			switch = block( prefix + "/shadowSwitch" )
-			for ray in ( "camera_ray_material", "indirect_mirror_ray_material", "indirect_glossy_ray_material", "indirect_diffuse_ray_material" ) :
-				self.assertIn( '["{}"] = DwaBaseMaterial("{}/surface")'.format( ray, prefix ), switch )
+			self.assertIn( '["camera_ray_material"] = DwaBaseMaterial("{}/surface")'.format( prefix ), switch )
+			# Indirect rays see a copy whose specular lobes take no direct
+			# light : the shadow rays of the vertex before have counted it.
+			for ray in ( "indirect_mirror_ray_material", "indirect_glossy_ray_material", "indirect_diffuse_ray_material" ) :
+				self.assertIn( '["{}"] = DwaBaseMaterial("{}/surfaceIndirect")'.format( ray, prefix ), switch )
+			indirect = block( prefix + "/surfaceIndirect" )
+			self.assertIn( '["specular_lightset"] = LightSet("{}/noDirectLights")'.format( prefix ), indirect )
+			self.assertEqual(
+				re.sub( r'\s*\["specular_lightset"\].*', "", indirect.split( "{", 1 )[1] ),
+				block( prefix + "/surface" ).split( "{", 1 )[1]
+			)
+			self.assertEqual( block( prefix + "/noDirectLights" ).split( "{", 1 )[1].strip(), "" )
 			self.assertIn( '["default_material"] = DwaBaseMaterial("{}/shadowMaterial")'.format( prefix ), switch )
 			shadow = block( prefix + "/shadowMaterial" )
 			if presence == 0.0 :

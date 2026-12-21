@@ -141,8 +141,12 @@ scene and in exported USD; the translation happens only inside the backend.
 - Surface priority : `moonray:surface`, then `mtlx:surface`, then `surface`.
 - **Transparent shadows**, as Arnold and RenderMan do : MoonRay's shadow rays stop at glass, so transmissive
   MaterialX surfaces get a `RaySwitchMaterial` whose shadow-ray material has a presence of
-  `1 - transmission`, and `enable_presence_shadows` is on by default. Camera and indirect rays see the
-  material unchanged. Shadows are untinted (presence is a single value).
+  `1 - transmission`, and `enable_presence_shadows` is on by default. Camera rays see the material
+  unchanged; indirect rays see a copy whose specular lobes take no direct light, because the shadow rays
+  of the path vertex before have already counted the light through it (without that, a dome seen through
+  glass was twice as bright). The copy only works for single Dwa materials : mixes of BSDFs with
+  transmission (`DwaLayerMaterial`, which drops light sets) still count light through them twice.
+  Shadows are untinted (presence is a single value).
 - **Image textures on curves** (fur, hair) : MoonRay works out curves' texture derivatives from the span,
   not from the uv, which blurs images to their average colour. Curves get a variant of the surface where
   `image` nodes on the default texcoord become `ImageMap` shaders with point sampling, as ImageMap's own

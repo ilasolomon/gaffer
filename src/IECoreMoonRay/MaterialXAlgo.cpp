@@ -1874,11 +1874,35 @@ void addTransparentShadows( ShaderNetwork *network )
 		network->addConnection( { presence.source, { shadowHandle, "presence" } } );
 	}
 
+	// MoonRay lights a surface only through the shadow rays it sends from
+	// each path vertex, not when an indirect ray reaches a light. Those rays
+	// now pass through the material, so a vertex in front of it already counts
+	// the light behind it, ignoring refraction; lighting the specular lobes
+	// again where an indirect ray hits the material counts the light twice (a
+	// dome seen through glass was twice as bright). Indirect rays get a copy
+	// whose specular lobes take no direct light. DwaLayerMaterial has no light
+	// sets (blending drops them), so mixes keep the double count.
+	ShaderNetwork::Parameter indirectMaterial = output;
+	if( material->getName() == "DwaBaseMaterial" )
+	{
+		const InternedString lightSetHandle = uniqueHandle( network, "noDirectLights" );
+		network->addShader( lightSetHandle, new Shader( "LightSet", material->getType() ) );
+		const InternedString indirectHandle = uniqueHandle( network, output.shader.string() + "Indirect" );
+		network->addShader( indirectHandle, material->copy() );
+		for( const auto &c : network->inputConnections( output.shader ) )
+		{
+			network->addConnection( { c.source, { indirectHandle, c.destination.name } } );
+		}
+		network->addConnection( { { lightSetHandle, InternedString() }, { indirectHandle, "specular_lightset" } } );
+		indirectMaterial = { indirectHandle, InternedString() };
+	}
+
 	const InternedString switchHandle = uniqueHandle( network, "shadowSwitch" );
 	network->addShader( switchHandle, new Shader( "RaySwitchMaterial", material->getType() ) );
-	for( const char *name : { "camera_ray_material", "indirect_mirror_ray_material", "indirect_glossy_ray_material", "indirect_diffuse_ray_material" } )
+	network->addConnection( { output, { switchHandle, "camera_ray_material" } } );
+	for( const char *name : { "indirect_mirror_ray_material", "indirect_glossy_ray_material", "indirect_diffuse_ray_material" } )
 	{
-		network->addConnection( { output, { switchHandle, name } } );
+		network->addConnection( { indirectMaterial, { switchHandle, name } } );
 	}
 	network->addConnection( { { shadowHandle, InternedString() }, { switchHandle, "default_material" } } );
 	network->setOutput( { switchHandle, InternedString() } );
