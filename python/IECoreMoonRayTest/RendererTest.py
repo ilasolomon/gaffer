@@ -1004,6 +1004,96 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertAlmostEqual( pixel( "Cryptomatte00.G" ), 1, delta = 0.01 )
 		self.assertEqual( pixel( "Cryptomatte00.G", 0 ), 0 )
 
+	def __primitiveVariablesPlane( self ) :
+
+		# Two faces, left and right.
+		mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ), imath.V2i( 2, 1 ) )
+		vertex = IECoreScene.PrimitiveVariable.Interpolation.Vertex
+		mesh["Cd"] = IECoreScene.PrimitiveVariable(
+			vertex, IECore.Color3fVectorData( [ imath.Color3f( 1, 0, 0 ) if p.x < 0.5 else imath.Color3f( 0, 0, 1 ) for p in mesh["P"].data ] )
+		)
+		mesh["f"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.Uniform, IECore.FloatVectorData( [ 0.25, 0.75 ] ) )
+		mesh["fv"] = IECoreScene.PrimitiveVariable(
+			IECoreScene.PrimitiveVariable.Interpolation.FaceVarying,
+			IECore.V3fVectorData( [ imath.V3f( 0.5, 0.25, 0.125 ) ] * mesh.variableSize( IECoreScene.PrimitiveVariable.Interpolation.FaceVarying ) )
+		)
+		mesh["k"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.Constant, IECore.Color3fData( imath.Color3f( 0.1, 0.2, 0.3 ) ) )
+		mesh["c4"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.Constant, IECore.Color4fData( imath.Color4f( 1 ) ) )
+		return mesh
+
+	def testPrimitiveVariables( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		plane = renderer.object( "/plane", self.__primitiveVariablesPlane(), renderer.attributes( IECore.CompoundObject() ) )
+		plane.assignID( 5 )
+		renderer.render()
+		del plane, renderer
+
+		rdla = fileName.read_text()
+		self.assertIn( '["primitive_attributes"] = { UserData("primvar:geometry:/plane:Cd"), UserData("primvar:geometry:/plane:f"), UserData("primvar:geometry:/plane:fv"), UserData("primvar:geometry:/plane:k"), UserData("id:geometry:/plane")}', rdla )
+		for name, key, rate in [ ( "Cd", "color_key", "vertex" ), ( "f", "float_key", "uniform" ), ( "fv", "vec3f_key", "face varying" ), ( "k", "color_key", "constant" ) ] :
+			block = rdla.split( 'UserData("primvar:geometry:/plane:{}") {{'.format( name ) )[1].split( "\n}" )[0]
+			self.assertIn( '["{}"] = "{}",'.format( key, name ), block )
+			self.assertIn( '["rate"] = "{}",'.format( rate ), block )
+		# P and uv go to the mesh itself, and Color4f has no UserData equivalent.
+		self.assertNotIn( "primvar:geometry:/plane:P", rdla )
+		self.assertNotIn( "primvar:geometry:/plane:uv", rdla )
+		self.assertNotIn( "primvar:geometry:/plane:c4", rdla )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testBatchPrimitiveVariables( self ) :
+
+		imageFileName = self.temporaryDirectory() / "test.exr"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "" )
+		renderer.output( "beauty", IECoreScene.Output( str( imageFileName ), "exr", "rgba", {} ) )
+		for name, data in [ ( "Cd", "color primvar:Cd" ), ( "f", "float primvar:f" ), ( "fv", "vector primvar:fv" ), ( "k", "color primvar:k" ) ] :
+			renderer.output( name, IECoreScene.Output( str( imageFileName ), "exr", data, { "filter" : "closest" } ) )
+		renderer.option( "camera", IECore.StringData( "/camera" ) )
+		camera = IECoreScene.Camera()
+		camera.setProjection( "perspective" )
+		camera.setResolution( imath.V2i( 64, 64 ) )
+		renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+			imath.M44f().translate( imath.V3f( 0, 0, 3 ) )
+		)
+
+		# A MaterialX graph reading "Cd".
+		material = IECoreScene.ShaderNetwork(
+			shaders = {
+				"g" : IECoreScene.Shader( "ND_geompropvalue_color3", "osl:shader", { "geomprop" : "Cd" } ),
+				"s" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "osl:surface", { "specular" : 0.0 } ),
+			},
+			connections = [ ( ( "g", "out" ), ( "s", "base_color" ) ) ],
+			output = ( "s", "out" )
+		)
+		plane = renderer.object( "/plane", self.__primitiveVariablesPlane(), renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : material } ) ) )
+		light = renderer.light(
+			"/light", None,
+			renderer.attributes( IECore.CompoundObject( { "moonray:light" : IECoreScene.ShaderNetwork(
+				shaders = { "l" : IECoreScene.Shader( "EnvLight", "moonray:light", {} ) },
+				output = ( "l", "out" )
+			) } ) )
+		)
+		renderer.render()
+		del plane, light, renderer
+
+		image = IECore.Reader.create( str( imageFileName ) ).read()
+		width = image.dataWindow.size().x + 1
+		left = 32 * width + 26
+		right = 32 * width + 38
+
+		self.assertEqual( [ image["Cd." + c][left] for c in "RGB" ], [ 1, 0, 0 ] )
+		self.assertGreater( image["Cd.B"][right], 0.5 ) # Interpolated towards blue.
+		self.assertEqual( image["f"][left], 0.25 )
+		self.assertEqual( image["f"][right], 0.75 )
+		for c, v in zip( "RGB", ( 0.5, 0.25, 0.125 ) ) :
+			self.assertAlmostEqual( image["fv." + c][right], v, places = 5 )
+		self.assertEqual( [ round( image["k." + c][left], 5 ) for c in "RGB" ], [ 0.1, 0.2, 0.3 ] )
+		# The MaterialX graph sees "Cd" : a red left face.
+		self.assertGreater( image["R"][left], 0.5 )
+		self.assertLess( image["B"][left], 0.05 )
+		self.assertGreater( image["B"][right], image["B"][left] )
+
 	def testInteractiveArrasAOVs( self ) :
 
 		def stable( handle, channel ) :

@@ -47,6 +47,8 @@
 #include "IECore/SimpleTypedData.h"
 #include "IECore/VectorTypedData.h"
 
+#include <set>
+
 #include "fmt/format.h"
 
 using namespace std;
@@ -108,6 +110,225 @@ rdl2::Geometry *createGeometry( const string &className, const string &name, rdl
 	return context.createSceneObject( className, name )->asA<rdl2::Geometry>();
 }
 
+
+// Primitive variables other than those MoonRay's geometry takes directly
+// (P, N, uv, width) become primitive attributes : one UserData object each,
+// named `primvar:<geometry name>:<variable name>`, listed in the geometry's
+// `primitive_attributes`. Shaders read them by name (MaterialX geompropvalue,
+// MoonRay's AttributeMap) and outputs as `primvar:<name>`. MoonRay keys them
+// by name and type, so a `geompropvalue` must ask for the variable's own type
+// (a color3 node for Color3f data, a vector3 node for V3f data).
+//
+// UserData `rate` : 1 constant, 3 uniform, 4 vertex, 5 varying, 6 face varying.
+
+template<typename T>
+vector<T> expandedValues( const PrimitiveVariable &primitiveVariable )
+{
+	PrimitiveVariable::IndexedView<T> view( primitiveVariable );
+	vector<T> result;
+	result.reserve( view.size() );
+	for( const auto &x : view )
+	{
+		result.push_back( x );
+	}
+	return result;
+}
+
+// Fills `userData` from `primitiveVariable`, returning false for types
+// UserData has no slot for (`convertPrimitiveVariables()` skips those first).
+bool setUserData( rdl2::SceneObject *userData, const string &name, const PrimitiveVariable &primitiveVariable )
+{
+	const Data *data = primitiveVariable.data.get();
+	switch( data->typeId() )
+	{
+		case FloatDataTypeId :
+			userData->set( "float_key", name );
+			userData->set( "float_values_0", rdl2::FloatVector( { static_cast<const FloatData *>( data )->readable() } ) );
+			return true;
+		case FloatVectorDataTypeId : {
+			const vector<float> v = expandedValues<float>( primitiveVariable );
+			userData->set( "float_key", name );
+			userData->set( "float_values_0", rdl2::FloatVector( v.begin(), v.end() ) );
+			return true;
+		}
+		case IntDataTypeId :
+			userData->set( "int_key", name );
+			userData->set( "int_values", rdl2::IntVector( { static_cast<const IntData *>( data )->readable() } ) );
+			return true;
+		case IntVectorDataTypeId : {
+			const vector<int> v = expandedValues<int>( primitiveVariable );
+			userData->set( "int_key", name );
+			userData->set( "int_values", rdl2::IntVector( v.begin(), v.end() ) );
+			return true;
+		}
+		case BoolDataTypeId :
+			userData->set( "bool_key", name );
+			userData->set( "bool_values", rdl2::BoolVector( { static_cast<const BoolData *>( data )->readable() } ) );
+			return true;
+		case BoolVectorDataTypeId : {
+			const vector<bool> &v = static_cast<const BoolVectorData *>( data )->readable();
+			if( primitiveVariable.indices )
+			{
+				return false;
+			}
+			userData->set( "bool_key", name );
+			userData->set( "bool_values", rdl2::BoolVector( v.begin(), v.end() ) );
+			return true;
+		}
+		case StringDataTypeId :
+			userData->set( "string_key", name );
+			userData->set( "string_values", rdl2::StringVector( { static_cast<const StringData *>( data )->readable() } ) );
+			return true;
+		case StringVectorDataTypeId : {
+			const vector<string> v = expandedValues<string>( primitiveVariable );
+			userData->set( "string_key", name );
+			userData->set( "string_values", rdl2::StringVector( v.begin(), v.end() ) );
+			return true;
+		}
+		case Color3fDataTypeId :
+		case Color3fVectorDataTypeId : {
+			const vector<Color3f> v = data->typeId() == Color3fDataTypeId ?
+				vector<Color3f>( { static_cast<const Color3fData *>( data )->readable() } ) :
+				expandedValues<Color3f>( primitiveVariable );
+			rdl2::RgbVector values;
+			values.reserve( v.size() );
+			for( const auto &c : v )
+			{
+				values.push_back( rdl2::Rgb( c[0], c[1], c[2] ) );
+			}
+			userData->set( "color_key", name );
+			userData->set( "color_values_0", values );
+			return true;
+		}
+		case V3fDataTypeId :
+		case V3fVectorDataTypeId : {
+			const vector<V3f> v = data->typeId() == V3fDataTypeId ?
+				vector<V3f>( { static_cast<const V3fData *>( data )->readable() } ) :
+				expandedValues<V3f>( primitiveVariable );
+			userData->set( "vec3f_key", name );
+			userData->set( "vec3f_values_0", vec3fVector( v ) );
+			return true;
+		}
+		case V2fDataTypeId :
+		case V2fVectorDataTypeId : {
+			const vector<V2f> v = data->typeId() == V2fDataTypeId ?
+				vector<V2f>( { static_cast<const V2fData *>( data )->readable() } ) :
+				expandedValues<V2f>( primitiveVariable );
+			rdl2::Vec2fVector values;
+			values.reserve( v.size() );
+			for( const auto &x : v )
+			{
+				values.push_back( rdl2::Vec2f( x[0], x[1] ) );
+			}
+			userData->set( "vec2f_key", name );
+			userData->set( "vec2f_values_0", values );
+			return true;
+		}
+		case M44fDataTypeId :
+		case M44fVectorDataTypeId : {
+			const vector<M44f> v = data->typeId() == M44fDataTypeId ?
+				vector<M44f>( { static_cast<const M44fData *>( data )->readable() } ) :
+				expandedValues<M44f>( primitiveVariable );
+			rdl2::Mat4fVector values;
+			values.reserve( v.size() );
+			for( const auto &m : v )
+			{
+				values.push_back( rdl2::Mat4f(
+					m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3],
+					m[2][0], m[2][1], m[2][2], m[2][3], m[3][0], m[3][1], m[3][2], m[3][3]
+				) );
+			}
+			userData->set( "mat4f_key", name );
+			userData->set( "mat4f_values_0", values );
+			return true;
+		}
+		default :
+			return false;
+	}
+}
+
+const std::string g_primitiveVariablePrefix = "primvar:";
+
+void convertPrimitiveVariables( const Primitive *primitive, rdl2::Geometry *geometry, rdl2::SceneContext &context, const std::set<string> &skip )
+{
+	const rdl2::Attribute *attribute = nullptr;
+	try
+	{
+		attribute = geometry->getSceneClass().getAttribute( "primitive_attributes" );
+	}
+	catch( ... )
+	{
+	}
+	if( !attribute || attribute->getType() != rdl2::TYPE_SCENE_OBJECT_VECTOR )
+	{
+		return;
+	}
+	const rdl2::AttributeKey<rdl2::SceneObjectVector> key( *attribute );
+
+	// Keep what others listed (the renderer's IDs), drop our previous variables.
+	const string userDataPrefix = g_primitiveVariablePrefix + geometry->getName() + ":";
+	rdl2::SceneObjectVector userDatas;
+	for( rdl2::SceneObject *o : geometry->get( key ) )
+	{
+		if( o->getName().compare( 0, userDataPrefix.size(), userDataPrefix ) )
+		{
+			userDatas.push_back( o );
+		}
+	}
+
+	for( const auto &[name, primitiveVariable] : primitive->variables )
+	{
+		if( skip.count( name ) || !primitiveVariable.data )
+		{
+			continue;
+		}
+
+		rdl2::Int rate = 0;
+		switch( primitiveVariable.interpolation )
+		{
+			case PrimitiveVariable::Constant : rate = 1; break;
+			case PrimitiveVariable::Uniform : rate = 3; break;
+			case PrimitiveVariable::Vertex : rate = 4; break;
+			case PrimitiveVariable::Varying : rate = 5; break;
+			case PrimitiveVariable::FaceVarying : rate = 6; break;
+			default : continue;
+		}
+
+		const IECore::TypeId type = primitiveVariable.data->typeId();
+		if(
+			type == Color4fDataTypeId || type == Color4fVectorDataTypeId ||
+			( type == BoolVectorDataTypeId && primitiveVariable.indices ) ||
+			!(
+				type == FloatDataTypeId || type == FloatVectorDataTypeId || type == IntDataTypeId || type == IntVectorDataTypeId ||
+				type == BoolDataTypeId || type == BoolVectorDataTypeId || type == StringDataTypeId || type == StringVectorDataTypeId ||
+				type == Color3fDataTypeId || type == Color3fVectorDataTypeId || type == V3fDataTypeId || type == V3fVectorDataTypeId ||
+				type == V2fDataTypeId || type == V2fVectorDataTypeId || type == M44fDataTypeId || type == M44fVectorDataTypeId
+			)
+		)
+		{
+			msg( Msg::Debug, g_context, fmt::format( "\"{}\" : primitive variable \"{}\" has a type MoonRay can't take ({})", geometry->getName(), name, primitiveVariable.data->typeName() ) );
+			continue;
+		}
+
+		const string userDataName = userDataPrefix + name;
+		rdl2::SceneObject *userData = context.sceneObjectExists( userDataName ) ?
+			context.getSceneObject( userDataName ) :
+			context.createSceneObject( "UserData", userDataName );
+		rdl2::SceneObject::UpdateGuard guard( userData );
+		// Clear what an earlier conversion (maybe of another type) set.
+		const rdl2::SceneClass &userDataClass = userData->getSceneClass();
+		for( auto it = userDataClass.beginAttributes(); it != userDataClass.endAttributes(); ++it )
+		{
+			userData->resetToDefault( *it );
+		}
+		setUserData( userData, name, primitiveVariable );
+		userData->set( "rate", rate );
+		userDatas.push_back( userData );
+	}
+
+	geometry->set( key, userDatas );
+}
+
 rdl2::Geometry *convertMesh( const MeshPrimitive *mesh, const string &name, rdl2::SceneContext &context )
 {
 	auto p = mesh->variableData<V3fVectorData>( "P", PrimitiveVariable::Vertex );
@@ -145,6 +366,8 @@ rdl2::Geometry *convertMesh( const MeshPrimitive *mesh, const string &name, rdl2
 	{
 		set( geometry, "normal_list", vec3fVector( vertexOrFaceVaryingValues<V3f>( nIt->second ) ) );
 	}
+
+	convertPrimitiveVariables( mesh, geometry, context, { "P", "N", "uv" } );
 
 	return geometry;
 }
@@ -278,6 +501,8 @@ rdl2::Geometry *convertCurves( const CurvesPrimitive *curves, const string &name
 		}
 	}
 
+	convertPrimitiveVariables( curves, geometry, context, { "P", "uv", "width", "constantwidth" } );
+
 	return geometry;
 }
 
@@ -294,6 +519,7 @@ rdl2::Geometry *convertPoints( const PointsPrimitive *points, const string &name
 	rdl2::SceneObject::UpdateGuard guard( geometry );
 	set( geometry, "vertex_list_0", vec3fVector( p->readable() ) );
 	set( geometry, "radius_list", radii( points, p->readable().size(), p->readable().size(), nullptr ) );
+	convertPrimitiveVariables( points, geometry, context, { "P", "width", "constantwidth" } );
 	return geometry;
 }
 

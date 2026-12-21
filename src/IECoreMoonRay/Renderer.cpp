@@ -1321,7 +1321,17 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			{
 				return;
 			}
+			// Keep the primitive variables (GeometryAlgo), replace the IDs.
+			const rdl2::AttributeKey<rdl2::SceneObjectVector> key( *attribute );
 			rdl2::SceneObjectVector userDatas;
+			for( rdl2::SceneObject *o : geometry->get( key ) )
+			{
+				const string &n = o->getName();
+				if( n != "id:" + geometry->getName() && n != "cryptomatte:" + geometry->getName() )
+				{
+					userDatas.push_back( o );
+				}
+			}
 			for( const char *p : { "id:", "cryptomatte:" } )
 			{
 				const string userDataName = p + geometry->getName();
@@ -1331,7 +1341,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				}
 			}
 			rdl2::SceneObject::UpdateGuard guard( geometry );
-			geometry->set( rdl2::AttributeKey<rdl2::SceneObjectVector>( *attribute ), userDatas );
+			geometry->set( key, userDatas );
 		}
 
 		// Called by MoonRayObject with the lock held.

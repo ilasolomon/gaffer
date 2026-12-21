@@ -84,7 +84,12 @@ renders on.
 
 **Scene translation** (`src/IECoreMoonRay`)
 
-- Meshes, curves, points and spheres; cameras (perspective, orthographic); transforms; uv and N primvars.
+- Meshes, curves, points and spheres; cameras (perspective, orthographic); transforms.
+- Primitive variables : `uv` and `N` go to the geometry itself; every other one (float, int, bool, string,
+  colour, V2f, V3f, M44f; constant, uniform, vertex, varying or face-varying) becomes a MoonRay primitive
+  attribute, read by MaterialX `geompropvalue`, MoonRay's attribute maps and `primvar:` outputs. MoonRay
+  keys them by type, so a `geompropvalue` has to match the variable's type (`color3` for colours, `vector3`
+  for V3f). Color4f has no MoonRay equivalent and is skipped; spheres take none.
   Curves' `uv` goes to MoonRay as `uv_list` (per curve, as groomed hair has, per vertex, or constant), so
   textures on hair use the surface's uv rather than MoonRay's along-the-curve parametrisation.
 - With no camera chosen, the scene renders through a default camera, as with Gaffer's other renderers.
@@ -240,11 +245,11 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 - AOVs : closest-filtered outputs are infinite in empty pixels (batch `id` files); Cryptomatte is object
   names only and batch only; camera-visible lights (a dome seen directly) are in no light path expression
   in MoonRay's default vectorized mode, so passes add up to less than the beauty where the dome shows;
-  `primvar:` outputs read 0 for primvars other than uv and N (not exported yet).
+  `primvar:` outputs need a primvar of the type they ask for.
 - In MoonRay's viewer : moving its camera doesn't move Gaffer's; geometry edits reload the whole scene,
   which takes a while for large scenes (textures are read again).
 - Not translated yet : motion blur, depth of field, instancing (each instance is copied), light linking,
-  light filters, primvars other than uv and N, crop and overscan, displacement.
+  light filters, crop and overscan, displacement.
 - MaterialX : subsurface isn't mapped (`subsurface_bsdf` renders as diffuse), `generalized_schlick_bsdf`
   is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
   0.5 mix, from Dwa's metallic model), and Dwa's fuzz is brighter than MaterialX's sheen. MoonRay's noise
