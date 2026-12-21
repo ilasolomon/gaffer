@@ -44,6 +44,7 @@
 
 #include "IECoreMoonRay/ClassAlgo.h"
 
+#include "GafferScene/Private/IECoreScenePreview/Procedural.h"
 #include "GafferScene/Private/IECoreScenePreview/Renderer.h"
 
 #include "IECoreScene/Camera.h"
@@ -276,6 +277,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 
 		// Called with the renderer's lock held.
 		MoonRayAttributes( const CompoundObject *attributes, rdl2::SceneContext &context, ShaderCache &shaderCache, TextureCache *textureCache )
+			:	m_source( attributes )
 		{
 			for( const auto &name : g_surfaceAttributeNames )
 			{
@@ -359,6 +361,9 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		}
 
 		bool automaticInstancing() const { return m_automaticInstancing; }
+
+		// The attributes these were made from.
+		const CompoundObject *source() const { return m_source.get(); }
 
 		// Everything an instance takes from its prototype : MoonRay instances
 		// use the prototype's material, displacement and geometry attributes.
@@ -529,6 +534,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		bool m_automaticInstancing = true;
 		vector<std::pair<string, ConstDataPtr>> m_geometryAttributes;
 		GeometryAlgo::UserAttributes m_userAttributes;
+		ConstCompoundObjectPtr m_source;
 
 };
 
@@ -1205,6 +1211,255 @@ class MoonRayObject : public Renderer::ObjectInterface
 
 };
 
+
+//////////////////////////////////////////////////////////////////////////
+// Procedurals (Gaffer's capsules : encapsulated Instancers and Encapsulate
+// nodes). MoonRay has no procedurals that run Gaffer, so they are expanded
+// into the renderer : `Procedural::render()` outputs their contents to a
+// CapsuleRenderer, which passes them on named `<capsule>/<path>`, with the
+// capsule's attributes under their own and the capsule's transform over
+// theirs. Their geometry is shared as automatic instancing shares any.
+//////////////////////////////////////////////////////////////////////////
+
+class CapsuleChild;
+IE_CORE_DECLAREPTR( CapsuleChild )
+
+// What a capsule's contents share : its transform, attributes and contents.
+struct CapsuleState
+{
+	std::mutex mutex;
+	// The capsule's transform at shutter open and close.
+	M44f transform[2];
+	bool moving = false;
+	Renderer::SampleTimes times;
+	ConstCompoundObjectPtr attributes;
+	std::vector<CapsuleChildPtr> children;
+};
+
+class CapsuleChild : public Renderer::ObjectInterface
+{
+
+	public :
+
+		CapsuleChild( Renderer::ObjectInterfacePtr object, CapsuleState *state )
+			:	m_object( std::move( object ) ), m_state( state )
+		{
+			m_local[0] = m_local[1] = M44f();
+		}
+
+		using Renderer::ObjectInterface::transform;
+
+		void transform( const Renderer::TransformSamples &samples, const Renderer::SampleTimes &times ) override
+		{
+			m_local[0] = samples.front();
+			m_local[1] = samples.back();
+			m_moving = samples.size() > 1;
+			m_times = times;
+			apply();
+		}
+
+		bool attributes( const Renderer::AttributesInterface *attributes ) override
+		{
+			// Edits within a capsule come as a new capsule.
+			return false;
+		}
+
+		void link( const IECore::InternedString &type, const Renderer::ConstObjectSetPtr &objects ) override
+		{
+			m_object->link( type, objects );
+		}
+
+		void assignID( uint32_t id ) override
+		{
+			m_object->assignID( id );
+		}
+
+		void assignInstanceID( uint32_t id ) override
+		{
+			m_object->assignInstanceID( id );
+		}
+
+		// Composes the capsule's transform over the child's own.
+		void apply()
+		{
+			const M44f begin = m_local[0] * m_state->transform[0];
+			const M44f end = m_local[1] * m_state->transform[1];
+			if( ( m_moving || m_state->moving ) && begin != end )
+			{
+				Renderer::SampleTimes times = m_times.size() > 1 ? m_times : m_state->times;
+				if( times.size() < 2 )
+				{
+					times = { 0.0f, 1.0f };
+				}
+				m_object->transform( { begin, end }, { times.front(), times.back() } );
+			}
+			else
+			{
+				m_object->transform( begin );
+			}
+		}
+
+	private :
+
+		Renderer::ObjectInterfacePtr m_object;
+		CapsuleState *m_state;
+		M44f m_local[2];
+		bool m_moving = false;
+		Renderer::SampleTimes m_times;
+
+};
+
+class CapsuleRenderer final : public IECoreScenePreview::Renderer
+{
+
+	public :
+
+		CapsuleRenderer( IECoreScenePreview::Renderer *renderer, const std::string &name, CapsuleState *state )
+			:	m_renderer( renderer ), m_name( name ), m_state( state )
+		{
+		}
+
+		IECore::InternedString name() const override { return m_renderer->name(); }
+		void option( const IECore::InternedString &name, const IECore::Object *value ) override {}
+		void output( const IECore::InternedString &name, const IECoreScene::Output *output ) override {}
+
+		// The contents' attributes over the capsule's.
+		AttributesInterfacePtr attributes( const IECore::CompoundObject *attributes ) override
+		{
+			CompoundObjectPtr merged = new CompoundObject;
+			if( m_state->attributes )
+			{
+				merged->members() = m_state->attributes->members();
+			}
+			for( const auto &[name, value] : attributes->members() )
+			{
+				merged->members()[name] = value;
+			}
+			return m_renderer->attributes( merged.get() );
+		}
+
+		ObjectInterfacePtr camera( const std::string &name, const CameraSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
+		{
+			return nullptr;
+		}
+
+		ObjectInterfacePtr light( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
+		{
+			IECore::msg( IECore::Msg::Warning, "IECoreMoonRay::Renderer", fmt::format( "\"{}\" : lights in capsules are not rendered", m_name + name ) );
+			return nullptr;
+		}
+
+		ObjectInterfacePtr lightFilter( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
+		{
+			return nullptr;
+		}
+
+		ObjectInterfacePtr object( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
+		{
+			return child( m_renderer->object( childName( name ), samples, times, attributes ) );
+		}
+
+		ObjectInterfacePtr pointInstancer( const std::string &name, const PointInstancerSamples &samples, const SampleTimes &times, const std::vector<Prototype> &prototypes, const AttributesInterface *attributes ) override
+		{
+			return child( m_renderer->pointInstancer( childName( name ), samples, times, prototypes, attributes ) );
+		}
+
+		void render() override {}
+		void pause() override {}
+
+	private :
+
+		std::string childName( const std::string &name ) const
+		{
+			return !name.empty() && name[0] == '/' ? m_name + name : m_name + "/" + name;
+		}
+
+		ObjectInterfacePtr child( ObjectInterfacePtr object )
+		{
+			if( !object )
+			{
+				return nullptr;
+			}
+			CapsuleChildPtr result = new CapsuleChild( std::move( object ), m_state );
+			// Placed by the capsule's transform until the content's own arrives.
+			result->apply();
+			std::lock_guard<std::mutex> lock( m_state->mutex );
+			m_state->children.push_back( result );
+			return result;
+		}
+
+		IECoreScenePreview::Renderer *m_renderer;
+		const std::string m_name;
+		CapsuleState *m_state;
+
+};
+
+class CapsuleObject : public Renderer::ObjectInterface
+{
+
+	public :
+
+		CapsuleObject( IECoreScenePreview::Renderer *renderer, const std::string &name, const IECoreScenePreview::Procedural *procedural, const MoonRayAttributes *attributes )
+		{
+			m_state.attributes = attributes->source();
+			m_state.transform[0] = m_state.transform[1] = M44f();
+			CapsuleRenderer capsuleRenderer( renderer, name, &m_state );
+			procedural->render( &capsuleRenderer );
+		}
+
+		using Renderer::ObjectInterface::transform;
+
+		void transform( const Renderer::TransformSamples &samples, const Renderer::SampleTimes &times ) override
+		{
+			m_state.transform[0] = samples.front();
+			m_state.transform[1] = samples.back();
+			m_state.moving = samples.size() > 1;
+			m_state.times = times;
+			applyTransforms();
+		}
+
+		bool attributes( const Renderer::AttributesInterface *attributes ) override
+		{
+			// The contents' attributes include the capsule's : a new capsule.
+			return false;
+		}
+
+		void link( const IECore::InternedString &type, const Renderer::ConstObjectSetPtr &objects ) override
+		{
+			for( const auto &child : m_state.children )
+			{
+				child->link( type, objects );
+			}
+		}
+
+		void assignID( uint32_t id ) override
+		{
+			for( const auto &child : m_state.children )
+			{
+				child->assignID( id );
+			}
+		}
+
+		void assignInstanceID( uint32_t id ) override
+		{
+		}
+
+		size_t size() const { return m_state.children.size(); }
+
+	private :
+
+		void applyTransforms()
+		{
+			for( const auto &child : m_state.children )
+			{
+				child->apply();
+			}
+		}
+
+		CapsuleState m_state;
+
+};
+
 class MoonRayRenderer final : public IECoreScenePreview::Renderer
 {
 
@@ -1448,6 +1703,11 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		ObjectInterfacePtr object( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
 		{
 			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			if( auto procedural = runTimeCast<const IECoreScenePreview::Procedural>( samples[0].get() ) )
+			{
+				// Not under the lock : its contents come back through `object()`.
+				return new CapsuleObject( this, name, procedural, static_cast<const MoonRayAttributes *>( attributes ) );
+			}
 			if( !GeometryAlgo::canConvert( samples[0].get() ) )
 			{
 				return nullptr;

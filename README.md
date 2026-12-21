@@ -90,12 +90,16 @@ renders on.
   attribute, read by MaterialX `geompropvalue`, MoonRay's attribute maps and `primvar:` outputs. MoonRay
   keys them by type, so a `geompropvalue` has to match the variable's type (`color3` for colours, `vector3`
   for V3f). Color4f has no MoonRay equivalent and is skipped; spheres take none.
+  Curves' `uv` goes to MoonRay as `uv_list` (per curve, as groomed hair has, per vertex, or constant), so
+  textures on hair use the surface's uv rather than MoonRay's along-the-curve parametrisation.
 - `user:` attributes : read by shaders by their full name (`geompropvalue` of `user:myColor`), as in
   Gaffer's other renderers. Instances share their prototype and carry their own values (MoonRay instancer
   attributes, one value per instance); a point instancer's points take their prototype's. Single values of
-  the types above.
-  Curves' `uv` goes to MoonRay as `uv_list` (per curve, as groomed hair has, per vertex, or constant), so
-  textures on hair use the surface's uv rather than MoonRay's along-the-curve parametrisation.
+  the types above; spheres take none.
+- Capsules (encapsulated Instancers, Encapsulate) : expanded into the scene, their contents named
+  `<capsule>/<path>`, under the capsule's transform and attributes, their geometry shared by automatic
+  instancing as any is. The same scene as without encapsulation (`checks/moonray_capsules.py`). Lights in
+  capsules are left out (warning); edits to a capsule's attributes rebuild it.
 - With no camera chosen, the scene renders through a default camera, as with Gaffer's other renderers.
 - A connection to a float, colour or vec2 parameter of a native MoonRay shader sets its value to one, as
   MoonRay expects for a bound attribute.
@@ -331,7 +335,6 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
   which takes a while for large scenes (textures are read again).
 - Not translated yet : crop and overscan,
   `instanceID` outputs, `header:` output metadata.
-  Encapsulated Instancers (capsules) render nothing.
 - MaterialX : partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
   0.5 mix, from Dwa's metallic model), and Dwa's fuzz is brighter than MaterialX's sheen. MoonRay's noise
   nodes don't match MaterialX's reference noise, so noise patterns differ from other renderers.
@@ -349,7 +352,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 3. Interactive rendering. *Done* : 3a, in MoonRay's viewer window; 3b, in Gaffer's Viewer through a local
    Arras session.
 4. Production features : AOVs (*done* : LPEs, state and material AOVs, IDs, Cryptomatte), instancing
-   (*done* : automatic instancing and point instancers; capsules to do),
+   (*done* : automatic instancing, point instancers and capsules),
    light linking (*done*), motion blur (*done*), volumes, denoising.
 
 # Gaffer #

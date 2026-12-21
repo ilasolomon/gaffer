@@ -34,8 +34,15 @@
 #
 ##########################################################################
 
+import re
 import unittest
 
+import imath
+
+import IECore
+
+import Gaffer
+import GafferScene
 import GafferUSD
 import GafferMoonRay
 import GafferSceneTest
@@ -129,6 +136,62 @@ class MoonRayRenderTest( GafferSceneTest.RenderTest ) :
 		shader.loadShader( "ND_geompropvalue_color3" )
 		shader["parameters"]["geomprop"].setValue( attributeName )
 		return shader, shader["out"]["out"]
+
+	def testEncapsulatedInstancer( self ) :
+
+		# Capsules are expanded into the scene : the same geometry, transforms
+		# and attributes as without encapsulation, the instances sharing a prototype.
+
+		def sceneDescription( encapsulate ) :
+
+			script = Gaffer.ScriptNode()
+			script["plane"] = GafferScene.Plane()
+			script["sphere"] = GafferScene.Sphere()
+			script["sphere"]["radius"].setValue( 0.1 )
+			script["filter"] = GafferScene.PathFilter()
+			script["filter"]["paths"].setValue( IECore.StringVectorData( [ "/plane" ] ) )
+			script["instancer"] = GafferScene.Instancer()
+			script["instancer"]["in"].setInput( script["plane"]["out"] )
+			script["instancer"]["prototypes"].setInput( script["sphere"]["out"] )
+			script["instancer"]["filter"].setInput( script["filter"]["out"] )
+			script["instancer"]["encapsulate"].setValue( encapsulate )
+			script["transform"] = GafferScene.Transform()
+			script["transform"]["in"].setInput( script["instancer"]["out"] )
+			script["transform"]["filter"].setInput( script["filter"]["out"] )
+			script["transform"]["transform"]["translate"].setValue( imath.V3f( 1, 2, 3 ) )
+			script["transform"]["transform"]["rotate"].setValue( imath.V3f( 0, 0, 30 ) )
+			script["attributes"] = GafferScene.CustomAttributes()
+			script["attributes"]["in"].setInput( script["transform"]["out"] )
+			script["attributes"]["filter"].setInput( script["filter"]["out"] )
+			script["attributes"]["attributes"].addChild( Gaffer.NameValuePlug( "user:myColor", imath.Color3f( 1, 0, 0 ) ) )
+			script["attributes"]["attributes"].addChild( Gaffer.NameValuePlug( "moonray:visible_shadow", False ) )
+
+			fileName = self.temporaryDirectory() / "test{}.rdla".format( int( encapsulate ) )
+			script["render"] = GafferScene.Render()
+			script["render"]["renderer"].setValue( self.renderer )
+			script["render"]["mode"].setValue( script["render"].Mode.SceneDescriptionMode )
+			script["render"]["fileName"].setValue( fileName )
+			script["render"]["in"].setInput( script["attributes"]["out"] )
+			script["render"]["task"].execute()
+			return fileName.read_text()
+
+		def instances( rdla ) :
+
+			result = {}
+			for name, block in re.findall( r'RdlInstancerGeometry\("geometry:(/plane/instances/[^"]+)"\) \{(.*?)\n\}', rdla, re.DOTALL ) :
+				result[name] = block
+			return result
+
+		expanded = instances( sceneDescription( False ) )
+		encapsulated = instances( sceneDescription( True ) )
+		self.assertEqual( len( expanded ), 4 )
+		self.assertEqual( set( encapsulated.keys() ), set( expanded.keys() ) )
+		for name, block in expanded.items() :
+			with self.subTest( name = name ) :
+				for attribute in ( "node_xform", "references", "visible_shadow", "primitive_attributes" ) :
+					value = re.search( r'\["{}"\] = (.*)'.format( attribute ), block )
+					self.assertIsNotNone( value, attribute )
+					self.assertEqual( re.search( r'\["{}"\] = (.*)'.format( attribute ), encapsulated[name] ).group( 1 ), value.group( 1 ) )
 
 if __name__ == "__main__":
 	unittest.main()
