@@ -93,6 +93,18 @@ class RendererTest( GafferTest.TestCase ) :
 		)
 		renderer.light( "/light", None, renderer.attributes( IECore.CompoundObject( { "moonray:light" : light } ) ) )
 
+	@staticmethod
+	def __block( rdla, objectName ) :
+
+		start = rdla.index( '("{}") {{'.format( objectName ) )
+		return rdla[start:rdla.index( "\n}", start )]
+
+	@classmethod
+	def __prototype( cls, rdla, name ) :
+
+		# The name of the geometry instanced by "geometry:<name>".
+		return re.search( r'\["references"\] = \{ \w+\("(prototype:[0-9a-f]+)"\)', cls.__block( rdla, "geometry:" + name ) ).group( 1 )
+
 	def testSceneDescription( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"
@@ -115,9 +127,9 @@ class RendererTest( GafferTest.TestCase ) :
 		for expected in [
 			'PerspectiveCamera("camera:/camera")',
 			'SphereGeometry("geometry:/sphere")',
-			'RdlMeshGeometry("geometry:/plane")',
-			'RdlCurveGeometry("geometry:/curves")',
-			'RdlPointGeometry("geometry:/points")',
+			'RdlInstancerGeometry("geometry:/plane")',
+			'RdlInstancerGeometry("geometry:/curves")',
+			'RdlInstancerGeometry("geometry:/points")',
 			'EnvLight("light:/light")',
 			'["image_width"] = 64',
 			'["image_height"] = 48',
@@ -131,7 +143,10 @@ class RendererTest( GafferTest.TestCase ) :
 
 		# The material is assigned to the sphere, the default material to the rest.
 		self.assertRegex( rdla, r'SphereGeometry\("geometry:/sphere"\), "", DwaBaseMaterial\("shader:[0-9a-f]+/m"\)' )
-		self.assertIn( 'RdlMeshGeometry("geometry:/plane"), "", DwaBaseMaterial("__defaultMaterial")', rdla )
+		# Meshes, curves and points are instanced.
+		for name, className in [ ( "/plane", "RdlMeshGeometry" ), ( "/curves", "RdlCurveGeometry" ), ( "/points", "RdlPointGeometry" ) ] :
+			self.assertIn( '{}("{}")'.format( className, self.__prototype( rdla, name ) ), rdla )
+		self.assertIn( 'RdlMeshGeometry("{}"), "", DwaBaseMaterial("__defaultMaterial")'.format( self.__prototype( rdla, "/plane" ) ), rdla )
 		# 36mm aperture with a 35mm lens, expressed with MoonRay's fixed 50mm focal length.
 		self.assertRegex( rdla, r'\["film_width_aperture"\] = 51\.428' )
 
@@ -153,9 +168,7 @@ class RendererTest( GafferTest.TestCase ) :
 		del renderer
 
 		rdla = fileName.read_text()
-		def block( name ) :
-			start = rdla.index( 'RdlCurveGeometry("geometry:/{}")'.format( name ) )
-			return rdla[start:rdla.index( "\n}", start )]
+		block = lambda name : self.__block( rdla, self.__prototype( rdla, "/" + name ) )
 		self.assertIn( '["uv_list"] = { Vec2(0.25, 0.5), Vec2(0.75, 0.5)}', block( "uniform" ) )
 		self.assertRegex( block( "vertex" ), r'\["uv_list"\] = \{ Vec2\(0, 0\), Vec2\(0\.1[0-9]*, 0\.1[0-9]*\), Vec2\(0\.2[0-9]*, 0\.2[0-9]*\), Vec2\(0\.3[0-9]*, 0\.3[0-9]*\)\}' )
 
@@ -981,6 +994,108 @@ class RendererTest( GafferTest.TestCase ) :
 		errors = [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ]
 		self.assertEqual( errors, [] )
 
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
+	def testInteractiveArrasInstancing( self ) :
+
+		def centre() :
+			# The centre pixel's RGBA once it has stopped changing.
+			last = None
+			stableSince = time.time()
+			start = time.time()
+			while time.time() - start < 60 :
+				time.sleep( 0.1 )
+				image = IECoreImage.ImageDisplayDriver.storedImage( "moonRayArrasInstancingTest:beauty" )
+				if image is None :
+					continue
+				size = image.dataWindow.size() + imath.V2i( 1 )
+				value = [ image[c][( size.y // 2 ) * size.x + size.x // 2] for c in "RGBA" ]
+				if value != last :
+					last = value
+					stableSince = time.time()
+				elif time.time() - stableSince > 1.5 :
+					return value
+			self.fail( "No stable image" )
+
+		messageHandler = IECore.CapturingMessageHandler()
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive, "", messageHandler
+		)
+		renderer.output(
+			"beauty",
+			IECoreScene.Output(
+				"beauty", "ieDisplay", "rgba",
+				{ "driverType" : "ImageDisplayDriver", "handle" : "moonRayArrasInstancingTest:beauty", "updateInteractively" : True }
+			)
+		)
+		camera = IECoreScene.Camera()
+		camera.setResolution( imath.V2i( 64, 48 ) )
+		renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+			imath.M44f().translate( imath.V3f( 0, 0, 5 ) )
+		)
+		renderer.option( "camera", IECore.StringData( "/camera" ) )
+		light = renderer.light(
+			"/light", None,
+			renderer.attributes( IECore.CompoundObject( { "moonray:light" : IECoreScene.ShaderNetwork(
+				shaders = { "l" : IECoreScene.Shader( "EnvLight", "moonray:light", {} ) },
+				output = ( "l", "out" )
+			) } ) )
+		)
+
+		alpha = lambda : centre()[3]
+		def red() :
+			# The colour comes from a primitive variable, which MoonRay only
+			# loads when the material asks for it.
+			c = centre()
+			return c[0] > 0.1 and c[2] < 0.01
+
+		# Two instances of one prototype, one in view.
+		mesh = IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 16 ) )
+		mesh["Cd"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.Constant, IECore.Color3fData( imath.Color3f( 1, 0, 0 ) ) )
+		attributes = renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : IECoreScene.ShaderNetwork(
+			shaders = {
+				"g" : IECoreScene.Shader( "ND_geompropvalue_color3", "osl:shader", { "geomprop" : "Cd" } ),
+				"s" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "osl:surface", { "specular" : 0.0 } ),
+			},
+			connections = [ ( ( "g", "out" ), ( "s", "base_color" ) ) ],
+			output = ( "s", "out" )
+		) } ) )
+		a = renderer.object( "/a", mesh, attributes )
+		b = renderer.object( "/b", mesh, attributes )
+		b.transform( imath.M44f().translate( imath.V3f( 20, 0, 0 ) ) )
+		renderer.render()
+		self.assertAlmostEqual( alpha(), 1, places = 5 )
+		self.assertTrue( red() )
+
+		# Removing one instance leaves the other.
+		renderer.pause()
+		del a
+		renderer.render()
+		self.assertEqual( alpha(), 0 )
+
+		# Instances move, and keep the primitive variables their material reads.
+		renderer.pause()
+		b.transform( imath.M44f() )
+		renderer.render()
+		self.assertAlmostEqual( alpha(), 1, places = 5 )
+		self.assertTrue( red() )
+
+		# With no instances left, the prototype leaves the scene; a new
+		# instance brings it back.
+		renderer.pause()
+		del b
+		renderer.render()
+		self.assertEqual( alpha(), 0 )
+
+		renderer.pause()
+		c = renderer.object( "/c", mesh, attributes )
+		renderer.render()
+		self.assertAlmostEqual( alpha(), 1, places = 5 )
+
+		del c, light, renderer
+
+		errors = [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ]
+		self.assertEqual( errors, [] )
+
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
 	def testBatchRender( self ) :
 
@@ -1121,15 +1236,142 @@ class RendererTest( GafferTest.TestCase ) :
 		del plane, renderer
 
 		rdla = fileName.read_text()
-		self.assertIn( '["primitive_attributes"] = { UserData("primvar:geometry:/plane:Cd"), UserData("primvar:geometry:/plane:f"), UserData("primvar:geometry:/plane:fv"), UserData("primvar:geometry:/plane:k"), UserData("id:geometry:/plane")}', rdla )
+		# Primitive variables belong to the mesh, the prototype of the plane's
+		# instance; the ID to the instance.
+		prototype = self.__prototype( rdla, "/plane" )
+		self.assertIn(
+			'["primitive_attributes"] = {{ UserData("primvar:{0}:Cd"), UserData("primvar:{0}:f"), UserData("primvar:{0}:fv"), UserData("primvar:{0}:k")}}'.format( prototype ),
+			self.__block( rdla, prototype )
+		)
+		self.assertIn( '["primitive_attributes"] = { UserData("id:geometry:/plane")}', self.__block( rdla, "geometry:/plane" ) )
 		for name, key, rate in [ ( "Cd", "color_key", "vertex" ), ( "f", "float_key", "uniform" ), ( "fv", "vec3f_key", "face varying" ), ( "k", "color_key", "constant" ) ] :
-			block = rdla.split( 'UserData("primvar:geometry:/plane:{}") {{'.format( name ) )[1].split( "\n}" )[0]
+			block = self.__block( rdla, "primvar:{}:{}".format( prototype, name ) )
 			self.assertIn( '["{}"] = "{}",'.format( key, name ), block )
 			self.assertIn( '["rate"] = "{}",'.format( rate ), block )
 		# P and uv go to the mesh itself, and Color4f has no UserData equivalent.
-		self.assertNotIn( "primvar:geometry:/plane:P", rdla )
-		self.assertNotIn( "primvar:geometry:/plane:uv", rdla )
-		self.assertNotIn( "primvar:geometry:/plane:c4", rdla )
+		for name in [ "P", "uv", "c4" ] :
+			self.assertNotIn( 'UserData("primvar:{}:{}")'.format( prototype, name ), rdla )
+
+	def testInstancing( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		def material( r ) :
+			return IECoreScene.ShaderNetwork(
+				shaders = { "m" : IECoreScene.Shader( "DwaBaseMaterial", "moonray:surface", { "albedo" : imath.Color3f( r, 0, 0 ) } ) },
+				output = ( "m", "out" )
+			)
+
+		mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) )
+		red = renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material( 1 ) } ) )
+		objects = {}
+		for name, object, attributes in [
+			( "/a", mesh, red ),
+			( "/b", mesh.copy(), renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material( 1 ) } ) ) ),
+			( "/c", mesh, red ),
+			# Another material : another prototype.
+			( "/d", mesh, renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material( 0.5 ) } ) ) ),
+			# Another geometry attribute : another prototype.
+			( "/e", mesh, renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material( 1 ), "moonray:visible_shadow" : IECore.BoolData( False ) } ) ) ),
+			# Not instanced.
+			( "/f", mesh, renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material( 1 ), "gaffer:automaticInstancing" : IECore.BoolData( False ) } ) ) ),
+			( "/sphere", IECoreScene.SpherePrimitive( 1 ), red ),
+		] :
+			objects[name] = renderer.object( name, object, attributes )
+			objects[name].transform( imath.M44f().translate( imath.V3f( len( objects ), 0, 0 ) ) )
+
+		# An edit an instance can take keeps it; one that changes what the
+		# prototype holds needs a new object.
+		self.assertTrue( objects["/a"].attributes( renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material( 1 ) } ) ) ) )
+		self.assertFalse( objects["/c"].attributes( renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material( 0.25 ) } ) ) ) )
+		self.assertFalse( objects["/a"].attributes( renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material( 1 ), "gaffer:automaticInstancing" : IECore.BoolData( False ) } ) ) ) )
+		self.assertFalse( objects["/f"].attributes( red ) )
+		self.assertTrue( objects["/sphere"].attributes( red ) )
+
+		renderer.render()
+		del objects, renderer
+
+		rdla = fileName.read_text()
+		prototypes = { n : self.__prototype( rdla, n ) for n in [ "/a", "/b", "/c", "/d", "/e" ] }
+		self.assertEqual( prototypes["/a"], prototypes["/b"] )
+		self.assertEqual( prototypes["/a"], prototypes["/c"] )
+		self.assertEqual( len( set( prototypes.values() ) ), 3 )
+		# Definition, set and layer for each prototype, and five references.
+		self.assertEqual( rdla.count( 'RdlMeshGeometry("prototype:' ), 3 * 3 + 5 )
+
+		instancer = self.__block( rdla, "geometry:/b" )
+		self.assertIn( '["node_xform"] = Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 1)', instancer )
+		self.assertIn( '["method"] = "xform list"', instancer )
+		self.assertIn( '["xform_list"] = { Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)}', instancer )
+		# The prototype is at the origin, and holds the geometry attributes.
+		self.assertNotIn( "node_xform", self.__block( rdla, prototypes["/a"] ) )
+		self.assertIn( '["visible_shadow"] = false', self.__block( rdla, prototypes["/e"] ) )
+
+		# The prototypes carry the materials.
+		self.assertRegex( rdla, r'RdlMeshGeometry\("{}"\), "", DwaBaseMaterial\("shader:[0-9a-f]+/m"\)'.format( prototypes["/a"] ) )
+		materialOf = lambda n : re.search( r'RdlMeshGeometry\("{}"\), "", DwaBaseMaterial\("(shader:[0-9a-f]+)/m"\)'.format( prototypes[n] ), rdla ).group( 1 )
+		self.assertNotEqual( materialOf( "/a" ), materialOf( "/d" ) )
+		self.assertEqual( materialOf( "/a" ), materialOf( "/e" ) )
+
+		self.assertIn( 'RdlMeshGeometry("geometry:/f")', rdla )
+		self.assertIn( 'SphereGeometry("geometry:/sphere")', rdla )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testBatchInstancing( self ) :
+
+		imageFileName = self.temporaryDirectory() / "test.exr"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "" )
+		renderer.output( "beauty", IECoreScene.Output( str( imageFileName ), "exr", "rgba", {} ) )
+		renderer.output( "id", IECoreScene.Output( str( imageFileName ), "exr", "float id", { "filter" : "closest" } ) )
+		renderer.option( "camera", IECore.StringData( "/camera" ) )
+		camera = IECoreScene.Camera()
+		camera.setProjection( "perspective" )
+		camera.setResolution( imath.V2i( 96, 32 ) )
+		renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+			imath.M44f().translate( imath.V3f( 0, 0, 4 ) )
+		)
+
+		def attributes( r, g, b ) :
+			return renderer.attributes( IECore.CompoundObject( { "moonray:surface" : IECoreScene.ShaderNetwork(
+				shaders = { "m" : IECoreScene.Shader( "DwaBaseMaterial", "moonray:surface", { "albedo" : imath.Color3f( r, g, b ), "specular" : 0.0 } ) },
+				output = ( "m", "out" )
+			) } ) )
+
+		# Two instances of one red plane, and a blue one of the same mesh.
+		mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -0.4 ), imath.V2f( 0.4 ) ) )
+		red = attributes( 1, 0, 0 )
+		planes = []
+		for i, ( x, a ) in enumerate( [ ( -1.2, red ), ( 0, red ), ( 1.2, attributes( 0, 0, 1 ) ) ] ) :
+			plane = renderer.object( "/plane{}".format( i ), mesh, a )
+			plane.transform( imath.M44f().translate( imath.V3f( x, 0, 0 ) ) )
+			plane.assignID( i + 1 )
+			planes.append( plane )
+		light = renderer.light(
+			"/light", None,
+			renderer.attributes( IECore.CompoundObject( { "moonray:light" : IECoreScene.ShaderNetwork(
+				shaders = { "l" : IECoreScene.Shader( "EnvLight", "moonray:light", {} ) },
+				output = ( "l", "out" )
+			) } ) )
+		)
+		renderer.render()
+		del planes, light, renderer
+
+		image = IECore.Reader.create( str( imageFileName ) ).read()
+		width = image.dataWindow.size().x + 1
+		pixel = lambda c, x : image[c][16 * width + x]
+		# The planes cover pixels 29-37, 43-52 and 58-66.
+		left, middle, right = 33, 48, 62
+		for x, plane in [ ( left, 1 ), ( middle, 2 ), ( right, 3 ) ] :
+			self.assertEqual( pixel( "A", x ), 1 )
+			self.assertEqual( pixel( "id", x ), plane )
+		for x in ( left, middle ) :
+			self.assertGreater( pixel( "R", x ), 0.5 )
+			self.assertLess( pixel( "B", x ), 0.05 )
+		self.assertGreater( pixel( "B", right ), 0.5 )
+		self.assertLess( pixel( "R", right ), 0.05 )
+		# Nothing at the origin of the prototypes but the middle instance.
+		self.assertEqual( pixel( "A", 40 ), 0 )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
 	def testBatchPrimitiveVariables( self ) :

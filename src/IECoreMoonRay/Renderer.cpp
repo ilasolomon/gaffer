@@ -48,6 +48,8 @@
 
 #include "IECoreScene/Camera.h"
 #include "IECoreScene/CurvesPrimitive.h"
+#include "IECoreScene/MeshPrimitive.h"
+#include "IECoreScene/PointsPrimitive.h"
 #include "IECoreScene/Output.h"
 #include "IECoreScene/ShaderNetwork.h"
 
@@ -142,6 +144,13 @@ const InternedString g_lightAttributeName( "moonray:light" );
 const InternedString g_lightMuteAttributeName( "light:mute" );
 const InternedString g_usdLightAttributeName( "light" );
 const InternedString g_doubleSidedAttributeName( "doubleSided" );
+const InternedString g_automaticInstancingAttributeName( "gaffer:automaticInstancing" );
+
+const char *g_visibilityAttributes[] = {
+	"visible_in_camera", "visible_shadow", "visible_diffuse_reflection", "visible_diffuse_transmission",
+	"visible_glossy_reflection", "visible_glossy_transmission", "visible_mirror_reflection",
+	"visible_mirror_transmission", "visible_volume"
+};
 
 // Attributes with the "moonray:" prefix, other than shaders, are set on
 // rdl2 Geometry objects.
@@ -309,6 +318,26 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 			{
 				m_sideType = d->readable() ? rdl2::Geometry::TWO_SIDED : rdl2::Geometry::SINGLE_SIDED;
 			}
+			if( auto d = attributes->member<const BoolData>( g_automaticInstancingAttributeName ) )
+			{
+				m_automaticInstancing = d->readable();
+			}
+		}
+
+		bool automaticInstancing() const { return m_automaticInstancing; }
+
+		// Everything an instance takes from its prototype : MoonRay instances
+		// use the prototype's material, displacement and geometry attributes.
+		void hashInstance( IECore::MurmurHash &h ) const
+		{
+			h.append( (uint64_t)m_surface );
+			h.append( (uint64_t)m_displacement );
+			h.append( m_sideType );
+			for( const auto &[name, value] : m_geometryAttributes )
+			{
+				h.append( name );
+				value->hash( h );
+			}
 		}
 
 		// True if `apply()` would set the same values as `other`'s.
@@ -436,6 +465,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		M44f m_lightCorrection;
 		bool m_lightMuted = false;
 		rdl2::Int m_sideType = -1;
+		bool m_automaticInstancing = true;
 		vector<std::pair<string, ConstDataPtr>> m_geometryAttributes;
 
 };
@@ -974,9 +1004,27 @@ class MoonRayRenderer;
 // renders, destroying the ObjectInterface removes the object from the scene :
 // rdl2 can't delete objects from a running render, so it is left out of the
 // sets and layer instead.
-struct GeometryEntry
+// Geometry shared by instances : objects with the same geometry and the same
+// attributes. MoonRay generates a geometry referenced by an instancer in
+// object space and doesn't render it itself.
+struct InstancePrototype
 {
 	rdl2::Geometry *geometry = nullptr;
+	ConstMoonRayAttributesPtr attributes;
+	bool curves = false;
+	// The entries that instance it. At zero, it is left out of the scene.
+	size_t users = 0;
+};
+
+struct GeometryEntry
+{
+	// The object's own geometry, or the RdlInstancerGeometry instancing
+	// `prototype`.
+	rdl2::Geometry *geometry = nullptr;
+	InstancePrototype *prototype = nullptr;
+	// A mesh, curves or points, which are instanced unless the attributes
+	// turn automatic instancing off.
+	bool instanceable = false;
 	ConstMoonRayAttributesPtr attributes;
 	// Curves get their own variant of MaterialX surfaces.
 	bool curves = false;
@@ -1206,14 +1254,51 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 
 			std::lock_guard<std::mutex> lock( m_mutex );
-			if( m_context.sceneObjectExists( "geometry:" + name ) )
+			auto moonRayAttributes = static_cast<const MoonRayAttributes *>( attributes );
+			const bool curves = runTimeCast<const IECoreScene::CurvesPrimitive>( samples[0].get() );
+
+			if( moonRayAttributes->automaticInstancing() && canInstance( samples[0].get() ) )
 			{
-				// Replaced in an interactive render : start from the defaults.
-				rdl2::SceneObject *existing = m_context.getSceneObject( "geometry:" + name );
-				rdl2::SceneObject::UpdateGuard guard( existing );
-				existing->resetAllToDefault();
+				InstancePrototype *prototype = acquirePrototype( samples[0].get(), moonRayAttributes, curves );
+				if( !prototype )
+				{
+					return nullptr;
+				}
+				rdl2::Geometry *instancer = createOrReset( "RdlInstancerGeometry", "geometry:" + name )->asA<rdl2::Geometry>();
+				{
+					rdl2::SceneObject::UpdateGuard guard( instancer );
+					instancer->set( "references", rdl2::SceneObjectVector( { prototype->geometry } ) );
+					instancer->set( "method", rdl2::Int( 2 ) ); // xform list
+					instancer->set( "xform_list", rdl2::Mat4dVector( { rdl2::Mat4d( scene_rdl2::math::one ) } ) );
+				}
+				moonRayAttributes->apply( instancer );
+
+				m_geometry.push_back( std::make_unique<GeometryEntry>() );
+				GeometryEntry *entry = m_geometry.back().get();
+				entry->geometry = instancer;
+				entry->prototype = prototype;
+				entry->instanceable = true;
+				entry->curves = curves;
+				entry->attributes = moonRayAttributes;
+				m_membershipChanged = true;
+				return new MoonRayObject( this, instancer, entry );
 			}
-			rdl2::Geometry *geometry = GeometryAlgo::convert( samples[0].get(), "geometry:" + name, m_context );
+
+			// Replaced in an interactive render : start from the defaults. An
+			// instancer of the same name is left alone.
+			string geometryName = "geometry:" + name;
+			for( int i = 2; m_context.sceneObjectExists( geometryName ); ++i )
+			{
+				rdl2::SceneObject *existing = m_context.getSceneObject( geometryName );
+				if( existing->getSceneClass().getName() != "RdlInstancerGeometry" )
+				{
+					rdl2::SceneObject::UpdateGuard guard( existing );
+					existing->resetAllToDefault();
+					break;
+				}
+				geometryName = "geometry:" + name + "#" + std::to_string( i );
+			}
+			rdl2::Geometry *geometry = GeometryAlgo::convert( samples[0].get(), geometryName, m_context );
 			if( !geometry )
 			{
 				return nullptr;
@@ -1222,8 +1307,9 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			m_geometry.push_back( std::make_unique<GeometryEntry>() );
 			GeometryEntry *entry = m_geometry.back().get();
 			entry->geometry = geometry;
-			entry->curves = runTimeCast<const IECoreScene::CurvesPrimitive>( samples[0].get() );
-			entry->attributes = static_cast<const MoonRayAttributes *>( attributes );
+			entry->curves = curves;
+			entry->instanceable = canInstance( samples[0].get() );
+			entry->attributes = moonRayAttributes;
 			entry->attributes->apply( geometry );
 			m_membershipChanged = true;
 
@@ -1371,6 +1457,75 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 	private :
 
+		// Meshes, curves and points. Spheres are procedural : nothing to share.
+		static bool canInstance( const IECore::Object *object )
+		{
+			return
+				runTimeCast<const IECoreScene::MeshPrimitive>( object ) ||
+				runTimeCast<const IECoreScene::CurvesPrimitive>( object ) ||
+				runTimeCast<const IECoreScene::PointsPrimitive>( object )
+			;
+		}
+
+		// The prototype for `object` with `attributes`, made if needed. Called
+		// with the lock held.
+		InstancePrototype *acquirePrototype( const IECore::Object *object, const MoonRayAttributes *attributes, bool curves )
+		{
+			IECore::MurmurHash h = object->Object::hash();
+			attributes->hashInstance( h );
+			std::unique_ptr<InstancePrototype> &prototype = m_prototypes[h];
+			if( !prototype )
+			{
+				rdl2::Geometry *geometry = GeometryAlgo::convert( object, "prototype:" + h.toString(), m_context );
+				if( !geometry )
+				{
+					m_prototypes.erase( h );
+					return nullptr;
+				}
+				prototype = std::make_unique<InstancePrototype>();
+				prototype->geometry = geometry;
+				prototype->attributes = attributes;
+				prototype->curves = curves;
+				attributes->apply( geometry );
+			}
+			else if( !prototype->users )
+			{
+				// Back in an interactive render : it was hidden when it left.
+				{
+					rdl2::SceneObject::UpdateGuard guard( prototype->geometry );
+					for( const char *v : g_visibilityAttributes )
+					{
+						prototype->geometry->set( v, true );
+					}
+				}
+				prototype->attributes->apply( prototype->geometry );
+			}
+			prototype->users++;
+			return prototype.get();
+		}
+
+	public :
+
+		// Called by MoonRayObject with the lock held : true if `attributes`
+		// can be used by `entry`'s instance, which shares its prototype's.
+		bool sameInstanceAttributes( const GeometryEntry *entry, const MoonRayAttributes *attributes ) const
+		{
+			if( !entry->prototype )
+			{
+				return !entry->instanceable || !attributes->automaticInstancing();
+			}
+			if( !attributes->automaticInstancing() )
+			{
+				return false;
+			}
+			IECore::MurmurHash a, b;
+			attributes->hashInstance( a );
+			entry->prototype->attributes->hashInstance( b );
+			return a == b;
+		}
+
+	private :
+
 		rdl2::SceneObject *createOrGet( const string &className, const string &name )
 		{
 			if( m_context.sceneObjectExists( name ) )
@@ -1422,6 +1577,13 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 					std::remove_if( m_lights.begin(), m_lights.end(), [] ( const auto &e ) { return e->removed; } ),
 					m_lights.end()
 				);
+				for( const auto &e : m_geometry )
+				{
+					if( e->removed && e->prototype )
+					{
+						e->prototype->users--;
+					}
+				}
 				m_geometry.erase(
 					std::remove_if( m_geometry.begin(), m_geometry.end(), [] ( const auto &e ) { return e->removed; } ),
 					m_geometry.end()
@@ -1490,6 +1652,31 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 					} );
 				}
 
+				// Prototypes in use, in a stable order. Their assignment gives
+				// their instances' material.
+				vector<const InstancePrototype *> prototypes;
+				for( const auto &[hash, prototype] : m_prototypes )
+				{
+					if( prototype->users )
+					{
+						prototypes.push_back( prototype.get() );
+					}
+				}
+				std::sort(
+					prototypes.begin(), prototypes.end(),
+					[] ( const InstancePrototype *a, const InstancePrototype *b ) { return a->geometry->getName() < b->geometry->getName(); }
+				);
+				for( const InstancePrototype *prototype : prototypes )
+				{
+					rdl2::Material *surface = prototype->curves ?
+						prototype->attributes->curvesSurface( m_context, m_shaderCache, textureCache() ) :
+						prototype->attributes->surface()
+					;
+					layerContents.push_back( {
+						prototype->geometry, surface ? surface : defaultMaterial, prototype->attributes->displacement()
+					} );
+				}
+
 				if( layerContents != m_layerContents )
 				{
 					vector<rdl2::Geometry *> geometry;
@@ -1511,11 +1698,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 							if( !current.count( g ) )
 							{
 								rdl2::SceneObject::UpdateGuard geometryGuard( g );
-								for( const char *v : {
-									"visible_in_camera", "visible_shadow", "visible_diffuse_reflection", "visible_diffuse_transmission",
-									"visible_glossy_reflection", "visible_glossy_transmission", "visible_mirror_reflection",
-									"visible_mirror_transmission", "visible_volume"
-								} )
+								for( const char *v : g_visibilityAttributes )
 								{
 									g->set( v, false );
 								}
@@ -2210,6 +2393,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		std::unordered_map<string, CameraEntry> m_cameras;
 		vector<std::unique_ptr<LightEntry>> m_lights;
 		vector<std::unique_ptr<GeometryEntry>> m_geometry;
+		std::map<IECore::MurmurHash, std::unique_ptr<InstancePrototype>> m_prototypes;
 		ShaderCache m_shaderCache;
 		TextureCache m_textureCache;
 		bool m_membershipChanged = true;
@@ -2280,6 +2464,11 @@ bool MoonRayObject::attributes( const Renderer::AttributesInterface *attributes 
 	}
 	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
 	auto moonRayAttributes = static_cast<const MoonRayAttributes *>( attributes );
+	if( !m_renderer->sameInstanceAttributes( m_entry, moonRayAttributes ) )
+	{
+		// Another prototype, or none : the object must be made again.
+		return false;
+	}
 	const MoonRayAttributes *previous = m_entry->attributes.get();
 	// Setting a geometry's attributes marks it as changed, which makes an
 	// interactive render reload the whole scene : only set them if they differ.

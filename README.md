@@ -139,6 +139,16 @@ scene and in exported USD; the translation happens only inside the backend.
   silently dropped (asset-side problems are reported, not worked around). Inputs MoonRay's classes lack
   (MaterialX 1.39's worley noise `style`) are removed, with a warning unless they are at their default.
 - Surface priority : `moonray:surface`, then `mtlx:surface`, then `surface`.
+- **Automatic instancing**, as in Gaffer's other backends : meshes, curves and points with the same
+  geometry and the same attributes share one geometry. Each location becomes an `RdlInstancerGeometry`
+  holding its transform, object ID and Cryptomatte ID, which references a prototype geometry built once in
+  object space. MoonRay instances take the prototype's material, displacement and geometry attributes, so
+  locations that differ in any of them get their own prototype; an attribute edit that changes them makes
+  the object again. `gaffer:automaticInstancing` off (StandardAttributes) turns it off; spheres are never
+  instanced. 400 copies of a 160k triangle sphere (`checks/moonray_instancing.py`) : 2.1 s and 0.84 GB
+  peak instead of 14.7 s and 9.5 GB. In interactive renders MoonRay logs "Geometry is not in the Layer"
+  for a prototype when one of its instances is edited : harmless (MoonRay rebuilds the prototype, with the
+  primitive variables its material reads).
 - **Transparent shadows**, as Arnold and RenderMan do : MoonRay's shadow rays stop at glass, so transmissive
   MaterialX surfaces get a `RaySwitchMaterial` whose shadow-ray material has a presence of
   `1 - transmission`, and `enable_presence_shadows` is on by default. Camera rays see the material
@@ -257,7 +267,8 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
   `primvar:` outputs need a primvar of the type they ask for.
 - In MoonRay's viewer : moving its camera doesn't move Gaffer's; geometry edits reload the whole scene,
   which takes a while for large scenes (textures are read again).
-- Not translated yet : motion blur, depth of field, instancing (each instance is copied), light linking,
+- Not translated yet : motion blur, depth of field, point instancers (`PointInstancer` objects from USD or
+  an encapsulating Instancer : Gaffer warns "Not implemented" and they don't render), light linking,
   light filters, crop and overscan, displacement.
 - MaterialX : `generalized_schlick_bsdf` is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
   0.5 mix, from Dwa's metallic model), and Dwa's fuzz is brighter than MaterialX's sheen. MoonRay's noise
@@ -273,7 +284,8 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 2. MaterialX and USD lights. *Done* except displacement.
 3. Interactive rendering. *Done* : 3a, in MoonRay's viewer window; 3b, in Gaffer's Viewer through a local
    Arras session.
-4. Production features : AOVs (*done* : LPEs, state and material AOVs, IDs, Cryptomatte), instancing,
+4. Production features : AOVs (*done* : LPEs, state and material AOVs, IDs, Cryptomatte), instancing
+   (*automatic instancing done*, point instancers to do),
    motion blur, light linking, volumes, denoising.
 
 # Gaffer #
