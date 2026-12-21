@@ -533,16 +533,18 @@ rdl2::Geometry *convertPoints( const PointsPrimitive *points, const string &name
 	return geometry;
 }
 
+// Cortex's `zMin` and `zMax` are fractions of the radius, MoonRay's `zmin`
+// and `zmax` lengths (their defaults, -1 and 1, would clip a sphere of radius
+// over one). Both sweep `thetaMax` / `phi_max` degrees from +X around Z.
 rdl2::Geometry *convertSphere( const SpherePrimitive *sphere, const string &name, rdl2::SceneContext &context )
 {
-	if( sphere->zMin() != -1.0f || sphere->zMax() != 1.0f || sphere->thetaMax() != 360.0f )
-	{
-		msg( Msg::Warning, g_context, fmt::format( "Sphere \"{}\" : partial spheres are not supported yet, rendering a full sphere", name ) );
-	}
-
 	rdl2::Geometry *geometry = createGeometry( "SphereGeometry", name, context );
 	rdl2::SceneObject::UpdateGuard guard( geometry );
-	set( geometry, "radius", rdl2::Float( sphere->radius() ) );
+	const float radius = sphere->radius();
+	set( geometry, "radius", rdl2::Float( radius ) );
+	set( geometry, "zmin", rdl2::Float( sphere->zMin() * radius ) );
+	set( geometry, "zmax", rdl2::Float( sphere->zMax() * radius ) );
+	set( geometry, "phi_max", rdl2::Float( sphere->thetaMax() ) );
 	return geometry;
 }
 

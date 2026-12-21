@@ -84,7 +84,9 @@ renders on.
 
 **Scene translation** (`src/IECoreMoonRay`)
 
-- Meshes, curves, points and spheres; cameras (perspective, orthographic); transforms.
+- Meshes, curves, points and spheres, partial spheres included (`zMin`, `zMax`, `thetaMax` : the same
+  silhouettes as Cortex's matching meshes, `checks/moonray_partial_spheres.py`); cameras (perspective,
+  orthographic); transforms.
 - Primitive variables : `uv` and `N` go to the geometry itself; every other one (float, int, bool, string,
   colour, V2f, V3f, M44f; constant, uniform, vertex, varying or face-varying) becomes a MoonRay primitive
   attribute, read by MaterialX `geompropvalue`, MoonRay's attribute maps and `primvar:` outputs. MoonRay

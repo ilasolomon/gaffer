@@ -1549,6 +1549,33 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertNotIn( "light_filters", self.__block( rdla, "light:/unfiltered" ) )
 		self.assertNotIn( "light_filters", self.__block( rdla, "light:/unlinked" ) )
 
+	def testPartialSpheres( self ) :
+
+		# Cortex's `zMin` and `zMax` are fractions of the radius, MoonRay's
+		# `zmin` and `zmax` lengths, whose defaults would clip spheres of radius
+		# over one.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		attributes = renderer.attributes( IECore.CompoundObject( { "gaffer:automaticInstancing" : IECore.BoolData( False ) } ) )
+		with IECore.CapturingMessageHandler() as mh :
+			partial = renderer.object( "/partial", IECoreScene.SpherePrimitive( 2, -0.25, 0.75, 270 ), attributes )
+			full = renderer.object( "/full", IECoreScene.SpherePrimitive( 3 ), attributes )
+		self.assertEqual( mh.messages, [] )
+		renderer.render()
+		del partial, full, attributes
+		del renderer
+
+		rdla = fileName.read_text()
+		block = self.__block( rdla, "geometry:/partial" )
+		self.assertIn( '["radius"] = 2', block )
+		self.assertIn( '["zmin"] = -0.5', block )
+		self.assertIn( '["zmax"] = 1.5', block )
+		self.assertIn( '["phi_max"] = 270', block )
+		block = self.__block( rdla, "geometry:/full" )
+		self.assertIn( '["zmin"] = -3', block )
+		self.assertIn( '["zmax"] = 3', block )
+
 	def testUserAttributes( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"
