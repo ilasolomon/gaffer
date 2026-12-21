@@ -151,6 +151,8 @@ const InternedString g_lightMuteAttributeName( "light:mute" );
 const InternedString g_usdLightAttributeName( "light" );
 const InternedString g_doubleSidedAttributeName( "doubleSided" );
 const InternedString g_automaticInstancingAttributeName( "gaffer:automaticInstancing" );
+const InternedString g_lightsLinkType( "lights" );
+const InternedString g_shadowedLightsLinkType( "shadowedLights" );
 
 const char *g_visibilityAttributes[] = {
 	"visible_in_camera", "visible_shadow", "visible_diffuse_reflection", "visible_diffuse_transmission",
@@ -1019,11 +1021,56 @@ class MoonRayRenderer;
 // Geometry shared by instances : objects with the same geometry and the same
 // attributes. MoonRay generates a geometry referenced by an instancer in
 // object space and doesn't render it itself.
+// An object's light links : the lights that illuminate it and the lights
+// it casts shadows from. Unlinked means all lights.
+struct LightLinks
+{
+	bool lightsLinked = false;
+	vector<rdl2::Light *> lights;
+	bool shadowsLinked = false;
+	vector<rdl2::Light *> shadowedLights;
+
+	bool operator==( const LightLinks &other ) const
+	{
+		return
+			lightsLinked == other.lightsLinked && lights == other.lights &&
+			shadowsLinked == other.shadowsLinked && shadowedLights == other.shadowedLights
+		;
+	}
+
+	bool linked() const
+	{
+		return lightsLinked || shadowsLinked;
+	}
+
+	void hash( IECore::MurmurHash &h ) const
+	{
+		for( const auto &[isLinked, linkedLights] : { std::pair( lightsLinked, &lights ), std::pair( shadowsLinked, &shadowedLights ) } )
+		{
+			h.append( isLinked );
+			if( isLinked )
+			{
+				h.append( (uint64_t)linkedLights->size() );
+				for( rdl2::Light *light : *linkedLights )
+				{
+					h.append( light->getName() );
+				}
+			}
+		}
+	}
+};
+
 struct InstancePrototype
 {
 	rdl2::Geometry *geometry = nullptr;
 	ConstMoonRayAttributesPtr attributes;
 	bool curves = false;
+	// MoonRay instances take their prototype's light set and shadow set, so
+	// differently linked objects need prototypes of their own.
+	LightLinks links;
+	// Kept so the prototype can be made again for other links. Batch renders
+	// drop it once the scene is built.
+	IECore::ConstObjectPtr object;
 	// The entries that instance it. At zero, it is left out of the scene.
 	size_t users = 0;
 };
@@ -1042,6 +1089,7 @@ struct GeometryEntry
 	ConstMoonRayAttributesPtr attributes;
 	// Curves get their own variant of MaterialX surfaces.
 	bool curves = false;
+	LightLinks links;
 	bool removed = false;
 };
 
@@ -1066,9 +1114,12 @@ class MoonRayObject : public Renderer::ObjectInterface
 		void transform( const Renderer::TransformSamples &samples, const Renderer::SampleTimes &times ) override;
 		bool attributes( const Renderer::AttributesInterface *attributes ) override;
 
-		void link( const IECore::InternedString &type, const Renderer::ConstObjectSetPtr &objects ) override
+		void link( const IECore::InternedString &type, const Renderer::ConstObjectSetPtr &objects ) override;
+
+		// The light, for light links.
+		rdl2::Light *light() const
 		{
-			// Light linking is not supported yet : every object sees every light.
+			return m_lightEntry ? m_lightEntry->light : nullptr;
 		}
 
 		void assignID( uint32_t id ) override;
@@ -1433,6 +1484,15 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			buildScene();
 
+			if( m_renderType != Interactive )
+			{
+				// Only interactive renders relink after this.
+				for( auto &[hash, prototype] : m_prototypes )
+				{
+					prototype->object.reset();
+				}
+			}
+
 			if( m_renderType != SceneDescription )
 			{
 				// Converts the textures used for the first time, in parallel.
@@ -1586,10 +1646,14 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 		// The prototype for `object` with `attributes`, made if needed. Called
 		// with the lock held.
-		InstancePrototype *acquirePrototype( const IECore::Object *object, const MoonRayAttributes *attributes, bool curves )
+		InstancePrototype *acquirePrototype( const IECore::Object *object, const MoonRayAttributes *attributes, bool curves, const LightLinks &links = LightLinks() )
 		{
 			IECore::MurmurHash h = object->Object::hash();
 			attributes->hashInstance( h );
+			if( links.linked() )
+			{
+				links.hash( h );
+			}
 			std::unique_ptr<InstancePrototype> &prototype = m_prototypes[h];
 			if( !prototype )
 			{
@@ -1603,7 +1667,12 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				prototype->geometry = geometry;
 				prototype->attributes = attributes;
 				prototype->curves = curves;
+				prototype->links = links;
 				attributes->apply( geometry );
+			}
+			if( !prototype->object )
+			{
+				prototype->object = object;
 			}
 			else if( !prototype->users )
 			{
@@ -1622,6 +1691,92 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		}
 
 	public :
+
+		// Called by MoonRayObject with the lock held.
+		void link( GeometryEntry *entry, const IECore::InternedString &type, const Renderer::ConstObjectSetPtr &objects )
+		{
+			LightLinks links = entry->links;
+			bool *linked;
+			vector<rdl2::Light *> *lights;
+			if( type == g_lightsLinkType )
+			{
+				linked = &links.lightsLinked;
+				lights = &links.lights;
+			}
+			else if( type == g_shadowedLightsLinkType )
+			{
+				linked = &links.shadowsLinked;
+				lights = &links.shadowedLights;
+			}
+			else
+			{
+				return;
+			}
+			*linked = (bool)objects;
+			lights->clear();
+			if( objects )
+			{
+				for( const auto &o : *objects )
+				{
+					auto object = dynamic_cast<const MoonRayObject *>( o.get() );
+					if( rdl2::Light *light = object ? object->light() : nullptr )
+					{
+						lights->push_back( light );
+					}
+				}
+				std::sort( lights->begin(), lights->end(), [] ( rdl2::Light *a, rdl2::Light *b ) { return a->getName() < b->getName(); } );
+				lights->erase( std::unique( lights->begin(), lights->end() ), lights->end() );
+			}
+			if( links == entry->links )
+			{
+				return;
+			}
+			entry->links = links;
+			m_membershipChanged = true;
+
+			// Instances : move to prototypes with these links.
+			auto relink = [&] ( InstancePrototype *prototype ) -> InstancePrototype * {
+				if( prototype->links == links )
+				{
+					return prototype;
+				}
+				if( !prototype->object )
+				{
+					msg( Msg::Warning, g_context, fmt::format( "\"{}\" : light links can't change once a batch render has started", entry->geometry->getName() ) );
+					return prototype;
+				}
+				InstancePrototype *result = acquirePrototype( prototype->object.get(), prototype->attributes.get(), prototype->curves, links );
+				if( !result )
+				{
+					return prototype;
+				}
+				prototype->users--;
+				return result;
+			};
+			if( !entry->prototype && entry->pointPrototypes.empty() )
+			{
+				return;
+			}
+			if( entry->prototype )
+			{
+				entry->prototype = relink( entry->prototype );
+			}
+			for( auto &p : entry->pointPrototypes )
+			{
+				p = relink( p );
+			}
+			rdl2::SceneObjectVector references;
+			if( entry->prototype )
+			{
+				references.push_back( entry->prototype->geometry );
+			}
+			for( InstancePrototype *p : entry->pointPrototypes )
+			{
+				references.push_back( p->geometry );
+			}
+			rdl2::SceneObject::UpdateGuard guard( entry->geometry );
+			entry->geometry->set( "references", references );
+		}
 
 		// Called by MoonRayObject with the lock held : true if `attributes`
 		// can be used by `entry`'s instance, which shares its prototype's.
@@ -1771,9 +1926,12 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 							entry->attributes->surface()
 						;
 					}
+					// Instancers take their prototypes' sets.
+					const LightLinks &links = entry->prototype || entry->pointPrototypes.size() ? LightLinks() : entry->links;
 					layerContents.push_back( {
 						entry->geometry, surface ? surface : defaultMaterial,
-						entry->attributes ? entry->attributes->displacement() : nullptr
+						entry->attributes ? entry->attributes->displacement() : nullptr,
+						linkedLightSet( links, lightSet ), linkedShadowSet( links, lights )
 					} );
 				}
 
@@ -1798,7 +1956,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 						prototype->attributes->surface()
 					;
 					layerContents.push_back( {
-						prototype->geometry, surface ? surface : defaultMaterial, prototype->attributes->displacement()
+						prototype->geometry, surface ? surface : defaultMaterial, prototype->attributes->displacement(),
+						linkedLightSet( prototype->links, lightSet ), linkedShadowSet( prototype->links, lights )
 					} );
 				}
 
@@ -1843,8 +2002,9 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 					{
 						rdl2::LayerAssignment assignment;
 						assignment.mMaterial = e.material;
-						assignment.mLightSet = lightSet;
+						assignment.mLightSet = e.lightSet;
 						assignment.mDisplacement = e.displacement;
+						assignment.mShadowSet = e.shadowSet;
 						layer->assign( e.geometry, "", assignment );
 					}
 					m_layerContents = std::move( layerContents );
@@ -2529,11 +2689,76 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			rdl2::Geometry *geometry;
 			rdl2::Material *material;
 			rdl2::Displacement *displacement;
+			rdl2::LightSet *lightSet;
+			rdl2::ShadowSet *shadowSet;
 			bool operator==( const LayerEntry &other ) const
 			{
-				return geometry == other.geometry && material == other.material && displacement == other.displacement;
+				return
+					geometry == other.geometry && material == other.material && displacement == other.displacement &&
+					lightSet == other.lightSet && shadowSet == other.shadowSet
+				;
 			}
 		};
+
+		// The LightSet for `links` : the shared one for unlinked objects. Sets
+		// are named after their lights, and only written when those change.
+		rdl2::LightSet *linkedLightSet( const LightLinks &links, rdl2::LightSet *allLights )
+		{
+			if( !links.lightsLinked )
+			{
+				return allLights;
+			}
+			return lightSet<rdl2::LightSet>( "LightSet", "lightSet:", links.lights );
+		}
+
+		// The ShadowSet for `links`, which lists the lights the object casts
+		// no shadow from : all others than its shadowed lights.
+		rdl2::ShadowSet *linkedShadowSet( const LightLinks &links, const vector<rdl2::Light *> &allLights )
+		{
+			if( !links.shadowsLinked )
+			{
+				return nullptr;
+			}
+			const std::unordered_set<rdl2::Light *> shadowed( links.shadowedLights.begin(), links.shadowedLights.end() );
+			vector<rdl2::Light *> unshadowed;
+			for( rdl2::Light *light : allLights )
+			{
+				if( !shadowed.count( light ) )
+				{
+					unshadowed.push_back( light );
+				}
+			}
+			if( unshadowed.empty() )
+			{
+				return nullptr;
+			}
+			std::sort( unshadowed.begin(), unshadowed.end(), [] ( rdl2::Light *a, rdl2::Light *b ) { return a->getName() < b->getName(); } );
+			return lightSet<rdl2::ShadowSet>( "ShadowSet", "shadowSet:", unshadowed );
+		}
+
+		template<typename T>
+		T *lightSet( const string &className, const string &prefix, const vector<rdl2::Light *> &lights )
+		{
+			IECore::MurmurHash h;
+			for( rdl2::Light *light : lights )
+			{
+				h.append( light->getName() );
+			}
+			T *set = createOrGet( className, prefix + h.toString() )->template asA<T>();
+			auto &contents = m_linkSetContents[set];
+			if( contents != lights )
+			{
+				rdl2::SceneObject::UpdateGuard guard( set );
+				set->clear();
+				for( rdl2::Light *light : lights )
+				{
+					set->add( light );
+				}
+				contents = lights;
+			}
+			return set;
+		}
+		std::unordered_map<rdl2::LightSet *, vector<rdl2::Light *>> m_linkSetContents;
 		vector<rdl2::Light *> m_lightSetContents;
 		vector<LayerEntry> m_layerContents;
 
@@ -2560,6 +2785,16 @@ MoonRayObject::~MoonRayObject()
 	{
 		m_renderer->removed( m_entry, m_lightEntry );
 	}
+}
+
+void MoonRayObject::link( const IECore::InternedString &type, const Renderer::ConstObjectSetPtr &objects )
+{
+	if( !m_entry )
+	{
+		return;
+	}
+	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
+	m_renderer->link( m_entry, type, objects );
 }
 
 void MoonRayObject::assignID( uint32_t id )

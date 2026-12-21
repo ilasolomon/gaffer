@@ -37,6 +37,7 @@
 import unittest
 
 import GafferUSD
+import GafferMoonRay
 import GafferSceneTest
 
 # Gaffer's tests for every renderer. Features the backend doesn't have yet are
@@ -71,22 +72,6 @@ class MoonRayRenderTest( GafferSceneTest.RenderTest ) :
 	def testPointInstancerPrototypeAttributes( self ) :
 		pass
 
-	@unittest.skip( "Light linking is not translated yet" )
-	def testLightLinking( self ) :
-		pass
-
-	@unittest.skip( "Light linking is not translated yet" )
-	def testLightLinkingWithExclusions( self ) :
-		pass
-
-	@unittest.skip( "Light linking is not translated yet" )
-	def testShadowLinking( self ) :
-		pass
-
-	@unittest.skip( "Light linking is not translated yet" )
-	def testShadowLinkingExclusions( self ) :
-		pass
-
 	@unittest.skip( "`header:` metadata is not written to outputs yet" )
 	def testOutputMetadata( self ) :
 		pass
@@ -104,6 +89,41 @@ class MoonRayRenderTest( GafferSceneTest.RenderTest ) :
 		shader["parameters"]["specular"].setValue( 0 )
 		shader["parameters"]["emission"].setValue( 1 )
 		return shader, shader["parameters"]["emission_color"], shader["out"]["out"]
+
+	def _createOptions( self ) :
+
+		# No indirect light, which would lighten shadows.
+		options = GafferMoonRay.MoonRayOptions()
+		options["options"]["moonray:max_depth"]["enabled"].setValue( True )
+		options["options"]["moonray:max_depth"]["value"].setValue( 0 )
+		return options
+
+	def _cameraVisibilityAttribute( self ) :
+
+		return "moonray:visible_in_camera"
+
+	def _createDiffuseShader( self ) :
+
+		shader = GafferUSD.USDShader()
+		shader.loadShader( "ND_standard_surface_surfaceshader" )
+		shader["parameters"]["base"].setValue( 1 )
+		shader["parameters"]["specular"].setValue( 0 )
+		return shader, shader["parameters"]["base_color"], shader["out"]["out"]
+
+	def _createPointLight( self ) :
+
+		light = GafferUSD.USDLight()
+		light.loadShader( "SphereLight" )
+		light["parameters"]["radius"].setValue( 0.01 )
+		# USD lights are area lights : a small sphere needs a high intensity.
+		light["parameters"]["intensity"].setValue( 1000 )
+		return light, light["parameters"]["color"]
+
+	def _createDistantLight( self ) :
+
+		light = GafferUSD.USDLight()
+		light.loadShader( "DistantLight" )
+		return light, light["parameters"]["color"]
 
 	def _createColorAttributeReader( self, attributeName ) :
 

@@ -1164,6 +1164,19 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertAlmostEqual( alpha(), 1, places = 5 )
 		self.assertTrue( red() )
 
+		# Unlinked from the light, the instance moves to a prototype of its own
+		# and goes dark; linked again, it is lit.
+		renderer.pause()
+		b.link( "lights", set() )
+		renderer.render()
+		self.assertAlmostEqual( alpha(), 1, places = 5 )
+		self.assertLess( centre()[0], 0.01 )
+
+		renderer.pause()
+		b.link( "lights", None )
+		renderer.render()
+		self.assertTrue( red() )
+
 		# With no instances left, the prototype leaves the scene; a new
 		# instance brings it back.
 		renderer.pause()
@@ -1336,6 +1349,62 @@ class RendererTest( GafferTest.TestCase ) :
 		# P and uv go to the mesh itself, and Color4f has no UserData equivalent.
 		for name in [ "P", "uv", "c4" ] :
 			self.assertNotIn( 'UserData("primvar:{}:{}")'.format( prototype, name ), rdla )
+
+	def testLightLinking( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		lights = {}
+		for name in ( "/red", "/green" ) :
+			lights[name] = renderer.light(
+				name, None,
+				renderer.attributes( IECore.CompoundObject( { "moonray:light" : IECoreScene.ShaderNetwork(
+					shaders = { "l" : IECoreScene.Shader( "DistantLight", "moonray:light" ) }, output = ( "l", "out" )
+				) } ) )
+			)
+
+		attributes = renderer.attributes( IECore.CompoundObject() )
+		mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) )
+		objects = { name : renderer.object( name, mesh, attributes ) for name in ( "/all", "/redA", "/redB", "/noShadows", "/greenShadow" ) }
+		sphere = renderer.object( "/sphere", IECoreScene.SpherePrimitive(), attributes )
+
+		red = { lights["/red"] }
+		objects["/redA"].link( "lights", red )
+		objects["/redB"].link( "lights", red )
+		objects["/noShadows"].link( "shadowedLights", set() )
+		objects["/greenShadow"].link( "shadowedLights", { lights["/green"] } )
+		sphere.link( "lights", red )
+
+		renderer.render()
+		del objects, sphere, lights, attributes
+		del renderer
+
+		rdla = fileName.read_text()
+		def assignment( geometry ) :
+			m = re.search( r'\{{ *\w+\("{}"\), *"[^"]*", *\w+\("[^"]*"\), *(\w+\("[^"]*"\)|undef\(\)), *(\w+\("[^"]*"\)|undef\(\)), *(\w+\("[^"]*"\)|undef\(\)), *(\w+\("[^"]*"\)|undef\(\)), *(\w+\("[^"]*"\)|undef\(\))'.format( re.escape( geometry ) ), rdla )
+			self.assertIsNotNone( m, geometry )
+			# Light set and shadow set.
+			return m.group( 1 ), m.group( 5 )
+
+		prototypes = { name : self.__prototype( rdla, name ) for name in ( "/all", "/redA", "/redB", "/noShadows", "/greenShadow" ) }
+		# Objects linked alike share a prototype; others get their own.
+		self.assertEqual( prototypes["/redA"], prototypes["/redB"] )
+		self.assertEqual( len( set( prototypes.values() ) ), 4 )
+
+		self.assertEqual( assignment( prototypes["/all"] ), ( 'LightSet("__lightSet")', "undef()" ) )
+
+		lightSet, shadowSet = assignment( prototypes["/redA"] )
+		self.assertEqual( shadowSet, "undef()" )
+		self.assertRegex( rdla, re.escape( lightSet ) + r' \{\s*DistantLight\("light:/red"\),\s*\}' )
+		self.assertEqual( assignment( "geometry:/sphere" )[0], lightSet )
+
+		# The shadow set lists the lights an object casts no shadow from.
+		lightSet, shadowSet = assignment( prototypes["/noShadows"] )
+		self.assertEqual( lightSet, 'LightSet("__lightSet")' )
+		self.assertRegex( rdla, re.escape( shadowSet ) + r' \{\s*DistantLight\("light:/green"\),\s*DistantLight\("light:/red"\),\s*\}' )
+		lightSet, shadowSet = assignment( prototypes["/greenShadow"] )
+		self.assertRegex( rdla, re.escape( shadowSet ) + r' \{\s*DistantLight\("light:/red"\),\s*\}' )
 
 	def testPointInstancer( self ) :
 

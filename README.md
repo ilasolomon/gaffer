@@ -169,6 +169,12 @@ scene and in exported USD; the translation happens only inside the backend.
   (`checks/moonray_pointinstancer.py`) : 3.9 s and 1.15 GB peak with the adaptor off, 17.7 s and 1.91 GB
   with it on. Gaffer's own `RenderTest` runs for MoonRay (`GafferMoonRayTest.MoonRayRenderTest`), with
   the features below skipped.
+- **Light linking** (`linkedLights`) and **shadow linking** (`shadowedLights`) : each object's layer
+  assignment gets a LightSet of its linked lights and a ShadowSet of the lights it casts no shadow from
+  (all but its shadowed lights). Unlinked objects share one LightSet of all lights. MoonRay instances take
+  their prototype's sets, so differently linked objects get prototypes of their own; links edited in an
+  interactive render move an instance to the right prototype. Gaffer's light and shadow linking tests pass.
+  Light filter links are not translated (light filters aren't).
 - **Transparent shadows**, as Arnold and RenderMan do : MoonRay's shadow rays stop at glass, so transmissive
   MaterialX surfaces get a `RaySwitchMaterial` whose shadow-ray material has a presence of
   `1 - transmission`, and `enable_presence_shadows` is on by default. Camera rays see the material
@@ -287,7 +293,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
   `primvar:` outputs need a primvar of the type they ask for.
 - In MoonRay's viewer : moving its camera doesn't move Gaffer's; geometry edits reload the whole scene,
   which takes a while for large scenes (textures are read again).
-- Not translated yet : motion blur, depth of field, light linking, light filters, crop and overscan,
+- Not translated yet : motion blur, depth of field, light filters, crop and overscan,
   `instanceID` outputs, `header:` output metadata, `user:` attributes read by shaders.
   Encapsulated Instancers (capsules) render nothing.
 - MaterialX : `generalized_schlick_bsdf` is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
@@ -306,7 +312,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
    Arras session.
 4. Production features : AOVs (*done* : LPEs, state and material AOVs, IDs, Cryptomatte), instancing
    (*done* : automatic instancing and point instancers; capsules to do),
-   motion blur, light linking, volumes, denoising.
+   light linking (*done*), motion blur, volumes, denoising.
 
 # Gaffer #
 
