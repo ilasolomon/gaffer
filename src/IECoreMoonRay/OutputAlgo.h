@@ -68,8 +68,10 @@ struct AOV
 	/// The channels' names in images : `layerName`, or the name in the data.
 	std::string layerName;
 	int numChannels = 0;
-	/// `float id` : Gaffer's object IDs.
+	/// `float id` and `float instanceID` : Gaffer's object and instance IDs,
+	/// rendered from the `idAttribute` primitive attribute.
 	bool id = false;
+	std::string idAttribute;
 	/// `cryptomatte object` : object names, as Cryptomatte. MoonRay names the
 	/// channels `CryptomatteNN`, and reads the IDs from `cryptomattePrimitiveAttribute()`.
 	bool cryptomatte = false;
@@ -87,8 +89,16 @@ float cryptomatteID( const std::string &name );
 /// Gaffer's Cryptomatte node and compositors match names to IDs.
 void cryptomatteMetadata( const std::vector<std::string> &names, std::vector<std::string> &attributeNames, std::vector<std::string> &types, std::vector<std::string> &values );
 
+/// Appends the `header:<name>` parameters of `output` as EXR header attributes
+/// (the `name`, `type` and `value` of a MoonRay Metadata object). Types MoonRay
+/// can't write are skipped with a warning.
+void headerMetadata( const IECoreScene::Output *output, std::vector<std::string> &attributeNames, std::vector<std::string> &types, std::vector<std::string> &values );
+
 /// The constant primitive attribute holding Gaffer's object IDs, as numbers.
 const std::string &idPrimitiveAttribute();
+/// The primitive attribute holding Gaffer's instance IDs, as numbers : constant,
+/// or one per instance on a point instancer.
+const std::string &instanceIDPrimitiveAttribute();
 
 /// Supported data :
 ///
@@ -102,6 +112,8 @@ const std::string &idPrimitiveAttribute();
 ///   results (`alpha`, `weight`, `heat_map`, `wireframe`, `beauty_aux`, `alpha_aux`).
 ///
 /// - `float id` : Gaffer's object IDs (`idPrimitiveAttribute()`), closest filtered.
+/// - `float instanceID` : Gaffer's instance IDs (`instanceIDPrimitiveAttribute()`),
+///   closest filtered.
 /// - `cryptomatte object` : Cryptomatte for object names, in batch renders.
 ///
 /// `<type>` is `float`, `color`, `vector`, `normal`, `point` or `uv`.

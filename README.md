@@ -115,7 +115,12 @@ renders on.
   - Material AOVs, `shader:<expression>` : `albedo`, `color`, `roughness`, `normal`, `emission`, `radius`,
     `factor`, `matte`, `pbr_validity`, `eye_mask`, narrowed by lobe (`RD.color`, `G.roughness`, `SS.radius`).
   - Primitive attributes, `primvar:<name>`, and the `wireframe`, `alpha` and `weight` results.
-  - `float id` : Gaffer's object IDs, so objects can be picked in the Viewer.
+  - `float id` : Gaffer's object IDs, so objects can be picked in the Viewer, and with the render manifest in
+    batch files (MoonRay writes numbers : the backend rewrites them as the bits of Gaffer's `uint32_t` IDs).
+  - `float instanceID` : Gaffer's instance IDs, from encapsulated Instancers and point instancers (their points'
+    `id`s, or their indices), as `float id`. Exact up to 2^24.
+  - `header:<name>` output parameters : EXR header attributes (int, bool, float, double, string, V2i, V2f, V3i,
+    V3f, Color3f, M33f, M44f). The outputs writing one file share its header, as MoonRay requires.
   - `cryptomatte object` (batch only), with its manifest in the EXR header for Gaffer's `Cryptomatte` node.
     It adds a `cryptomatte_object` channel to the file, which MoonRay needs to load the IDs.
   - Output parameters : `filter` (`closest`, `min`, `max`, `sum`, else average), `halfFloat`, `layerName`,
@@ -329,14 +334,13 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 - Orthographic cameras (the Viewer's front, side and top views) render nothing after they are moved in an
   interactive render, from a MoonRay bug (its orthographic rays take their direction with a point
   transform). Perspective cameras are fine.
-- AOVs : closest-filtered outputs are infinite in empty pixels (batch `id` files); Cryptomatte is object
+- AOVs : closest-filtered outputs are infinite in empty pixels (not `id` and `instanceID`, which are zero); Cryptomatte is object
   names only and batch only; camera-visible lights (a dome seen directly) are in no light path expression
   in MoonRay's default vectorized mode, so passes add up to less than the beauty where the dome shows;
   `primvar:` outputs need a primvar of the type they ask for.
 - In MoonRay's viewer : moving its camera doesn't move Gaffer's; geometry edits reload the whole scene,
   which takes a while for large scenes (textures are read again).
-- Not translated yet : crop and overscan,
-  `instanceID` outputs, `header:` output metadata.
+- Not translated yet : crop and overscan.
 - MaterialX : partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
   0.5 mix, from Dwa's metallic model), and Dwa's fuzz is brighter than MaterialX's sheen. MoonRay's noise
   nodes don't match MaterialX's reference noise, so noise patterns differ from other renderers.

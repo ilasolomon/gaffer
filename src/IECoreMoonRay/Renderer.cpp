@@ -79,6 +79,8 @@
 
 #include "boost/algorithm/string/predicate.hpp"
 
+#include "OpenImageIO/imageio.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1194,10 +1196,7 @@ class MoonRayObject : public Renderer::ObjectInterface
 		}
 
 		void assignID( uint32_t id ) override;
-
-		void assignInstanceID( uint32_t id ) override
-		{
-		}
+		void assignInstanceID( uint32_t id ) override;
 
 	private :
 
@@ -1884,6 +1883,19 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 			GeometryAlgo::convertInstanceAttributes( pointInstancer, instancer, m_context );
 			moonRayAttributes->apply( instancer );
+			if( hasInstanceIDOutput() )
+			{
+				// Gaffer's instance IDs : the points' IDs, or their indices, plus one
+				// (zero is the background).
+				const auto ids = pointInstancer->getID();
+				rdl2::FloatVector instanceIDs( count );
+				for( size_t i = 0; i < count; ++i )
+				{
+					const int64_t id = ids && i < ids.size() ? ids[i] : (int64_t)i;
+					instanceIDs[i] = static_cast<float>( id + 1 );
+				}
+				setFloatPrimitiveAttribute( instancer, "instanceID:", OutputAlgo::instanceIDPrimitiveAttribute(), instanceIDs );
+			}
 
 
 			m_geometry.push_back( std::make_unique<GeometryEntry>() );
@@ -1972,6 +1984,27 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			setConstantPrimitiveAttribute( geometry, "id:", OutputAlgo::idPrimitiveAttribute(), static_cast<float>( id ) );
 		}
 
+		// Called by MoonRayObject with the lock held : Gaffer's instance ID
+		// (from an encapsulated Instancer), as `assignID()`.
+		void assignInstanceID( rdl2::Geometry *geometry, uint32_t id )
+		{
+			setConstantPrimitiveAttribute( geometry, "instanceID:", OutputAlgo::instanceIDPrimitiveAttribute(), static_cast<float>( id ) );
+		}
+
+		// True if an output renders instance IDs : point instancers only
+		// give their points IDs then.
+		bool hasInstanceIDOutput() const
+		{
+			for( const auto &[name, output] : m_outputs )
+			{
+				if( output && output->getData() == "float instanceID" )
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
 		// Constant float primitive attributes : a UserData object named
 		// `prefix + geometry name` for each, which `primitive_attributes` lists.
 		// Called with the lock held.
@@ -1984,11 +2017,18 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			{
 				count = std::max<size_t>( 1, geometry->get<rdl2::Mat4dVector>( "xform_list" ).size() );
 			}
+			setFloatPrimitiveAttribute( geometry, prefix, name, rdl2::FloatVector( count, value ) );
+		}
+
+		// As above, with a value for each instance of an RdlInstancerGeometry.
+		// Called with the lock held.
+		void setFloatPrimitiveAttribute( rdl2::Geometry *geometry, const string &prefix, const string &name, const rdl2::FloatVector &values )
+		{
 			rdl2::SceneObject *userData = createOrGet( "UserData", prefix + geometry->getName() );
 			{
 				rdl2::SceneObject::UpdateGuard guard( userData );
 				userData->set( "float_key", name );
-				userData->set( "float_values_0", rdl2::FloatVector( count, value ) );
+				userData->set( "float_values_0", values );
 				userData->set( "rate", rdl2::Int( 1 ) ); // Constant
 			}
 
@@ -2010,12 +2050,12 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			for( rdl2::SceneObject *o : geometry->get( key ) )
 			{
 				const string &n = o->getName();
-				if( n != "id:" + geometry->getName() && n != "cryptomatte:" + geometry->getName() )
+				if( n != "id:" + geometry->getName() && n != "instanceID:" + geometry->getName() && n != "cryptomatte:" + geometry->getName() )
 				{
 					userDatas.push_back( o );
 				}
 			}
-			for( const char *p : { "id:", "cryptomatte:" } )
+			for( const char *p : { "id:", "instanceID:", "cryptomatte:" } )
 			{
 				const string userDataName = p + geometry->getName();
 				if( m_context.sceneObjectExists( userDataName ) )
@@ -2629,10 +2669,12 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 			else
 			{
+				std::map<string, FileOutputs> files;
 				for( const auto &[name, output] : m_outputs )
 				{
-					buildOutput( name, output.get(), camera );
+					buildOutput( name, output.get(), camera, files[output->getName()] );
 				}
+				setFileMetadata( files );
 			}
 
 			// RenderOutputs for display. rdl2 can't delete objects, so those
@@ -2909,7 +2951,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			return object;
 		}
 
-		void addRenderOutput( const string &name, const string &fileName, rdl2::Int result, const string &channelName, const CameraEntry *camera )
+		rdl2::SceneObject *addRenderOutput( const string &name, const string &fileName, rdl2::Int result, const string &channelName, const CameraEntry *camera )
 		{
 			rdl2::SceneObject *object = createOrGet( "RenderOutput", "output:" + name );
 			rdl2::SceneObject::UpdateGuard guard( object );
@@ -2920,12 +2962,44 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			{
 				object->set( "camera", static_cast<rdl2::SceneObject *>( camera->camera ) );
 			}
+			return object;
+		}
+
+		// The RenderOutputs writing to a file, and its EXR header attributes.
+		struct FileOutputs
+		{
+			vector<rdl2::SceneObject *> renderOutputs;
+			vector<string> attributeNames, types, values;
+		};
+
+		// MoonRay skips a RenderOutput whose Metadata differs from that of another
+		// writing the same file : each file gets one, with every output's
+		// `header:` parameters and the Cryptomatte manifest.
+		void setFileMetadata( const std::map<string, FileOutputs> &files )
+		{
+			for( const auto &[fileName, file] : files )
+			{
+				rdl2::SceneObject *metadata = nullptr;
+				if( !file.attributeNames.empty() )
+				{
+					metadata = createOrGet( "Metadata", "file:" + fileName + ":metadata" );
+					rdl2::SceneObject::UpdateGuard guard( metadata );
+					metadata->set( "name", rdl2::StringVector( file.attributeNames ) );
+					metadata->set( "type", rdl2::StringVector( file.types ) );
+					metadata->set( "value", rdl2::StringVector( file.values ) );
+				}
+				for( rdl2::SceneObject *renderOutput : file.renderOutputs )
+				{
+					rdl2::SceneObject::UpdateGuard guard( renderOutput );
+					renderOutput->set( "exr_header_attributes", metadata );
+				}
+			}
 		}
 
 		// Gives every geometry its Cryptomatte ID, and returns the Metadata
 		// object with the manifest. Called with the lock held, before the
 		// output is updated.
-		rdl2::SceneObject *cryptomatteMetadata( const InternedString &outputName, const string &fileName )
+		void cryptomatteMetadata( const InternedString &outputName, const string &fileName, FileOutputs &file )
 		{
 			vector<string> names;
 			for( const auto &entry : m_geometry )
@@ -2965,17 +3039,11 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				request->set( "math_filter", rdl2::Int( rdl2::RenderOutput::MATH_FILTER_CLOSEST ) );
 			}
 
-			vector<string> attributeNames, types, values;
-			OutputAlgo::cryptomatteMetadata( names, attributeNames, types, values );
-			rdl2::SceneObject *metadata = createOrGet( "Metadata", "output:" + outputName.string() + ":metadata" );
-			rdl2::SceneObject::UpdateGuard guard( metadata );
-			metadata->set( "name", attributeNames );
-			metadata->set( "type", types );
-			metadata->set( "value", values );
-			return metadata;
+			file.renderOutputs.push_back( request );
+			OutputAlgo::cryptomatteMetadata( names, file.attributeNames, file.types, file.values );
 		}
 
-		void buildOutput( const InternedString &name, const IECoreScene::Output *output, const CameraEntry *camera )
+		void buildOutput( const InternedString &name, const IECoreScene::Output *output, const CameraEntry *camera, FileOutputs &file )
 		{
 			if( output->getType() == "ieDisplay" )
 			{
@@ -2985,35 +3053,39 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			const string fileName = output->getName();
 			const OutputAlgo::AOV aov = OutputAlgo::parse( name, output );
+			if( aov.kind != OutputAlgo::AOV::Kind::Unsupported )
+			{
+				OutputAlgo::headerMetadata( output, file.attributeNames, file.types, file.values );
+			}
 			switch( aov.kind )
 			{
 				case OutputAlgo::AOV::Kind::Beauty :
 					if( aov.alpha )
 					{
-						addRenderOutput( name.string() + ":beauty", fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera );
-						addRenderOutput( name.string() + ":alpha", fileName, rdl2::RenderOutput::RESULT_ALPHA, "A", camera );
+						file.renderOutputs.push_back( addRenderOutput( name.string() + ":beauty", fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera ) );
+						file.renderOutputs.push_back( addRenderOutput( name.string() + ":alpha", fileName, rdl2::RenderOutput::RESULT_ALPHA, "A", camera ) );
 					}
 					else
 					{
-						addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera );
+						file.renderOutputs.push_back( addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera ) );
 					}
 					break;
 				case OutputAlgo::AOV::Kind::Depth :
-					addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_DEPTH, "Z", camera );
+					file.renderOutputs.push_back( addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_DEPTH, "Z", camera ) );
 					break;
 				case OutputAlgo::AOV::Kind::RenderOutput : {
-					rdl2::SceneObject *metadata = aov.cryptomatte ? cryptomatteMetadata( name, fileName ) : nullptr;
+					if( aov.cryptomatte )
+					{
+						cryptomatteMetadata( name, fileName, file );
+					}
 					rdl2::SceneObject *object = createOrReset( "RenderOutput", "output:" + name.string() );
+					file.renderOutputs.push_back( object );
 					rdl2::SceneObject::UpdateGuard guard( object );
 					OutputAlgo::setRenderOutput( object, output, aov );
 					object->set( "file_name", fileName );
 					if( camera )
 					{
 						object->set( "camera", static_cast<rdl2::SceneObject *>( camera->camera ) );
-					}
-					if( aov.cryptomatte )
-					{
-						object->set( "exr_header_attributes", metadata );
 					}
 					break;
 				}
@@ -3384,6 +3456,86 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			{
 				throw IECore::Exception( fmt::format( "MoonRay failed (status {}) : {}", status, command ) );
 			}
+
+			convertIDFiles();
+		}
+
+		// MoonRay writes `float id` and `float instanceID` outputs as numbers :
+		// in their files, they become the bits of Gaffer's `uint32_t` IDs, as
+		// the display driver path does (see `renderInteractive()`).
+		void convertIDFiles()
+		{
+			std::map<string, std::set<string>> idChannels;
+			for( const auto &[name, output] : m_outputs )
+			{
+				const OutputAlgo::AOV aov = OutputAlgo::parse( name, output.get() );
+				if( aov.id && output->getType() == "exr" )
+				{
+					const BoolData *halfFloat = output->parametersData()->member<BoolData>( "halfFloat" );
+					if( halfFloat && halfFloat->readable() )
+					{
+						msg( Msg::Warning, g_context, fmt::format( "Output \"{}\" : IDs need full float channels, not half", name.string() ) );
+						continue;
+					}
+					idChannels[output->getName()].insert( aov.layerName );
+				}
+			}
+			for( const auto &[fileName, channels] : idChannels )
+			{
+				convertIDFile( fileName, channels );
+			}
+		}
+
+		void convertIDFile( const string &fileName, const std::set<string> &channels )
+		{
+			auto input = OIIO::ImageInput::open( fileName );
+			if( !input )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Can't read \"{}\" to convert its IDs : {}", fileName, OIIO::geterror() ) );
+				return;
+			}
+			const OIIO::ImageSpec spec = input->spec();
+			vector<int> idChannels;
+			for( int c = 0; c < spec.nchannels; ++c )
+			{
+				if( channels.count( spec.channelnames[c] ) )
+				{
+					idChannels.push_back( c );
+				}
+			}
+			if( idChannels.empty() || spec.deep )
+			{
+				return;
+			}
+			vector<float> pixels( (size_t)spec.image_pixels() * spec.nchannels );
+			if( !input->read_image( 0, 0, 0, spec.nchannels, OIIO::TypeDesc::FLOAT, pixels.data() ) )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Can't read \"{}\" to convert its IDs : {}", fileName, input->geterror() ) );
+				return;
+			}
+			input->close();
+
+			for( size_t i = 0, n = spec.image_pixels(); i < n; ++i )
+			{
+				for( int c : idChannels )
+				{
+					float &v = pixels[i * spec.nchannels + c];
+					// Pixels with nothing in them are infinite (closest filter).
+					const uint32_t id = v > 0.0f && v < 4294967040.0f ? static_cast<uint32_t>( v + 0.5f ) : 0;
+					std::memcpy( &v, &id, sizeof( id ) );
+				}
+			}
+
+			const string tmpFileName = fileName + ".ids.exr";
+			auto output = OIIO::ImageOutput::create( tmpFileName );
+			if( !output || !output->open( tmpFileName, spec ) || !output->write_image( OIIO::TypeDesc::FLOAT, pixels.data() ) || !output->close() )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Can't write \"{}\" with its IDs converted : {}", fileName, output ? output->geterror() : OIIO::geterror() ) );
+				std::error_code ec;
+				std::filesystem::remove( tmpFileName, ec );
+				return;
+			}
+			std::filesystem::rename( tmpFileName, fileName );
 		}
 
 		const RenderType m_renderType;
@@ -3552,6 +3704,16 @@ void MoonRayObject::link( const IECore::InternedString &type, const Renderer::Co
 	}
 	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
 	m_renderer->link( m_entry, type, objects );
+}
+
+void MoonRayObject::assignInstanceID( uint32_t id )
+{
+	if( !m_entry )
+	{
+		return;
+	}
+	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
+	m_renderer->assignInstanceID( m_entry->geometry, id );
 }
 
 void MoonRayObject::assignID( uint32_t id )

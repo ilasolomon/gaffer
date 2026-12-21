@@ -38,6 +38,7 @@
 
 #include "DataAlgo.h"
 
+#include "IECore/MessageHandler.h"
 #include "IECore/SimpleTypedData.h"
 
 #include "scene_rdl2/scene/rdl2/RenderOutput.h"
@@ -46,6 +47,7 @@
 
 #include "fmt/format.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include <unordered_map>
@@ -179,9 +181,96 @@ string layerName( const InternedString &outputName, const IECoreScene::Output *o
 
 } // namespace
 
+namespace
+{
+
+template<typename T>
+string joined( const T *begin, size_t n )
+{
+	string result;
+	for( size_t i = 0; i < n; ++i )
+	{
+		result += ( i ? " " : "" ) + fmt::format( "{}", begin[i] );
+	}
+	return result;
+}
+
+// MoonRay's Metadata type and value for `data`, or false.
+bool headerValue( const Data *data, string &type, string &value )
+{
+	switch( data->typeId() )
+	{
+		case IntDataTypeId :
+			type = "int"; value = fmt::format( "{}", static_cast<const IntData *>( data )->readable() ); return true;
+		case BoolDataTypeId :
+			type = "int"; value = static_cast<const BoolData *>( data )->readable() ? "1" : "0"; return true;
+		case FloatDataTypeId :
+			type = "float"; value = fmt::format( "{}", static_cast<const FloatData *>( data )->readable() ); return true;
+		case DoubleDataTypeId :
+			type = "double"; value = fmt::format( "{}", static_cast<const DoubleData *>( data )->readable() ); return true;
+		case StringDataTypeId :
+			type = "string"; value = static_cast<const StringData *>( data )->readable(); return true;
+		case V2iDataTypeId :
+			type = "v2i"; value = joined( static_cast<const V2iData *>( data )->readable().getValue(), 2 ); return true;
+		case V2fDataTypeId :
+			type = "v2f"; value = joined( static_cast<const V2fData *>( data )->readable().getValue(), 2 ); return true;
+		case V3iDataTypeId :
+			type = "v3i"; value = joined( static_cast<const V3iData *>( data )->readable().getValue(), 3 ); return true;
+		case V3fDataTypeId :
+			type = "v3f"; value = joined( static_cast<const V3fData *>( data )->readable().getValue(), 3 ); return true;
+		case Color3fDataTypeId :
+			type = "v3f"; value = joined( static_cast<const Color3fData *>( data )->readable().getValue(), 3 ); return true;
+		case M33fDataTypeId :
+			type = "m33f"; value = joined( static_cast<const M33fData *>( data )->readable().getValue(), 9 ); return true;
+		case M44fDataTypeId :
+			type = "m44f"; value = joined( static_cast<const M44fData *>( data )->readable().getValue(), 16 ); return true;
+		default :
+			return false;
+	}
+}
+
+} // namespace
+
+void OutputAlgo::headerMetadata( const IECoreScene::Output *output, std::vector<std::string> &attributeNames, std::vector<std::string> &types, std::vector<std::string> &values )
+{
+	static const string g_prefix = "header:";
+	for( const auto &[name, data] : output->parameters() )
+	{
+		if( !boost::starts_with( name.string(), g_prefix ) )
+		{
+			continue;
+		}
+		const string attributeName = name.string().substr( g_prefix.size() );
+		string type, value;
+		if( !headerValue( data.get(), type, value ) )
+		{
+			msg( Msg::Warning, "IECoreMoonRay::OutputAlgo", fmt::format( "Output \"{}\" : header \"{}\" has a type MoonRay can't write ({})", output->getName(), attributeName, data->typeName() ) );
+			continue;
+		}
+		// A later value replaces an earlier one.
+		auto it = std::find( attributeNames.begin(), attributeNames.end(), attributeName );
+		if( it != attributeNames.end() )
+		{
+			const size_t i = it - attributeNames.begin();
+			types[i] = type;
+			values[i] = value;
+			continue;
+		}
+		attributeNames.push_back( attributeName );
+		types.push_back( type );
+		values.push_back( value );
+	}
+}
+
 const std::string &OutputAlgo::idPrimitiveAttribute()
 {
 	static const string g_name = "gaffer_id";
+	return g_name;
+}
+
+const std::string &OutputAlgo::instanceIDPrimitiveAttribute()
+{
+	static const string g_name = "gaffer_instance_id";
 	return g_name;
 }
 
@@ -302,12 +391,13 @@ OutputAlgo::AOV OutputAlgo::parse( const IECore::InternedString &name, const IEC
 		result.layerName = "Cryptomatte";
 		return result;
 	}
-	if( d.type == "float" && d.name == "id" )
+	if( d.type == "float" && ( d.name == "id" || d.name == "instanceID" ) )
 	{
 		result.kind = AOV::Kind::RenderOutput;
 		result.numChannels = 1;
 		result.id = true;
-		result.layerName = layerName( name, output, "id" );
+		result.idAttribute = d.name == "id" ? idPrimitiveAttribute() : instanceIDPrimitiveAttribute();
+		result.layerName = layerName( name, output, d.name );
 		return result;
 	}
 	if( d.type == "lpe" && !d.name.empty() )
@@ -375,7 +465,7 @@ void OutputAlgo::setRenderOutput( rdl2::SceneObject *renderOutput, const IECoreS
 	else if( aov.id )
 	{
 		renderOutput->set( "result", rdl2::Int( RO::RESULT_PRIMITIVE_ATTRIBUTE ) );
-		renderOutput->set( "primitive_attribute", idPrimitiveAttribute() );
+		renderOutput->set( "primitive_attribute", aov.idAttribute );
 		renderOutput->set( "primitive_attribute_type", rdl2::Int( RO::PRIMITIVE_ATTRIBUTE_TYPE_FLOAT ) );
 	}
 	else if( d.type == "lpe" )

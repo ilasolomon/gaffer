@@ -59,20 +59,9 @@ class MoonRayRenderTest( GafferSceneTest.RenderTest ) :
 	def testCropWindow( self ) :
 		pass
 
+	# Its ID checks pass ; it also expects nothing to be logged, and MoonRay logs its progress.
 	@unittest.skip( "MoonRay's log reaches the message handler as Debug messages" )
 	def testIDOutput( self ) :
-		pass
-
-	@unittest.skip( "`instanceID` outputs are not supported" )
-	def testInstanceIDOutput( self ) :
-		pass
-
-	@unittest.skip( "`instanceID` outputs are not supported" )
-	def testPointInstancerIDOutputs( self ) :
-		pass
-
-	@unittest.skip( "`header:` metadata is not written to outputs yet" )
-	def testOutputMetadata( self ) :
 		pass
 
 	# An emissive standard_surface : MaterialX's `surface_unlit` is not translated.

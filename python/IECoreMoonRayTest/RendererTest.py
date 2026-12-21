@@ -1334,10 +1334,10 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertAlmostEqual( pixel( "N.B" ), 1, delta = 0.01 )
 		self.assertAlmostEqual( pixel( "albedo.R" ), 1, delta = 0.01 )
 		self.assertEqual( pixel( "albedo.G" ), 0 )
-		# Batch IDs are numbers.
-		self.assertEqual( pixel( "id" ), 42 )
-		# MoonRay's closest filter leaves empty pixels infinite.
-		self.assertEqual( pixel( "id", 0 ), math.inf )
+		# IDs are the bits of Gaffer's `uint32_t`, zero where empty.
+		idBits = lambda v : struct.unpack( "I", struct.pack( "f", v ) )[0]
+		self.assertEqual( idBits( pixel( "id" ) ), 42 )
+		self.assertEqual( idBits( pixel( "id", 0 ) ), 0 )
 
 		# Cryptomatte, matching its manifest.
 		blindData = image.blindData()
@@ -1548,6 +1548,38 @@ class RendererTest( GafferTest.TestCase ) :
 		)
 		self.assertNotIn( "light_filters", self.__block( rdla, "light:/unfiltered" ) )
 		self.assertNotIn( "light_filters", self.__block( rdla, "light:/unlinked" ) )
+
+	def testOutputHeaders( self ) :
+
+		# `header:` parameters become EXR header attributes. MoonRay skips outputs
+		# writing to one file with different Metadata : the file's outputs share
+		# one, with all their headers. `float instanceID` renders the instance IDs.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		renderer.output( "beauty", IECoreScene.Output( "/tmp/a.exr", "exr", "rgba", {
+			"header:test:int" : IECore.IntData( 1 ),
+			"header:test:string" : IECore.StringData( "a b" ),
+		} ) )
+		renderer.output( "instanceID", IECoreScene.Output( "/tmp/a.exr", "exr", "float instanceID", {
+			"header:test:matrix" : IECore.M44fData( imath.M44f( *range( 1, 17 ) ) ),
+		} ) )
+		renderer.output( "other", IECoreScene.Output( "/tmp/b.exr", "exr", "rgba", {} ) )
+		renderer.render()
+		del renderer
+
+		rdla = fileName.read_text()
+		metadata = self.__block( rdla, "file:/tmp/a.exr:metadata" )
+		self.assertIn( '{"test:int", "int", "1"}', metadata )
+		self.assertIn( '{"test:string", "string", "a b"}', metadata )
+		self.assertIn( '{"test:matrix", "m44f", "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16"}', metadata )
+		for output in ( "beauty:beauty", "beauty:alpha", "instanceID" ) :
+			self.assertIn( '["exr_header_attributes"] = Metadata("file:/tmp/a.exr:metadata")', self.__block( rdla, "output:" + output ) )
+		self.assertNotIn( "exr_header_attributes", self.__block( rdla, "output:other:beauty" ) )
+
+		block = self.__block( rdla, "output:instanceID" )
+		self.assertIn( '["primitive_attribute"] = "gaffer_instance_id"', block )
+		self.assertIn( '["channel_name"] = "instanceID"', block )
 
 	def testPartialSpheres( self ) :
 
@@ -1913,7 +1945,7 @@ class RendererTest( GafferTest.TestCase ) :
 		left, middle, right = 33, 48, 62
 		for x, plane in [ ( left, 1 ), ( middle, 2 ), ( right, 3 ) ] :
 			self.assertEqual( pixel( "A", x ), 1 )
-			self.assertEqual( pixel( "id", x ), plane )
+			self.assertEqual( struct.unpack( "I", struct.pack( "f", pixel( "id", x ) ) )[0], plane )
 		for x in ( left, middle ) :
 			self.assertGreater( pixel( "R", x ), 0.5 )
 			self.assertLess( pixel( "B", x ), 0.05 )
