@@ -85,6 +85,11 @@ renders on.
 **Scene translation** (`src/IECoreMoonRay`)
 
 - Meshes, curves, points and spheres; cameras (perspective, orthographic); transforms; uv and N primvars.
+  Curves' `uv` goes to MoonRay as `uv_list` (per curve, as groomed hair has, per vertex, or constant), so
+  textures on hair use the surface's uv rather than MoonRay's along-the-curve parametrisation.
+- With no camera chosen, the scene renders through a default camera, as with Gaffer's other renderers.
+- A connection to a float, colour or vec2 parameter of a native MoonRay shader sets its value to one, as
+  MoonRay expects for a bound attribute.
 - Native MoonRay shader networks and lights.
 - Render outputs (`OutputAlgo.cpp`), to EXR files and to Gaffer's Viewer :
   - `rgba`, `rgb`, depth (`float Z`).
@@ -108,6 +113,9 @@ renders on.
 **USD lights** (`LightAlgo.cpp`) : Rect, Disk, Sphere, Cylinder, Distant and Dome lights, with colour
 temperature, exposure, `normalize` and cone shaping (spot lights), converted to MoonRay lights following
 the UsdLux definitions. Checked against Cycles, Arnold and RenderMan on the same scenes.
+Normalised distant lights give UsdLux's illuminance (`intensity`), not MoonRay's (pi x `intensity`).
+Dome lights are visible to the camera, as in Gaffer's other renderers and Hydra (MoonRay's lights follow its
+`lights_visible_in_camera` option, off by default).
 
 **MaterialX, translated at render time** (`MaterialXAlgo.cpp`). MaterialX graphs stay pure MaterialX in the
 scene and in exported USD; the translation happens only inside the backend.
@@ -118,7 +126,8 @@ scene and in exported USD; the translation happens only inside the backend.
   `oren_nayar`, `dielectric`, `conductor`, `sheen`, `mix_bsdf`, `layer_bsdf` ...) become Dwa material layers.
 - `UsdPreviewSurface` and `UsdUVTexture` render natively.
 - Inputs, nodes and closures MoonRay can't represent are listed in one warning per material, never
-  silently dropped (asset-side problems are reported, not worked around).
+  silently dropped (asset-side problems are reported, not worked around). Inputs MoonRay's classes lack
+  (MaterialX 1.39's worley noise `style`) are removed, with a warning unless they are at their default.
 - Surface priority : `moonray:surface`, then `mtlx:surface`, then `surface`.
 - **Transparent shadows**, as Arnold and RenderMan do : MoonRay's shadow rays stop at glass, so transmissive
   MaterialX surfaces get a `RaySwitchMaterial` whose shadow-ray material has a presence of
@@ -152,6 +161,8 @@ scene and in exported USD; the translation happens only inside the backend.
 - Edits are sent as rdl2 deltas, geometry included : on the sphere test scene the first pixels of an
   edit arrive in about 0.25s. Removed objects are hidden (rdl2 objects can't be deleted) : geometry is made
   invisible, lights are switched off.
+- Scenes and edits go to MoonRay through Arras' sending thread (asynchronous sends), so large scenes (a
+  110 MB scene tested) arrive whole and don't block Gaffer.
 - Every `ieDisplay` output is shown (beauty, depth and the AOVs above), and outputs can be added or removed
   while rendering.
 - Stopping the render ends the session (about 1s).
