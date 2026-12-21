@@ -86,7 +86,23 @@ renders on.
 
 - Meshes, curves, points and spheres; cameras (perspective, orthographic); transforms; uv and N primvars.
 - Native MoonRay shader networks and lights.
-- Render outputs : rgba, rgb and z to EXR files.
+- Render outputs (`OutputAlgo.cpp`), to EXR files and to Gaffer's Viewer :
+  - `rgba`, `rgb`, depth (`float Z`).
+  - Light path expressions, `lpe <expression>`, in MoonRay's syntax : events R(eflection), T(ransmission),
+    V(olume), L(ight), O (emission), B(ackground), scattering D(iffuse), G(lossy), S (mirror), s (straight).
+  - State variables : `P`, `N`, `Ng`, `St`, `Wp`, `depth`, `motionvec`, `dPds` ... `P` and `N` are in
+    camera space, as MoonRay gives them (its render space is the camera's); `Wp` is the world position.
+  - Material AOVs, `shader:<expression>` : `albedo`, `color`, `roughness`, `normal`, `emission`, `radius`,
+    `factor`, `matte`, `pbr_validity`, `eye_mask`, narrowed by lobe (`RD.color`, `G.roughness`, `SS.radius`).
+  - Primitive attributes, `primvar:<name>`, and the `wireframe`, `alpha` and `weight` results.
+  - `float id` : Gaffer's object IDs, so objects can be picked in the Viewer.
+  - `cryptomatte object` (batch only), with its manifest in the EXR header for Gaffer's `Cryptomatte` node.
+    It adds a `cryptomatte_object` channel to the file, which MoonRay needs to load the IDs.
+  - Output parameters : `filter` (`closest`, `min`, `max`, `sum`, else average), `halfFloat`, `layerName`,
+    and `moonray:<attribute>` for any other RenderOutput attribute.
+  - Presets in the `Outputs` node : *Interactive/MoonRay/...* and *Batch/MoonRay/...* (diffuse, specular and
+    transmission, direct and indirect, emission, albedo, normal, positions, uv, motion vector, wireframe,
+    Cryptomatte). On a test scene the diffuse, specular and transmission passes add up exactly to `C.*[LOB]`.
 - `SceneDescription` mode : writes `.rdla` (text) or `.rdlb` (binary) for MoonRay's command line tools.
 
 **USD lights** (`LightAlgo.cpp`) : Rect, Disk, Sphere, Cylinder, Distant and Dome lights, with colour
@@ -104,6 +120,15 @@ scene and in exported USD; the translation happens only inside the backend.
 - Inputs, nodes and closures MoonRay can't represent are listed in one warning per material, never
   silently dropped (asset-side problems are reported, not worked around).
 - Surface priority : `moonray:surface`, then `mtlx:surface`, then `surface`.
+- **Transparent shadows**, as Arnold and RenderMan do : MoonRay's shadow rays stop at glass, so transmissive
+  MaterialX surfaces get a `RaySwitchMaterial` whose shadow-ray material has a presence of
+  `1 - transmission`, and `enable_presence_shadows` is on by default. Camera and indirect rays see the
+  material unchanged. Shadows are untinted (presence is a single value).
+- **Image textures on curves** (fur, hair) : MoonRay works out curves' texture derivatives from the span,
+  not from the uv, which blurs images to their average colour. Curves get a variant of the surface where
+  `image` nodes on the default texcoord become `ImageMap` shaders with point sampling, as ImageMap's own
+  hair mode does. Meshes and the authored graph are unchanged; other image nodes (`tiledimage`, other
+  texcoords) aren't covered.
 - **`.tx` texture cache, on by default** : before rendering, image textures that aren't tiled and
   MIP-mapped (PNG, JPEG, scanline EXR ...) get `.tx` copies, made in parallel with OpenImageIO's
   `make_texture()` as `maketx --oiio` makes them, in `~/.cache/gaffermoonray/tx` under each source's
@@ -127,7 +152,8 @@ scene and in exported USD; the translation happens only inside the backend.
 - Edits are sent as rdl2 deltas, geometry included : on the sphere test scene the first pixels of an
   edit arrive in about 0.25s. Removed objects are hidden (rdl2 objects can't be deleted) : geometry is made
   invisible, lights are switched off.
-- `rgba`, `rgb` and depth (`float Z`) outputs are shown; other AOVs aren't yet.
+- Every `ieDisplay` output is shown (beauty, depth and the AOVs above), and outputs can be added or removed
+  while rendering.
 - Stopping the render ends the session (about 1s).
 
 **Interactive rendering, in MoonRay's viewer** (no display outputs)
@@ -192,13 +218,22 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
   example.
 - Interactive renders : files aren't written; light edits recreate the light, so Gaffer warns that an
   "attribute edit required geometry to be regenerated".
-- In Gaffer's Viewer : no AOVs other than depth; MoonRay's messages from the render process go to the
-  terminal, not to Gaffer's message log; clicking to select objects in the MoonRay render mode isn't
-  supported (no `id` output); the session uses MoonRay's default progressive settings.
+- In Gaffer's Viewer : MoonRay's messages from the render process go to the terminal, not to Gaffer's
+  message log; the session uses MoonRay's default progressive settings.
+- Outputs that need data from the geometry (wireframe, `float id`, motion vectors, primvars) come out empty
+  when they are added while an interactive render is running : MoonRay only loads that data at the start
+  of a render. Restart the render after adding them.
+- Orthographic cameras (the Viewer's front, side and top views) render nothing after they are moved in an
+  interactive render, from a MoonRay bug (its orthographic rays take their direction with a point
+  transform). Perspective cameras are fine.
+- AOVs : closest-filtered outputs are infinite in empty pixels (batch `id` files); Cryptomatte is object
+  names only and batch only; camera-visible lights (a dome seen directly) are in no light path expression
+  in MoonRay's default vectorized mode, so passes add up to less than the beauty where the dome shows;
+  `primvar:` outputs read 0 for primvars other than uv and N (not exported yet).
 - In MoonRay's viewer : moving its camera doesn't move Gaffer's; geometry edits reload the whole scene,
   which takes a while for large scenes (textures are read again).
 - Not translated yet : motion blur, depth of field, instancing (each instance is copied), light linking,
-  light filters, AOVs, primvars other than uv and N, crop and overscan, displacement.
+  light filters, primvars other than uv and N, crop and overscan, displacement.
 - MaterialX : subsurface isn't mapped (`subsurface_bsdf` renders as diffuse), `generalized_schlick_bsdf`
   is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
   0.5 mix, from Dwa's metallic model), and Dwa's fuzz is brighter than MaterialX's sheen. MoonRay's noise
@@ -214,7 +249,8 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 2. MaterialX and USD lights. *Done* except subsurface and displacement.
 3. Interactive rendering. *Done* : 3a, in MoonRay's viewer window; 3b, in Gaffer's Viewer through a local
    Arras session.
-4. Production features : AOVs, instancing, motion blur, light linking, volumes, denoising.
+4. Production features : AOVs (*done* : LPEs, state and material AOVs, IDs, Cryptomatte), instancing,
+   motion blur, light linking, volumes, denoising.
 
 # Gaffer #
 
