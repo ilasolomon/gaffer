@@ -129,6 +129,11 @@ scene and in exported USD; the translation happens only inside the backend.
   classes), with colour spaces converted to MoonRay's `gamma` input and `separate*` nodes to `extract`.
 - `standard_surface` and `open_pbr_surface` become `DwaBaseMaterial`. pbrlib BSDF graphs (`surface` with
   `oren_nayar`, `dielectric`, `conductor`, `sheen`, `mix_bsdf`, `layer_bsdf` ...) become Dwa material layers.
+- Subsurface (`standard_surface` `subsurface`, `open_pbr_surface` `subsurface_weight`, `subsurface_bsdf`)
+  becomes Dwa's random walk subsurface, which replaces the diffuse. A partial weight mixes the diffuse and
+  subsurface albedos and scales the scattering distance by the weight; weights of 0 and 1 are exact. Within
+  2 % of Cycles at a scattering distance of a third of the object's size; at the object's size, redder
+  (random walk models differ). Subsurface anisotropy has no equivalent (warned).
 - `UsdPreviewSurface` and `UsdUVTexture` render natively.
 - Inputs, nodes and closures MoonRay can't represent are listed in one warning per material, never
   silently dropped (asset-side problems are reported, not worked around). Inputs MoonRay's classes lack
@@ -250,8 +255,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
   which takes a while for large scenes (textures are read again).
 - Not translated yet : motion blur, depth of field, instancing (each instance is copied), light linking,
   light filters, crop and overscan, displacement.
-- MaterialX : subsurface isn't mapped (`subsurface_bsdf` renders as diffuse), `generalized_schlick_bsdf`
-  is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
+- MaterialX : `generalized_schlick_bsdf` is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
   0.5 mix, from Dwa's metallic model), and Dwa's fuzz is brighter than MaterialX's sheen. MoonRay's noise
   nodes don't match MaterialX's reference noise, so noise patterns differ from other renderers.
 - USD lights : no mesh, portal or IES lights, no `shaping:focus`, `treatAsPoint` or `shadow:enable`.
@@ -262,7 +266,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 
 0. Client kit on Gaffer's dependencies. *Done.*
 1. Batch backend : geometry, cameras, native shaders and lights, options and attributes nodes, UI. *Done.*
-2. MaterialX and USD lights. *Done* except subsurface and displacement.
+2. MaterialX and USD lights. *Done* except displacement.
 3. Interactive rendering. *Done* : 3a, in MoonRay's viewer window; 3b, in Gaffer's Viewer through a local
    Arras session.
 4. Production features : AOVs (*done* : LPEs, state and material AOVs, IDs, Cryptomatte), instancing,

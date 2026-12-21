@@ -422,6 +422,68 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( rdla, r'ND_extract_color3\("shader:[0-9a-f]+/separate.outr"\) \{[^}]*\["in"\] = Rgb\(0.1000.*, 0.2000.*, 0.3000.*\)' )
 		self.assertNotIn( "separate3", rdla )
 
+	def testMaterialXSubsurface( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		standard = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader(
+					"ND_standard_surface_surfaceshader", "surface",
+					{
+						"base_color" : imath.Color3f( 0.2, 0.4, 0.6 ), "subsurface" : 0.5,
+						"subsurface_color" : imath.Color3f( 0.6, 0.4, 0.2 ),
+						"subsurface_radius" : imath.Color3f( 0.5, 0.25, 0.125 ), "subsurface_scale" : 0.2,
+					}
+				),
+			},
+			output = ( "surface", "out" )
+		)
+		openPBR = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface", { "subsurface_weight" : 1.0, "subsurface_radius" : 0.5 } ),
+				"image" : IECoreScene.Shader( "ND_image_color3", "shader", { "file" : "albedo.png" } ),
+			},
+			connections = [ ( ( "image", "out" ), ( "surface", "subsurface_color" ) ) ],
+			output = ( "surface", "out" )
+		)
+		plain = IECoreScene.ShaderNetwork(
+			shaders = { "surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ) },
+			output = ( "surface", "out" )
+		)
+		with IECore.CapturingMessageHandler() as mh :
+			for name, material in [ ( "standard", standard ), ( "openPBR", openPBR ), ( "plain", plain ) ] :
+				renderer.object(
+					"/" + name, IECoreScene.SpherePrimitive( 1 ),
+					renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : material } ) )
+				)
+			renderer.render()
+			del renderer
+		self.assertEqual( mh.messages, [] )
+
+		rdla = fileName.read_text()
+		def material( name ) :
+			handle = re.search( r'Geometry\("geometry:/{}"\), "", DwaBaseMaterial\("(shader:[0-9a-f]+)/surface"\)'.format( name ), rdla ).group( 1 )
+			return rdla.split( 'DwaBaseMaterial("{}/surface") {{'.format( handle ) )[1].split( "\n}" )[0]
+
+		# A partial weight mixes the albedos and scales the scattering distance.
+		m = material( "standard" )
+		self.assertRegex( m, r'\["bssrdf"\] = "random walk"' )
+		self.assertRegex( m, r'\["albedo"\] = Rgb\(0.4000.*, 0.4000.*, 0.4000.*\)' )
+		self.assertRegex( m, r'\["scattering_color"\] = Rgb\(1, 0.5, 0.25\)' )
+		self.assertRegex( m, r'\["scattering_radius"\] = 0.0500' )
+
+		# A connected subsurface colour is the albedo. OpenPBR's radius scale
+		# defaults to ( 1, 0.5, 0.25 ).
+		m = material( "openPBR" )
+		self.assertRegex( m, r'\["albedo"\] = bind\(ND_image_color3\("shader:[0-9a-f]+/image"\)' )
+		self.assertRegex( m, r'\["scattering_color"\] = Rgb\(1, 0.5, 0.25\)' )
+		self.assertRegex( m, r'\["scattering_radius"\] = 0.5' )
+
+		# No subsurface : no scattering.
+		self.assertNotIn( "scattering_radius", material( "plain" ) )
+
 	def __bsdfGraphRDLA( self, shaders, connections ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"
@@ -467,6 +529,24 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( material, r'\["refractive_index"\] = 1.39999' )
 		self.assertRegex( material, r'\["roughness"\] = 0.2000' )
 		self.assertNotRegex( material, r'\["specular"\]' ) # On, its default.
+
+	def testMaterialXBSDFSubsurface( self ) :
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader(
+					"ND_subsurface_bsdf", "surface",
+					{ "color" : imath.Color3f( 0.8, 0.5, 0.4 ), "radius" : imath.Color3f( 0.2, 0.1, 0.05 ) }
+				),
+			},
+			[]
+		)
+		self.assertEqual( messages, [] )
+		material = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface.material"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( material, r'\["albedo"\] = Rgb\(0.8000.*, 0.5, 0.4000.*\)' )
+		self.assertRegex( material, r'\["bssrdf"\] = "random walk"' )
+		self.assertRegex( material, r'\["scattering_color"\] = Rgb\(1, 0.5, 0.25\)' )
+		self.assertRegex( material, r'\["scattering_radius"\] = 0.2000' )
 
 	def testMaterialXBSDFMix( self ) :
 

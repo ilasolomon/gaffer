@@ -475,6 +475,13 @@ struct SurfaceModel
 	vector<const char *> unsupported;
 	// The nodedef's defaults, for the inputs above.
 	CompoundDataPtr defaults;
+	// Subsurface : the weight, the albedo, and the scattering distance as a
+	// colour times a length (standard_surface's radius times scale, OpenPBR's
+	// radius scale times radius).
+	const char *subsurfaceWeight;
+	const char *subsurfaceColor;
+	const char *subsurfaceRadiusColor;
+	const char *subsurfaceRadiusLength;
 };
 
 CompoundDataPtr defaults( std::initializer_list<std::pair<const char *, DataPtr>> values )
@@ -499,7 +506,7 @@ const SurfaceModel &standardSurface()
 		"opacity", "thin_walled", "normal",
 		{
 			"specular_rotation", "transmission_depth", "transmission_scatter", "transmission_scatter_anisotropy",
-			"transmission_dispersion", "transmission_extra_roughness", "subsurface", "coat_color", "coat_anisotropy",
+			"transmission_dispersion", "transmission_extra_roughness", "subsurface_anisotropy", "coat_color", "coat_anisotropy",
 			"coat_rotation", "coat_affect_color", "coat_affect_roughness", "thin_film_thickness", "tangent"
 		},
 		// ND_standard_surface_surfaceshader (1.0.1)
@@ -513,6 +520,8 @@ const SurfaceModel &standardSurface()
 			{ "transmission_depth", new FloatData( 0.0f ) }, { "transmission_scatter", new Color3fData( Color3f( 0.0f ) ) },
 			{ "transmission_scatter_anisotropy", new FloatData( 0.0f ) }, { "transmission_dispersion", new FloatData( 0.0f ) },
 			{ "transmission_extra_roughness", new FloatData( 0.0f ) }, { "subsurface", new FloatData( 0.0f ) },
+			{ "subsurface_color", new Color3fData( Color3f( 1.0f ) ) }, { "subsurface_radius", new Color3fData( Color3f( 1.0f ) ) },
+			{ "subsurface_scale", new FloatData( 1.0f ) }, { "subsurface_anisotropy", new FloatData( 0.0f ) },
 			{ "sheen", new FloatData( 0.0f ) }, { "sheen_color", new Color3fData( Color3f( 1.0f ) ) },
 			{ "sheen_roughness", new FloatData( 0.3f ) },
 			{ "coat", new FloatData( 0.0f ) }, { "coat_color", new Color3fData( Color3f( 1.0f ) ) },
@@ -522,7 +531,8 @@ const SurfaceModel &standardSurface()
 			{ "thin_film_thickness", new FloatData( 0.0f ) },
 			{ "emission", new FloatData( 0.0f ) }, { "emission_color", new Color3fData( Color3f( 1.0f ) ) },
 			{ "opacity", new Color3fData( Color3f( 1.0f ) ) }, { "thin_walled", new BoolData( false ) },
-		} )
+		} ),
+		"subsurface", "subsurface_color", "subsurface_radius", "subsurface_scale"
 	};
 	return g_model;
 }
@@ -539,7 +549,7 @@ const SurfaceModel &openPBRSurface()
 		"geometry_opacity", "geometry_thin_walled", "geometry_normal",
 		{
 			"transmission_depth", "transmission_scatter", "transmission_scatter_anisotropy", "transmission_dispersion_scale",
-			"subsurface_weight", "coat_color", "coat_roughness_anisotropy", "thin_film_weight",
+			"subsurface_scatter_anisotropy", "coat_color", "coat_roughness_anisotropy", "thin_film_weight",
 			"geometry_tangent", "geometry_coat_tangent"
 		},
 		// ND_open_pbr_surface_surfaceshader (1.1)
@@ -552,7 +562,9 @@ const SurfaceModel &openPBRSurface()
 			{ "transmission_weight", new FloatData( 0.0f ) }, { "transmission_color", new Color3fData( Color3f( 1.0f ) ) },
 			{ "transmission_depth", new FloatData( 0.0f ) }, { "transmission_scatter", new Color3fData( Color3f( 0.0f ) ) },
 			{ "transmission_scatter_anisotropy", new FloatData( 0.0f ) }, { "transmission_dispersion_scale", new FloatData( 0.0f ) },
-			{ "subsurface_weight", new FloatData( 0.0f ) },
+			{ "subsurface_weight", new FloatData( 0.0f ) }, { "subsurface_color", new Color3fData( Color3f( 0.8f ) ) },
+			{ "subsurface_radius", new FloatData( 1.0f ) }, { "subsurface_radius_scale", new Color3fData( Color3f( 1.0f, 0.5f, 0.25f ) ) },
+			{ "subsurface_scatter_anisotropy", new FloatData( 0.0f ) },
 			{ "fuzz_weight", new FloatData( 0.0f ) }, { "fuzz_color", new Color3fData( Color3f( 1.0f ) ) },
 			{ "fuzz_roughness", new FloatData( 0.5f ) },
 			{ "coat_weight", new FloatData( 0.0f ) }, { "coat_color", new Color3fData( Color3f( 1.0f ) ) },
@@ -561,7 +573,8 @@ const SurfaceModel &openPBRSurface()
 			{ "thin_film_weight", new FloatData( 0.0f ) },
 			{ "emission_luminance", new FloatData( 0.0f ) }, { "emission_color", new Color3fData( Color3f( 1.0f ) ) },
 			{ "geometry_opacity", new FloatData( 1.0f ) }, { "geometry_thin_walled", new BoolData( false ) },
-		} )
+		} ),
+		"subsurface_weight", "subsurface_color", "subsurface_radius_scale", "subsurface_radius"
 	};
 	return g_model;
 }
@@ -601,7 +614,8 @@ class SurfaceConverter
 		{
 			const SurfaceModel &m = m_model;
 
-			product( "albedo", m.baseWeight, m.baseColor );
+			m_material->parameters()["bssrdf"] = new IntData( 2 ); // Random walk.
+			subsurface();
 			copyFloat( "diffuse_roughness", m.diffuseRoughness );
 			copyFloat( "metallic", m.metalness );
 			product( "metallic_color", m.baseWeight, m.baseColor );
@@ -764,6 +778,148 @@ class SurfaceConverter
 			{
 				m_material->parameters()[enable] = new BoolData( true );
 			}
+		}
+
+		// A value, or the output it is connected to.
+		struct Term
+		{
+			ConstDataPtr value;
+			ShaderNetwork::Parameter source;
+		};
+
+		Term term( const char *name ) const
+		{
+			if( auto s = source( name ) )
+			{
+				return { nullptr, s };
+			}
+			return { value( name ), {} };
+		}
+
+		InternedString addNode( const string &className, const string &suffix )
+		{
+			const InternedString handle = uniqueHandle( m_network, fmt::format( "{}.{}", m_handle.string(), suffix ) );
+			m_network->addShader( handle, new Shader( className, m_shader->getType() ) );
+			return handle;
+		}
+
+		void setNodeInput( const InternedString &handle, const char *name, const Term &t )
+		{
+			if( t.source )
+			{
+				m_network->addConnection( { t.source, { handle, name } } );
+			}
+			else
+			{
+				ShaderPtr shader = m_network->getShader( handle )->copy();
+				shader->parameters()[name] = t.value->copy();
+				m_network->setShader( handle, std::move( shader ) );
+			}
+		}
+
+		void assign( const char *destination, const Term &t )
+		{
+			if( t.source )
+			{
+				connect( t.source, destination );
+			}
+			else
+			{
+				m_material->parameters()[destination] = t.value->copy();
+			}
+		}
+
+		Term colorTimesFloat( const Term &color, const Term &f, const string &suffix )
+		{
+			if( !color.source && !f.source )
+			{
+				return { new Color3fData( colorValue( color.value.get() ) * floatValue( f.value.get() ) ), {} };
+			}
+			if( !f.source && floatValue( f.value.get() ) == 1.0f )
+			{
+				return color;
+			}
+			const InternedString handle = addNode( "ND_multiply_color3FA", suffix );
+			setNodeInput( handle, "in1", color.source ? color : Term{ new Color3fData( colorValue( color.value.get() ) ), {} } );
+			setNodeInput( handle, "in2", f.source ? f : Term{ new FloatData( floatValue( f.value.get() ) ), {} } );
+			return { nullptr, { handle, InternedString() } };
+		}
+
+		Term floatTimesFloat( const Term &a, const Term &b, const string &suffix )
+		{
+			if( !a.source && !b.source )
+			{
+				return { new FloatData( floatValue( a.value.get() ) * floatValue( b.value.get() ) ), {} };
+			}
+			if( !b.source && floatValue( b.value.get() ) == 1.0f )
+			{
+				return a;
+			}
+			if( !a.source && floatValue( a.value.get() ) == 1.0f )
+			{
+				return b;
+			}
+			const InternedString handle = addNode( "ND_multiply_float", suffix );
+			setNodeInput( handle, "in1", a.source ? a : Term{ new FloatData( floatValue( a.value.get() ) ), {} } );
+			setNodeInput( handle, "in2", b.source ? b : Term{ new FloatData( floatValue( b.value.get() ) ), {} } );
+			return { nullptr, { handle, InternedString() } };
+		}
+
+		// `bg` * ( 1 - `mix` ) + `fg` * `mix`.
+		Term mixColor( const Term &fg, const Term &bg, const Term &mix, const string &suffix )
+		{
+			if( !fg.source && !bg.source && !mix.source )
+			{
+				const float t = floatValue( mix.value.get() );
+				return { new Color3fData( colorValue( bg.value.get() ) * ( 1.0f - t ) + colorValue( fg.value.get() ) * t ), {} };
+			}
+			const InternedString handle = addNode( "ND_mix_color3", suffix );
+			setNodeInput( handle, "fg", fg.source ? fg : Term{ new Color3fData( colorValue( fg.value.get() ) ), {} } );
+			setNodeInput( handle, "bg", bg.source ? bg : Term{ new Color3fData( colorValue( bg.value.get() ) ), {} } );
+			setNodeInput( handle, "mix", mix.source ? mix : Term{ new FloatData( floatValue( mix.value.get() ) ), {} } );
+			return { nullptr, { handle, InternedString() } };
+		}
+
+		// DwaBaseMaterial's subsurface replaces its diffuse : `albedo` is then the
+		// subsurface's, and the scattering distance is `scattering_color` (at
+		// most one) times `scattering_radius`, per channel. MaterialX layers the
+		// subsurface under part of the diffuse instead; a partial weight here mixes
+		// the two albedos and scales the scattering distance by the weight, which
+		// is how Dwa blends a diffuse and a subsurface material. Exact at weights
+		// of 0 and 1. Random walk, as Arnold and Cycles use.
+		void subsurface()
+		{
+			const SurfaceModel &m = m_model;
+			const Term diffuse = colorTimesFloat( term( m.baseColor ), term( m.baseWeight ), "albedo" );
+			const Term weight = term( m.subsurfaceWeight );
+			if( !weight.source && floatValue( weight.value.get() ) <= 0.0f )
+			{
+				assign( "albedo", diffuse );
+				return;
+			}
+
+			const Term color = term( m.subsurfaceColor );
+			if( !weight.source && floatValue( weight.value.get() ) >= 1.0f )
+			{
+				assign( "albedo", color );
+			}
+			else
+			{
+				assign( "albedo", mixColor( color, diffuse, weight, "subsurfaceAlbedo" ) );
+			}
+
+			Term radiusColor = term( m.subsurfaceRadiusColor );
+			Term radiusLength = term( m.subsurfaceRadiusLength );
+			if( !radiusColor.source )
+			{
+				// Normalise the colour, which Dwa clamps to one.
+				const Color3f c = colorValue( radiusColor.value.get() );
+				const float maxC = std::max( { c[0], c[1], c[2], 0.0f } );
+				radiusColor = { new Color3fData( maxC > 0.0f ? c / maxC : Color3f( 0.0f ) ), {} };
+				radiusLength = floatTimesFloat( radiusLength, { new FloatData( maxC ), {} }, "subsurfaceRadius" );
+			}
+			assign( "scattering_color", radiusColor );
+			assign( "scattering_radius", floatTimesFloat( radiusLength, weight, "subsurfaceRadiusWeight" ) );
 		}
 
 		void warnUnsupported() const
@@ -1078,15 +1234,34 @@ class BSDFConverter
 
 			if( name == "ND_oren_nayar_diffuse_bsdf" || name == "ND_subsurface_bsdf" )
 			{
-				if( name == "ND_subsurface_bsdf" )
-				{
-					m_unsupported.insert( "subsurface_bsdf (rendered as a diffuse)" );
-				}
 				leaf->diffuse = true;
 				params["albedo"] = product( weight, input( h, "color", new Color3fData( Color3f( 0.18f ) ) ), "albedo" );
 				if( name == "ND_oren_nayar_diffuse_bsdf" )
 				{
 					params["diffuse_roughness"] = input( h, "roughness", new FloatData( 0.0f ) );
+				}
+				else
+				{
+					// The scattering distance per channel is Dwa's `scattering_color`
+					// (clamped to one) times `scattering_radius`.
+					const Input radius = input( h, "radius", new Color3fData( Color3f( 1.0f ) ) );
+					if( radius.source )
+					{
+						params["scattering_color"] = radius;
+						params["scattering_radius"] = { new FloatData( 1.0f ), {} };
+					}
+					else
+					{
+						const Color3f c = colorValue( radius.value.get() );
+						const float maxC = std::max( { c[0], c[1], c[2], 0.0f } );
+						params["scattering_color"] = { new Color3fData( maxC > 0.0f ? c / maxC : Color3f( 0.0f ) ), {} };
+						params["scattering_radius"] = { new FloatData( maxC ), {} };
+					}
+					const Input anisotropy = input( h, "anisotropy", new FloatData( 0.0f ) );
+					if( anisotropy.source || floatValue( anisotropy.value.get() ) != 0.0f )
+					{
+						m_unsupported.insert( "subsurface_bsdf anisotropy" );
+					}
 				}
 			}
 			else if( name == "ND_dielectric_bsdf" )
@@ -1389,6 +1564,8 @@ class BSDFConverter
 				material->parameters()["specular"] = new FloatData( 0.0f );
 				material->parameters()["metallic"] = new FloatData( 0.0f );
 				material->parameters()["transmission"] = new FloatData( 0.0f );
+				// Random walk subsurface, on every leaf so that blends don't mix models.
+				material->parameters()["bssrdf"] = new IntData( 2 );
 				if( m_specularOn && !leaf.specular && !leaf.metal )
 				{
 					material->parameters()["specular"] = new FloatData( 1.0f );
