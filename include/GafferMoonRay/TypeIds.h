@@ -45,6 +45,7 @@ enum TypeId
 	MoonRayLightTypeId = 124001,
 	MoonRayOptionsTypeId = 124002,
 	MoonRayAttributesTypeId = 124003,
+	MoonRayLightFilterTypeId = 124004,
 
 	LastTypeId = 124199
 };

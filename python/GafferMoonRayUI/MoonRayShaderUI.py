@@ -53,7 +53,7 @@ import IECoreMoonRay
 def __shaderName( plug ) :
 
 	node = plug.node()
-	if isinstance( node, GafferMoonRay.MoonRayLight ) :
+	if isinstance( node, ( GafferMoonRay.MoonRayLight, GafferMoonRay.MoonRayLightFilter ) ) :
 		node = node["__shader"]
 	return node["name"].getValue()
 
@@ -133,7 +133,7 @@ def __nodeDescription( node ) :
 
 	return "Loads MoonRay shaders. Use the ShaderAssignment node to assign materials to objects in the scene."
 
-for nodeType in ( GafferMoonRay.MoonRayShader, GafferMoonRay.MoonRayLight ) :
+for nodeType in ( GafferMoonRay.MoonRayShader, GafferMoonRay.MoonRayLight, GafferMoonRay.MoonRayLightFilter ) :
 
 	Gaffer.Metadata.registerValue( nodeType, "parameters.*", "label", __label )
 	Gaffer.Metadata.registerValue( nodeType, "parameters.*", "description", __plugDescription )
@@ -161,12 +161,24 @@ def __lightCreator( className ) :
 	node.loadShader( className )
 	return node
 
+def __lightFilterCreator( className ) :
+
+	node = GafferMoonRay.MoonRayLightFilter( className )
+	node.loadShader( className )
+	return node
+
+__creators = {
+	"moonray:light" : __lightCreator,
+	"moonray:lightFilter" : __lightFilterCreator,
+}
+
 __menuSections = {
 	"moonray:surface" : "Material",
 	"moonray:shader" : "Map",
 	"moonray:displacement" : "Displacement",
 	"moonray:volume" : "Volume",
 	"moonray:light" : "Light",
+	"moonray:lightFilter" : "Light Filter",
 }
 
 # Submenus for the map classes, in order : the first match wins, the rest go
@@ -201,6 +213,11 @@ def appendShaders( menuDefinition, prefix = "/MoonRay" ) :
 			# MoonRay's unit test classes.
 			continue
 
+		if className in ( "CookieLightFilter", "CombineLightFilter" ) :
+			# Light filters that take other objects : a map (use CookieLightFilter_v2's
+			# `texture` instead) or other filters. Not translated.
+			continue
+
 		if className.startswith( "ND_" ) :
 			# MoonRay's implementations of MaterialX nodes. Those are authored with
 			# the MaterialX menu and converted to these at render time.
@@ -222,7 +239,7 @@ def appendShaders( menuDefinition, prefix = "/MoonRay" ) :
 			"{}/{}/{}".format( prefix, section, className ),
 			{
 				"command" : GafferUI.NodeMenu.nodeCreatorWrapper(
-					functools.partial( __lightCreator if shaderType == "moonray:light" else __shaderCreator, className )
+					functools.partial( __creators.get( shaderType, __shaderCreator ), className )
 				),
 				"searchText" : "moonray" + className,
 			}

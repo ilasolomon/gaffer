@@ -239,7 +239,7 @@ void MoonRayShader::loadShader( const std::string &shaderName, bool keepExisting
 	{
 		if( attributeName == "node_xform" )
 		{
-			// Lights are positioned by Gaffer's transform.
+			// Lights and light filters are positioned by Gaffer's transform.
 			continue;
 		}
 		const CompoundData *attribute = attributes->member<CompoundData>( attributeName );

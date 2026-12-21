@@ -169,6 +169,12 @@ scene and in exported USD; the translation happens only inside the backend.
   (`checks/moonray_pointinstancer.py`) : 3.9 s and 1.15 GB peak with the adaptor off, 17.7 s and 1.91 GB
   with it on. Gaffer's own `RenderTest` runs for MoonRay (`GafferMoonRayTest.MoonRayRenderTest`), with
   the features below skipped.
+- **Light filters** : the MoonRayLightFilter node (MoonRay > Light Filter in the node menu) loads a
+  MoonRay light filter class. Its `filteredLights` link it to lights, which list it in their
+  `light_filters`. Rod, BarnDoor, ColorRamp, Cookie_v2 and Vdb filters are placed by the node's
+  transform; Decay and Intensity work in their light's space. CookieLightFilter (it takes a map : use
+  CookieLightFilter_v2's `texture`) and CombineLightFilter (it takes other filters) aren't offered, and
+  shaders connected to filters aren't translated. Checked in `checks/moonray_lightfilter.py`.
 - **Motion blur** : transform blur (objects, lights, cameras), deformation blur (meshes, curves, points)
   and point instancer motion. MoonRay has two motion steps : they are put at Gaffer's shutter open and
   close (`motion_steps` and the camera's `mb_shutter_open` / `mb_shutter_close`, relative to the frame),
@@ -186,7 +192,7 @@ scene and in exported USD; the translation happens only inside the backend.
   (all but its shadowed lights). Unlinked objects share one LightSet of all lights. MoonRay instances take
   their prototype's sets, so differently linked objects get prototypes of their own; links edited in an
   interactive render move an instance to the right prototype. Gaffer's light and shadow linking tests pass.
-  Light filter links are not translated (light filters aren't).
+  Light filters are linked to lights with `filteredLights` (see below).
 - **Transparent shadows**, as Arnold and RenderMan do : MoonRay's shadow rays stop at glass, so transmissive
   MaterialX surfaces get a `RaySwitchMaterial` whose shadow-ray material has a presence of
   `1 - transmission`, and `enable_presence_shadows` is on by default. Camera rays see the material
@@ -305,7 +311,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
   `primvar:` outputs need a primvar of the type they ask for.
 - In MoonRay's viewer : moving its camera doesn't move Gaffer's; geometry edits reload the whole scene,
   which takes a while for large scenes (textures are read again).
-- Not translated yet : light filters, crop and overscan,
+- Not translated yet : crop and overscan,
   `instanceID` outputs, `header:` output metadata, `user:` attributes read by shaders.
   Encapsulated Instancers (capsules) render nothing.
 - MaterialX : `generalized_schlick_bsdf` is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a

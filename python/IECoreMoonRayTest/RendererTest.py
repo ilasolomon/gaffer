@@ -1458,6 +1458,54 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertEqual( [ round( v, 2 ) for v in floats( block, "velocities" ) ], [ 0, 24, 0 ] )
 		self.assertEqual( floats( block, "evaluation_frame" ), [ -0.4 ] )
 
+	def testLightFilters( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		def filterAttributes( className, parameters = {} ) :
+			return renderer.attributes( IECore.CompoundObject( { "moonray:lightFilter:filter" : IECoreScene.ShaderNetwork(
+				shaders = { "f" : IECoreScene.Shader( className, "moonray:lightFilter", parameters ) }, output = ( "f", "out" )
+			) } ) )
+
+		rod = renderer.lightFilter( "/rod", None, filterAttributes( "RodLightFilter", { "width" : IECore.FloatData( 3 ) } ) )
+		rod.transform( imath.M44f().translate( imath.V3f( -2, 0, 0 ) ) )
+		# No `node_xform` : works in its light's space.
+		decay = renderer.lightFilter( "/decay", None, filterAttributes( "DecayLightFilter" ) )
+		decay.transform( imath.M44f().translate( imath.V3f( 1, 0, 0 ) ) )
+		# Filters for other renderers are ignored.
+		self.assertIsNone( renderer.lightFilter( "/other", None, renderer.attributes( IECore.CompoundObject() ) ) )
+
+		lights = {}
+		for name in ( "/filtered", "/unfiltered", "/unlinked" ) :
+			lights[name] = renderer.light(
+				name, None,
+				renderer.attributes( IECore.CompoundObject( { "moonray:light" : IECoreScene.ShaderNetwork(
+					shaders = { "l" : IECoreScene.Shader( "RectLight", "moonray:light" ) }, output = ( "l", "out" )
+				) } ) )
+			)
+		lights["/filtered"].link( "lightFilters", { decay, rod } )
+		lights["/unlinked"].link( "lightFilters", { rod } )
+		lights["/unlinked"].link( "lightFilters", None )
+
+		renderer.render()
+		del rod, decay, lights
+		del renderer
+
+		rdla = fileName.read_text()
+		block = self.__block( rdla, "lightFilter:/rod" )
+		self.assertIn( '["width"] = 3', block )
+		self.assertIn( '["node_xform"] = Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -2, 0, 0, 1)', block )
+		self.assertNotIn( '"on"', block )
+		self.assertNotIn( "node_xform", self.__block( rdla, "lightFilter:/decay" ) )
+
+		self.assertRegex(
+			self.__block( rdla, "light:/filtered" ),
+			r'\["light_filters"\] = \{ ?DecayLightFilter\("lightFilter:/decay"\), RodLightFilter\("lightFilter:/rod"\)\}'
+		)
+		self.assertNotIn( "light_filters", self.__block( rdla, "light:/unfiltered" ) )
+		self.assertNotIn( "light_filters", self.__block( rdla, "light:/unlinked" ) )
+
 	def testLightLinking( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"

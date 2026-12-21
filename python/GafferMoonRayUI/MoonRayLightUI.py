@@ -39,6 +39,31 @@ import GafferMoonRay
 
 Gaffer.Metadata.registerNode(
 
+	GafferMoonRay.MoonRayLightFilter,
+
+	"description",
+	"""
+	Creates a MoonRay light filter, applied to the lights named by
+	`filteredLights`. Filters such as RodLightFilter and BarnDoorLightFilter
+	are placed by the node's transform; DecayLightFilter and
+	IntensityLightFilter work in their light's space.
+	""",
+
+	plugs = {
+
+		"parameters.*" : {
+
+			# Light filter parameters are not connectable yet.
+			"nodule:type" : "",
+
+		},
+
+	}
+
+)
+
+Gaffer.Metadata.registerNode(
+
 	GafferMoonRay.MoonRayLight,
 
 	"description",

@@ -38,6 +38,7 @@
 
 #include "GafferMoonRay/MoonRayAttributes.h"
 #include "GafferMoonRay/MoonRayLight.h"
+#include "GafferMoonRay/MoonRayLightFilter.h"
 #include "GafferMoonRay/MoonRayOptions.h"
 #include "GafferMoonRay/MoonRayShader.h"
 
@@ -53,6 +54,7 @@ BOOST_PYTHON_MODULE( _GafferMoonRay )
 		.def( "shaderType", &MoonRayShader::shaderType ).staticmethod( "shaderType" )
 	;
 	GafferBindings::DependencyNodeClass<MoonRayLight>();
+	GafferBindings::DependencyNodeClass<MoonRayLightFilter>();
 	GafferBindings::DependencyNodeClass<MoonRayOptions>();
 	GafferBindings::DependencyNodeClass<MoonRayAttributes>();
 

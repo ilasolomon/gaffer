@@ -36,6 +36,7 @@
 
 from .MoonRayShaderTest import MoonRayShaderTest
 from .MoonRayLightTest import MoonRayLightTest
+from .MoonRayLightFilterTest import MoonRayLightFilterTest
 from .MoonRayOptionsTest import MoonRayOptionsTest
 from .MoonRayAttributesTest import MoonRayAttributesTest
 from .MoonRayRenderTest import MoonRayRenderTest

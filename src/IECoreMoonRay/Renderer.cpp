@@ -148,6 +148,9 @@ const vector<InternedString> g_displacementAttributeNames = {
 	g_displacementAttributeName, g_mtlxDisplacementAttributeName, "mtlx:displacement:full"
 };
 const InternedString g_lightAttributeName( "moonray:light" );
+// As the LightFilter node names it.
+const InternedString g_lightFilterAttributeName( "moonray:lightFilter:filter" );
+const InternedString g_lightFiltersLinkType( "lightFilters" );
 const InternedString g_lightMuteAttributeName( "light:mute" );
 const InternedString g_usdLightAttributeName( "light" );
 const InternedString g_doubleSidedAttributeName( "doubleSided" );
@@ -171,7 +174,8 @@ bool isGeometryAttribute( const InternedString &name )
 		s.compare( 0, g_moonRayPrefix.size(), g_moonRayPrefix ) == 0 &&
 		name != g_surfaceAttributeName &&
 		name != g_displacementAttributeName &&
-		name != g_lightAttributeName
+		name != g_lightAttributeName &&
+		name != g_lightFilterAttributeName
 	;
 }
 
@@ -290,6 +294,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 				}
 			}
 
+			m_lightFilterShader = attributes->member<const ShaderNetwork>( g_lightFilterAttributeName );
 			if( auto n = attributes->member<const ShaderNetwork>( g_lightAttributeName ) )
 			{
 				m_lightShader = n;
@@ -409,6 +414,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		}
 		rdl2::Displacement *displacement() const { return m_displacement ? m_displacement->asA<rdl2::Displacement>() : nullptr; }
 		const ShaderNetwork *lightShader() const { return m_lightShader.get(); }
+		const ShaderNetwork *lightFilterShader() const { return m_lightFilterShader.get(); }
 		/// Applied before the light's transform.
 		const M44f &lightCorrection() const { return m_lightCorrection; }
 		bool lightMuted() const { return m_lightMuted; }
@@ -477,6 +483,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		mutable bool m_curvesSurfaceConverted = false;
 		rdl2::SceneObject *m_displacement = nullptr;
 		ConstShaderNetworkPtr m_lightShader;
+		ConstShaderNetworkPtr m_lightFilterShader;
 		M44f m_lightCorrection;
 		bool m_lightMuted = false;
 		rdl2::Int m_sideType = -1;
@@ -1110,6 +1117,13 @@ class MoonRayObject : public Renderer::ObjectInterface
 		{
 		}
 
+		static MoonRayObject *lightFilter( MoonRayRenderer *renderer, rdl2::LightFilter *filter )
+		{
+			MoonRayObject *result = new MoonRayObject( renderer, filter, nullptr );
+			result->m_lightFilter = filter;
+			return result;
+		}
+
 		~MoonRayObject() override;
 
 		void transform( const Renderer::TransformSamples &samples, const Renderer::SampleTimes &times ) override;
@@ -1121,6 +1135,11 @@ class MoonRayObject : public Renderer::ObjectInterface
 		rdl2::Light *light() const
 		{
 			return m_lightEntry ? m_lightEntry->light : nullptr;
+		}
+
+		rdl2::LightFilter *lightFilter() const
+		{
+			return m_lightFilter;
 		}
 
 		void assignID( uint32_t id ) override;
@@ -1137,6 +1156,7 @@ class MoonRayObject : public Renderer::ObjectInterface
 		LightEntry *m_lightEntry;
 		/// Applied before the transform.
 		M44f m_correction;
+		rdl2::LightFilter *m_lightFilter = nullptr;
 
 };
 
@@ -1310,9 +1330,48 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			return new MoonRayObject( this, object, nullptr, m_lights.back().get(), moonRayAttributes->lightCorrection() );
 		}
 
+		// MoonRay LightFilters, from `moonray:lightFilter` shaders. Lights list
+		// the filters linked to them in their `light_filters` (see `MoonRayObject::link()`).
 		ObjectInterfacePtr lightFilter( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
 		{
-			return nullptr;
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			std::lock_guard<std::mutex> lock( m_mutex );
+
+			auto moonRayAttributes = static_cast<const MoonRayAttributes *>( attributes );
+			const ShaderNetwork *network = moonRayAttributes->lightFilterShader();
+			if( !network || !network->outputShader() )
+			{
+				// Light filters for other renderers.
+				return nullptr;
+			}
+
+			const Shader *shader = network->outputShader();
+			rdl2::SceneObject *object = nullptr;
+			try
+			{
+				object = createOrReset( shader->getName(), "lightFilter:" + name );
+			}
+			catch( const std::exception &e )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Can't create light filter \"{}\" of type \"{}\" : {}", name, shader->getName(), e.what() ) );
+				return nullptr;
+			}
+			rdl2::LightFilter *filter = object->asA<rdl2::LightFilter>();
+			if( !filter )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "\"{}\" is not a MoonRay light filter type", shader->getName() ) );
+				return nullptr;
+			}
+
+			{
+				rdl2::SceneObject::UpdateGuard guard( object );
+				ShaderNetworkAlgo::setParameters( object, shader, textureCache() );
+			}
+			if( network->size() > 1 )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Light filter \"{}\" : shaders connected to light filters are not supported", name ) );
+			}
+			return MoonRayObject::lightFilter( this, filter );
 		}
 
 		ObjectInterfacePtr object( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
@@ -1644,6 +1703,20 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				lightEntry->removed = true;
 			}
 			m_membershipChanged = true;
+		}
+
+		// Objects can't be removed from a SceneContext : a removed filter is turned
+		// off. Gaffer relinks its lights. Batch renders release objects before
+		// rendering them, so only interactive renders do this.
+		void lightFilterRemoved( rdl2::LightFilter *filter )
+		{
+			if( m_renderType != Interactive )
+			{
+				return;
+			}
+			std::lock_guard<std::mutex> lock( m_mutex );
+			rdl2::SceneObject::UpdateGuard guard( filter );
+			filter->set( "on", false );
 		}
 
 	private :
@@ -2902,10 +2975,37 @@ MoonRayObject::~MoonRayObject()
 	{
 		m_renderer->removed( m_entry, m_lightEntry );
 	}
+	else if( m_lightFilter )
+	{
+		m_renderer->lightFilterRemoved( m_lightFilter );
+	}
 }
 
 void MoonRayObject::link( const IECore::InternedString &type, const Renderer::ConstObjectSetPtr &objects )
 {
+	if( m_lightEntry && type == g_lightFiltersLinkType )
+	{
+		// In the order of their names, so the scene doesn't depend on the set's order.
+		rdl2::SceneObjectVector filters;
+		if( objects )
+		{
+			for( const auto &o : *objects )
+			{
+				if( auto f = dynamic_cast<const MoonRayObject *>( o.get() ); f && f->lightFilter() )
+				{
+					filters.push_back( f->lightFilter() );
+				}
+			}
+		}
+		std::sort( filters.begin(), filters.end(), [] ( auto a, auto b ) { return a->getName() < b->getName(); } );
+		std::lock_guard<std::mutex> lock( m_renderer->mutex() );
+		if( m_object->get<rdl2::SceneObjectVector>( "light_filters" ) != filters )
+		{
+			rdl2::SceneObject::UpdateGuard guard( m_object );
+			m_object->set( "light_filters", filters );
+		}
+		return;
+	}
 	if( !m_entry )
 	{
 		return;
@@ -2927,6 +3027,11 @@ void MoonRayObject::assignID( uint32_t id )
 void MoonRayObject::transform( const Renderer::TransformSamples &samples, const Renderer::SampleTimes &times )
 {
 	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
+	if( m_lightFilter && !const_cast<rdl2::SceneClass &>( m_object->getSceneClass() ).hasAttribute( "node_xform" ) )
+	{
+		// Filters such as DecayLightFilter work in their light's space.
+		return;
+	}
 	rdl2::SceneObject::UpdateGuard guard( m_object );
 	if( samples.size() == 1 )
 	{
