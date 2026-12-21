@@ -28,7 +28,9 @@ the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies 
 > **This is a personal project and highly experimental, use at your own risk.**
 > It is the `materialx-1.7.8.0` branch of a personal fork, not an official Gaffer release.
 > It is a step towards a MaterialX-centric look-dev tool built on Gaffer : Gaffer 1.7.8.0 plus
-> MaterialX shading, rendered with Cycles. See [About this branch](#about-this-branch) below.
+> MaterialX shading, rendered with Cycles, RenderMan and Arnold. A MoonRay backend is developed on the
+> [`gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/gaffer_moonray) branch.
+> See [About this branch](#about-this-branch) below.
 
 ## About this branch ##
 
@@ -62,7 +64,8 @@ conflict resolutions), and the later commits build on it.
   attributes, alongside each renderer's own attributes.
 - Cycles renders MaterialX surfaces. Volume assignments are supported too, but have not been
   render-checked on this branch.
-- Arnold and RenderMan conversion code is included, but has **not been tested** on this branch.
+- Arnold and RenderMan conversion code is included, but was **not tested** in that commit (the later
+  commits below test and extend it).
 
 **Later commits on this branch**
 
@@ -136,9 +139,8 @@ conflict resolutions), and the later commits build on it.
   RenderMan 27.3 lists the MaterialX names as hidden parameters, but ignores them.
 - RenderMan renders `open_pbr_surface`, which used to render grey : at render time, MaterialX's own
   `open_pbr_surface_to_standard_surface` translation node computes Standard Surface inputs from the
-  OpenPBR ones, and the result renders as `standard_surface` (`PxrSurface`). It is an approximation : on
-  `checks/renderman_openpbr.py` most cases are within 4% of Cycles, but fuzz is darker (PxrSurface's
-  sheen), and dispersion and the coat tangent are dropped.
+  OpenPBR ones, and the result renders as `standard_surface` (`PxrSurface`). It is an approximation : see
+  [OpenPBR by renderer](#openpbr-by-renderer) below.
 - RenderMan renders MaterialX's standard BSDF and EDF nodes, by converting them to native Lama shaders
   at render time (RenderMan has no OSL closures, so they couldn't render, and materials made from them
   rendered grey). `oren_nayar_diffuse_bsdf`, `dielectric_bsdf`, `conductor_bsdf`, `sheen_bsdf`,
@@ -361,9 +363,57 @@ conflict resolutions), and the later commits build on it.
   to `texture()`. Arnold applies it, so sRGB textures were decoded twice and rendered far too dark (the Lion's
   brown base rendered near-black, 3.7x darker than Cycles). Once a transform node is inserted, the image's
   `file_colorspace` is now removed (`sourceColorSpace` set to `raw` on `UsdUVTexture`).
+- RenderMan : normalised USD distant lights follow UsdLux. `PxrDistantLight`'s `areaNormalize` keeps the
+  illuminance of a 0.53 degree light whatever the angle, so a normalised DistantLight with intensity 1 and
+  angle 2 rendered almost black. The radiance is now divided by UsdLux's size factor and the light left
+  unnormalised, matching Cycles and Arnold.
+- RenderMan : `standard_surface` uses the 1.0.1 defaults (`base = 1`, `base_color = 0.8`), so shaders that
+  set only `base_color` (as Houdini writes them) no longer render 20% darker. `USDShader` looks Sdr shaders
+  up by identifier before name, so `ND_standard_surface_surfaceshader` loads version 1.0.1 rather than the
+  1.0.0 definition that shares its name.
+- RenderMan : MaterialX normal maps are oriented as MaterialX (OpenGL) defines them (bumps rendered as
+  dents), and `texcoord` connections into converted `ND_image` nodes go to `PxrTexture`'s `manifold`.
+- Cycles : a MaterialX `layer` over an empty base (eg. `standard_surface` with `base` 0) no longer crashes :
+  Gaffer's `mx_layer_bsdf.osl` returns the top alone. Arnold : creating objects with null attributes
+  (cameras) no longer crashes with GCC 13.
+- ShaderTweaks and ShaderQuery have MaterialX shader presets : `mtlx:surface`, `mtlx:displacement`,
+  `mtlx:volume`, and their `:full` and `:preview` variants.
+- MaterialXAssign's material browser, with "Show only materials" on, lists a MaterialX Library's materials
+  as well as USD Material prims read by SceneReader.
+- MaterialX shader nodes keep their MaterialX colour when duplicated or pasted (they stayed grey until the
+  script was reloaded).
+- The Boxes made by the MaterialX tools hide their plug creators : the four `+` in the Graph Editor and
+  the Node Editor's `+`. They can be turned back on per node in the UI Editor.
+- Windows fixes, from a Windows build of this branch : `IECoreMaterialX` imports without `MATERIALX_ROOT`;
+  MaterialX Library and MaterialX Writer paths use `/` separators (backslashes were taken as escapes);
+  Cycles' Reload Textures closes textures before replacing them (Windows refuses to replace an open file);
+  the file browser treats `C:` as the drive root and ignores trailing separators; File > Open keeps the
+  window's position and its maximized or full-screen state.
 - Tests for the `full` purpose fallback, UDIM tiles, unsupported custom attribute types and
   texture colour spaces (`GafferCyclesTest` `RendererTest`), and for the colour transforms
   (`IECoreMaterialXTest`).
+
+### OpenPBR by renderer ###
+
+`open_pbr_surface` (OpenPBR 1.1, from MaterialX 1.39.4) renders in all three renderers, by three
+different routes. Checked on 2026-12-20 by rendering 45 spheres, most changing one input, in each
+renderer and comparing them with Cycles.
+
+- **Cycles** renders MaterialX's own OpenPBR shading graph, so it is the reference. Not supported :
+  the transmission medium (`transmission_depth`, `transmission_scatter`, which Cycles drops with a
+  warning), dispersion, and thin film on dielectrics (Cycles 5.1's dielectric Fresnel ignores it; metals
+  work; Cycles 5.3 adds it). **Known bug** : MaterialX glass (OpenPBR, `standard_surface`,
+  `dielectric_bsdf`) refracts wrongly where rays leave the object, as a weak lens : Cycles' OSL
+  `dielectric_bsdf` doesn't invert the IOR on back faces, as its own glass shader does before the closure.
+  Blender fixed it upstream (commit 0c293e8), after Cycles 5.1.
+- **Arnold** renders its native `openpbr_surface`, with all 41 inputs. The most complete : the only one
+  that renders the transmission medium, dispersion and thin-walled glass. Small differences : a partial
+  coat, emission under a coat, and subsurface.
+- **RenderMan** (RIS and XPU) renders the translation to `standard_surface` (`PxrSurface`). Lost or
+  changed : `geometry_opacity` (renders opaque), the coat normal, tangents, dispersion, the transmission
+  medium and thin-walled glass; thin film is all or nothing and takes over the specular IOR; fuzz is
+  darker. **Known bug** : a partial `base_metalness` (0.5) renders 0.6 times too dark (0 and 1 are fine).
+  RenderMan 27.3 XPU evaluates MaterialX OpenPBR natively only through Hydra, which Gaffer doesn't use.
 
 ### Requirements and limitations ###
 
@@ -382,8 +432,9 @@ conflict resolutions), and the later commits build on it.
   have no default, are no longer written as zero constants.
 - Build with `MATERIALX_ROOT` set, running SCons with a Python that has MaterialX's Python bindings
   (eg. the dependency bundle's), because `SConstruct` generates the OSL shaders.
-- Tested on Linux only, with the Cortex 10.7.4.0 `linux-platform25` dependency bundle (Cycles 5.1.0,
-  MaterialX 1.39.4) and gcc 13.
+- Built and tested on Linux, with the Cortex 10.7.4.0 `linux-platform25` dependency bundle (Cycles 5.1.0,
+  MaterialX 1.39.4) and gcc 13, with RenderMan 27.3 and Arnold 7.5. The Windows fixes above come from a
+  Windows build of this branch.
 - Known gaps : `lama_surface` has no OSL shader, so only RenderMan (native `LamaSurface`) renders it. MaterialX 1.39.4 has no OSL implementation
   for `hextiledimage`, `hextilednormalmap`, the `*_vdf` nodes, `mix_displacementshader` or
   `mix_volumeshader`. Cycles' SVM mode is untested. A `mix` of two surface shaders inside a `.mtlx`
