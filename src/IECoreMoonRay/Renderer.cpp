@@ -1148,6 +1148,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		{
 			rdl2::Camera *camera = nullptr;
 			V2i resolution;
+			// Depth of field : the lens radius in world units, 0 for none.
+			float lensRadius = 0.0f;
 		};
 
 		MoonRayRenderer( RenderType renderType, const std::string &fileName, const IECore::MessageHandlerPtr &messageHandler )
@@ -2076,6 +2078,20 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				}
 			}
 
+			if( camera && camera->lensRadius > 0.0f )
+			{
+				// MoonRay's lens radius is `focal / dof_aperture / 2` millimetres,
+				// with `scene_scale` metres to a unit.
+				const float focal = camera->camera->get<rdl2::Float>( "focal" );
+				const float mmPerUnit = sceneVariables.get( rdl2::SceneVariables::sSceneScaleKey ) * 1000.0f;
+				const rdl2::Float aperture = focal / ( 2.0f * camera->lensRadius * mmPerUnit );
+				if( camera->camera->get<rdl2::Float>( "dof_aperture" ) != aperture )
+				{
+					rdl2::SceneObject::UpdateGuard guard( camera->camera );
+					camera->camera->set( "dof_aperture", aperture );
+				}
+			}
+
 			// Outputs
 			// =======
 
@@ -2152,6 +2168,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		{
 			const bool orthographic = camera->getProjection() == "orthographic";
 			rdl2::SceneObject *object = createOrReset( orthographic ? "OrthographicCamera" : "PerspectiveCamera", "camera:" + name );
+			float lensRadius = 0.0f;
 
 			{
 				rdl2::SceneObject::UpdateGuard guard( object );
@@ -2174,17 +2191,20 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				object->set( "near", clipping[0] );
 				object->set( "far", clipping[1] );
 
-				if( !orthographic && camera->getFStop() > 0.0f )
+				// Depth of field : MoonRay focuses at `dof_focus_distance` along
+				// the view axis, as Gaffer does. Its lens radius depends on the
+				// scene scale, so `dof_aperture` is set in `buildScene()`.
+				const BoolData *dof = camera->parametersData()->member<BoolData>( "depthOfField" );
+				if( !orthographic && dof && dof->readable() && camera->getFStop() > 0.0f )
 				{
-					const BoolData *dof = camera->parametersData()->member<BoolData>( "depthOfField" );
-					if( dof && dof->readable() )
-					{
-						msg( Msg::Warning, g_context, "Depth of field is not supported yet" );
-					}
+					// As in Cycles.
+					lensRadius = 0.5f * camera->getFocalLength() * camera->getFocalLengthWorldScale() / camera->getFStop();
+					object->set( "dof", true );
+					object->set( "dof_focus_distance", camera->getFocusDistance() );
 				}
 			}
 
-			m_cameras[name] = CameraEntry{ object->asA<rdl2::Camera>(), camera->renderResolution() };
+			m_cameras[name] = CameraEntry{ object->asA<rdl2::Camera>(), camera->renderResolution(), lensRadius };
 			return object;
 		}
 

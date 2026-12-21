@@ -1350,6 +1350,47 @@ class RendererTest( GafferTest.TestCase ) :
 		for name in [ "P", "uv", "c4" ] :
 			self.assertNotIn( 'UserData("primvar:{}:{}")'.format( prototype, name ), rdla )
 
+	def testDepthOfField( self ) :
+
+		def cameraBlock( depthOfField, projection = "perspective", sceneScale = None ) :
+
+			fileName = self.temporaryDirectory() / "test.rdla"
+			renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+			camera = IECoreScene.Camera()
+			camera.setProjection( projection )
+			camera.setFocalLength( 35 )
+			camera.setFStop( 2 )
+			camera.setFocusDistance( 5 )
+			camera.parameters()["depthOfField"] = IECore.BoolData( depthOfField )
+			renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) )
+			renderer.option( "camera", IECore.StringData( "/camera" ) )
+			if sceneScale is not None :
+				renderer.option( "moonray:scene_scale", IECore.FloatData( sceneScale ) )
+			renderer.render()
+			del renderer
+			rdla = fileName.read_text()
+			return self.__block( rdla, "camera:/camera" )
+
+		# The lens radius is Gaffer's ( 0.5 * 35 mm * 0.1 world units per mm / 2 ),
+		# and MoonRay's is `focal / dof_aperture / 2` mm, at 10 mm per unit by
+		# default.
+		block = cameraBlock( True )
+		self.assertIn( '["dof"] = true', block )
+		self.assertIn( '["dof_focus_distance"] = 5', block )
+		aperture = float( re.search( r'\["dof_aperture"\] = ([0-9.e-]+)', block ).group( 1 ) )
+		focal = 50.0
+		lensRadius = 0.5 * 35 * 0.1 / 2
+		self.assertAlmostEqual( focal / aperture / 2 / 10, lensRadius, places = 5 )
+
+		# A metre to a unit.
+		block = cameraBlock( True, sceneScale = 1.0 )
+		aperture = float( re.search( r'\["dof_aperture"\] = ([0-9.e-]+)', block ).group( 1 ) )
+		self.assertAlmostEqual( focal / aperture / 2 / 1000, lensRadius, places = 5 )
+
+		for block in ( cameraBlock( False ), cameraBlock( True, "orthographic" ) ) :
+			self.assertNotIn( '"dof"', block )
+			self.assertNotIn( '"dof_aperture"', block )
+
 	def testLightLinking( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"
