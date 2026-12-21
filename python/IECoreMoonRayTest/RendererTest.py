@@ -445,6 +445,65 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( rdla, r'ND_extract_color3\("shader:[0-9a-f]+/separate.outr"\) \{[^}]*\["in"\] = Rgb\(0.1000.*, 0.2000.*, 0.3000.*\)' )
 		self.assertNotIn( "separate3", rdla )
 
+	def testUSDPreviewSurfaceDisplacement( self ) :
+
+		# Gaffer gives a UsdPreviewSurface's `displacement` output the whole
+		# network as a `displacement` attribute : it becomes a NormalDisplacement
+		# of the surface's `displacement` input, and the surface goes.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		def surface( **parameters ) :
+			return IECoreScene.Shader( "UsdPreviewSurface", "surface", parameters )
+
+		networks = {
+			"constant" : IECoreScene.ShaderNetwork(
+				shaders = { "s" : surface( displacement = 0.25, diffuseColor = imath.Color3f( 1, 0, 0 ) ) },
+				output = ( "s", "displacement" )
+			),
+			"texture" : IECoreScene.ShaderNetwork(
+				shaders = {
+					"s" : surface(),
+					"tex" : IECoreScene.Shader( "UsdUVTexture", "shader", { "file" : "height.exr" } ),
+					"color" : IECoreScene.Shader( "UsdUVTexture", "shader", { "file" : "color.exr" } ),
+					"st" : IECoreScene.Shader( "UsdPrimvarReader_float2", "shader", { "varname" : "uv" } ),
+				},
+				connections = [
+					( ( "st", "result" ), ( "tex", "st" ) ),
+					( ( "tex", "r" ), ( "s", "displacement" ) ),
+					( ( "color", "rgb" ), ( "s", "diffuseColor" ) ),
+				],
+				output = ( "s", "displacement" )
+			),
+			# No displacement : none.
+			"none" : IECoreScene.ShaderNetwork(
+				shaders = { "s" : surface( diffuseColor = imath.Color3f( 1, 0, 0 ) ) },
+				output = ( "s", "displacement" )
+			),
+		}
+
+		mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) )
+		with IECore.CapturingMessageHandler() as mh :
+			for name, network in networks.items() :
+				renderer.object(
+					"/" + name, mesh,
+					renderer.attributes( IECore.CompoundObject( { "displacement" : network } ) )
+				)
+			renderer.render()
+			del renderer
+		self.assertEqual( [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+
+		rdla = fileName.read_text()
+		displacements = re.findall( r'^NormalDisplacement\("[^"]*"\) \{[^}]*\}', rdla, re.MULTILINE )
+		self.assertEqual( len( displacements ), 2 )
+		self.assertTrue( any( '["height"] = 0.25' in d for d in displacements ) )
+		self.assertTrue( any( re.search( r'\["height"\] = bind\(UsdUVTexture\("[^"]*/tex"\)', d ) for d in displacements ) )
+		self.assertNotIn( "UsdPreviewSurface(", rdla )
+		self.assertNotIn( "color.exr", rdla )
+		# Gaffer's `uv` is MoonRay's `st`.
+		self.assertRegex( rdla, r'UsdPrimvarReader_float2\("[^"]*/st"\) \{\s*\["varname"\] = "st"' )
+
 	def testMaterialXDisplacement( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"

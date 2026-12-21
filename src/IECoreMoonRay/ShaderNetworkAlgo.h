@@ -64,6 +64,12 @@ scene_rdl2::rdl2::SceneObject *convert( const IECoreScene::ShaderNetwork *networ
 /// single output.
 IECoreScene::ShaderNetworkPtr convertUSDShaders( const IECoreScene::ShaderNetwork *network );
 
+/// The displacement of a UsdPreviewSurface network (Gaffer gives displacement
+/// attributes the whole network) : a NormalDisplacement whose `height` is the
+/// surface's `displacement`, its value or its connection. Null if the output
+/// isn't a UsdPreviewSurface, or its displacement is a constant zero.
+IECoreScene::ShaderNetworkPtr convertUSDDisplacement( const IECoreScene::ShaderNetwork *network );
+
 /// Sets the attributes of `object` from the parameters of `shader`, warning
 /// about any that don't exist. `object` must be between `beginUpdate()` and
 /// `endUpdate()`. Texture paths are mapped through `textureCache` if it is given.

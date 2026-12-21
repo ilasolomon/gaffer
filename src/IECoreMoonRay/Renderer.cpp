@@ -149,8 +149,9 @@ const vector<InternedString> g_surfaceAttributeNames = {
 };
 const InternedString g_displacementAttributeName( "moonray:displacement" );
 const InternedString g_mtlxDisplacementAttributeName( "mtlx:displacement" );
+// `displacement` : UsdPreviewSurface's (see `ShaderNetworkAlgo::convertUSDDisplacement()`).
 const vector<InternedString> g_displacementAttributeNames = {
-	g_displacementAttributeName, g_mtlxDisplacementAttributeName, "mtlx:displacement:full"
+	g_displacementAttributeName, g_mtlxDisplacementAttributeName, "mtlx:displacement:full", "displacement"
 };
 const InternedString g_lightAttributeName( "moonray:light" );
 // As the LightFilter node names it.
@@ -510,6 +511,13 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 			if( startsWith( name.string(), "mtlx:" ) )
 			{
 				if( ConstShaderNetworkPtr converted = displacement ? MaterialXAlgo::convertDisplacement( network ) : MaterialXAlgo::convert( network ) )
+				{
+					result = ShaderNetworkAlgo::convert( converted.get(), "shader:" + h.toString(), context, textureCache );
+				}
+			}
+			else if( displacement && name != g_displacementAttributeName )
+			{
+				if( ConstShaderNetworkPtr converted = ShaderNetworkAlgo::convertUSDDisplacement( network ) )
 				{
 					result = ShaderNetworkAlgo::convert( converted.get(), "shader:" + h.toString(), context, textureCache );
 				}

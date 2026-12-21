@@ -171,7 +171,11 @@ scene and in exported USD; the translation happens only inside the backend.
   `moonray:adaptive_error`, which instances don't support). Matches Cycles (`checks/moonray_displacement.py` :
   a sphere displaced by 0.25 measures 2.499 units across, 2.500 in Cycles). Unwelded vertices, such as
   the poles of Gaffer's mesh sphere, split apart when displaced, as in any renderer.
-- `UsdPreviewSurface` and `UsdUVTexture` render natively.
+- `UsdPreviewSurface` and `UsdUVTexture` render natively. A UsdPreviewSurface's `displacement` output
+  becomes a NormalDisplacement of its `displacement` input (object space units along the normal), as the
+  MaterialX displacement above (`checks/moonray_displacement.py`, USD=1 : the same shapes as the MaterialX
+  twins). `UsdPrimvarReader_float2` with `varname` `uv`, Gaffer's name for a mesh's UVs, reads them as
+  `st` does.
 - Inputs, nodes and closures MoonRay can't represent are listed in one warning per material, never
   silently dropped (asset-side problems are reported, not worked around). Inputs MoonRay's classes lack
   (MaterialX 1.39's worley noise `style`) are removed, with a warning unless they are at their default.

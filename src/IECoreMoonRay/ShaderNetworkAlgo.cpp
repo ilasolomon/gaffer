@@ -47,6 +47,7 @@
 #include "fmt/format.h"
 
 #include <map>
+#include <set>
 
 #include <unordered_map>
 
@@ -187,17 +188,98 @@ string stringValue( const Data *data )
 
 } // namespace
 
+ShaderNetworkPtr ShaderNetworkAlgo::convertUSDDisplacement( const IECoreScene::ShaderNetwork *network )
+{
+	const IECoreScene::Shader *surface = network->outputShader();
+	if( !surface || surface->getName() != "UsdPreviewSurface" )
+	{
+		return nullptr;
+	}
+
+	const InternedString handle = network->getOutput().shader;
+	const ShaderNetwork::Parameter source = network->input( { handle, "displacement" } );
+	const FloatData *value = surface->parametersData()->member<FloatData>( "displacement" );
+	const float height = value ? value->readable() : 0.0f;
+	if( !source && height == 0.0f )
+	{
+		return nullptr;
+	}
+
+	ShaderNetworkPtr result = network->copy();
+	// Only the displacement input is kept.
+	for( const auto &c : network->inputConnections( handle ) )
+	{
+		result->removeConnection( c );
+	}
+	// UsdPreviewSurface displaces along the normal by `displacement`, in object
+	// space units, as NormalDisplacement does by `height` from `zero_value`.
+	ShaderPtr displacement = new Shader( "NormalDisplacement", surface->getType() );
+	displacement->parameters()["height"] = new FloatData( height );
+	displacement->parameters()["zero_value"] = new FloatData( 0.0f );
+	displacement->parameters()["height_multiplier"] = new FloatData( 1.0f );
+	result->setShader( handle, std::move( displacement ) );
+	if( source )
+	{
+		result->addConnection( { source, { handle, "height" } } );
+	}
+	result->setOutput( { handle, "" } );
+
+	// Only what the displacement uses.
+	std::set<InternedString> used = { handle };
+	vector<InternedString> toVisit = { handle };
+	while( toVisit.size() )
+	{
+		const InternedString h = toVisit.back();
+		toVisit.pop_back();
+		for( const auto &c : result->inputConnections( h ) )
+		{
+			if( used.insert( c.source.shader ).second )
+			{
+				toVisit.push_back( c.source.shader );
+			}
+		}
+	}
+	vector<InternedString> unused;
+	for( const auto &[h, shader] : result->shaders() )
+	{
+		if( !used.count( h ) )
+		{
+			unused.push_back( h );
+		}
+	}
+	for( const auto &h : unused )
+	{
+		result->removeShader( h );
+	}
+
+	return ShaderNetworkAlgo::convertUSDShaders( result.get() );
+}
+
 ShaderNetworkPtr ShaderNetworkAlgo::convertUSDShaders( const IECoreScene::ShaderNetwork *network )
 {
 	ShaderNetworkPtr result = network->copy();
 
 	vector<InternedString> textures;
+	vector<InternedString> uvReaders;
 	for( const auto &[handle, shader] : result->shaders() )
 	{
 		if( shader->getName() == "UsdUVTexture" )
 		{
 			textures.push_back( handle );
 		}
+		else if( shader->getName() == "UsdPrimvarReader_float2" && stringValue( shader->parametersData()->member<Data>( "varname" ) ) == "uv" )
+		{
+			uvReaders.push_back( handle );
+		}
+	}
+
+	// Gaffer names a mesh's UVs `uv` (IECoreUSD reads USD's `st` as `uv`), and
+	// they become the geometry's own UVs, which MoonRay's reader calls `st`.
+	for( const auto &handle : uvReaders )
+	{
+		ShaderPtr reader = result->getShader( handle )->copy();
+		reader->parameters()["varname"] = new StringData( "st" );
+		result->setShader( handle, std::move( reader ) );
 	}
 
 	for( const auto &handle : textures )
