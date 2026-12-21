@@ -72,10 +72,6 @@ class MoonRayRenderTest( GafferSceneTest.RenderTest ) :
 	def testOutputMetadata( self ) :
 		pass
 
-	@unittest.skip( "Needs a MoonRay mesh light shader, not provided yet" )
-	def testUSDMeshLight( self ) :
-		pass
-
 	# An emissive standard_surface : MaterialX's `surface_unlit` is not translated.
 	def _createConstantShader( self ) :
 
@@ -85,6 +81,16 @@ class MoonRayRenderTest( GafferSceneTest.RenderTest ) :
 		shader["parameters"]["specular"].setValue( 0 )
 		shader["parameters"]["emission"].setValue( 1 )
 		return shader, shader["parameters"]["emission_color"], shader["out"]["out"]
+
+	def _createEmissiveShader( self ) :
+
+		return self._createConstantShader()
+
+	def _createCheckerShader( self ) :
+
+		shader = GafferUSD.USDShader()
+		shader.loadShader( "ND_checkerboard_color3" )
+		return shader, shader["parameters"]["color1"], shader["parameters"]["color2"], shader["out"]["out"]
 
 	def _createOptions( self ) :
 

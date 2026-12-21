@@ -1506,6 +1506,75 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertNotIn( "light_filters", self.__block( rdla, "light:/unfiltered" ) )
 		self.assertNotIn( "light_filters", self.__block( rdla, "light:/unlinked" ) )
 
+	def testUSDLightExtras( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		def usdLight( type, parameters = {}, extra = {} ) :
+			members = { "light" : IECoreScene.ShaderNetwork(
+				shaders = { "l" : IECoreScene.Shader( type, "light", parameters ) }, output = "l"
+			) }
+			members.update( extra )
+			return renderer.attributes( IECore.CompoundObject( members ) )
+
+		lights = []
+		lights.append( renderer.light( "/point", None, usdLight( "SphereLight", { "treatAsPoint" : True, "shadow:distance" : 2.0 } ) ) )
+		lights.append( renderer.light( "/shadowless", None, usdLight( "SphereLight", { "shadow:enable" : False } ) ) )
+		lights.append( renderer.light( "/dome", None, usdLight( "DomeLight" ) ) )
+		lights.append( renderer.light( "/portal", None, usdLight( "PortalLight", { "width" : 2.0, "height" : 3.0 } ) ) )
+
+		# A mesh light : the mesh is rendered with its material, to the camera only,
+		# and lights the scene through a MeshLight of its own copy, its colour
+		# multiplied by the material's emission.
+		surface = IECoreScene.ShaderNetwork(
+			shaders = { "s" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", {
+				"base" : 0.0, "emission" : 0.5, "emission_color" : imath.Color3f( 1, 1, 0 )
+			} ) },
+			output = ( "s", "out" )
+		)
+		mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) )
+		meshLight = renderer.light( "/meshLight", mesh, usdLight( "MeshLight", { "color" : imath.Color3f( 0, 1, 1 ) }, { "mtlx:surface" : surface } ) )
+		meshLight.transform( imath.M44f().translate( imath.V3f( 0, 3, 0 ) ) )
+		lights.append( meshLight )
+		# Not on a mesh : ignored.
+		with IECore.CapturingMessageHandler() as mh :
+			self.assertIsNone( renderer.light( "/meshLightSphere", IECoreScene.SpherePrimitive(), usdLight( "MeshLight" ) ) )
+		self.assertEqual( [ m.message for m in mh.messages ], [ 'Light "/meshLightSphere" : MeshLight needs a mesh' ] )
+
+		geometry = renderer.object( "/geometry", mesh, renderer.attributes( IECore.CompoundObject() ) )
+
+		renderer.render()
+		del lights, meshLight, geometry
+		del renderer
+
+		rdla = fileName.read_text()
+
+		block = self.__block( rdla, "light:/point" )
+		self.assertIn( '["radius"] = 9.99999975e-05', block )
+		# Normalised : MoonRay's default, so not written.
+		self.assertNotIn( '["normalized"] = false', block )
+		self.assertIn( '["max_shadow_distance"] = 2', block )
+
+		self.assertIn( '["light"] = EnvLight("light:/dome")', self.__block( rdla, "light:/portal" ) )
+		self.assertIn( '["width"] = 2', self.__block( rdla, "light:/portal" ) )
+
+		# The shadowless light is in every geometry's ShadowSet.
+		prototype = self.__prototype( rdla, "/geometry" )
+		shadowSet = re.search( r'\{\s*\w+\("' + prototype + r'"\)[^}]*?(ShadowSet\("[^"]*"\))', rdla )
+		self.assertIsNotNone( shadowSet )
+		self.assertRegex( rdla, re.escape( shadowSet.group( 1 ) ) + r' \{\s*SphereLight\("light:/shadowless"\),\s*\}' )
+
+		block = self.__block( rdla, "light:/meshLight" )
+		self.assertIn( '["geometry"] = RdlMeshGeometry("meshLight:/meshLight")', block )
+		self.assertIn( '["color"] = Rgb(0, 0.5, 0)', block )
+		self.assertIn( '["node_xform"] = Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 3, 0, 1)', block )
+		block = self.__block( rdla, "geometry:/meshLight" )
+		self.assertIn( '["visible_shadow"] = false', block )
+		self.assertNotIn( '["visible_in_camera"] = false', block )
+		self.assertIn( 'RdlMeshGeometry("geometry:/meshLight")', self.__block( rdla, "__layer" ) )
+		self.assertNotIn( "meshLight:/meshLight", self.__block( rdla, "__layer" ) )
+
 	def testLightLinking( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"

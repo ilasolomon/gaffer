@@ -304,6 +304,10 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 				// USD lights, converted to MoonRay ones.
 				if( const Shader *usdLight = u->outputShader() )
 				{
+					if( auto shadows = usdLight->parametersData()->member<BoolData>( "shadow:enable" ) )
+					{
+						m_lightCastsShadows = shadows->readable();
+					}
 					if( ShaderPtr light = LightAlgo::convertUSDLight( usdLight, m_lightCorrection ) )
 					{
 						if( u->size() > 1 )
@@ -418,6 +422,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		/// Applied before the light's transform.
 		const M44f &lightCorrection() const { return m_lightCorrection; }
 		bool lightMuted() const { return m_lightMuted; }
+		bool lightCastsShadows() const { return m_lightCastsShadows; }
 
 		// Called with the lock held.
 		void apply( rdl2::Geometry *geometry ) const
@@ -486,6 +491,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		ConstShaderNetworkPtr m_lightFilterShader;
 		M44f m_lightCorrection;
 		bool m_lightMuted = false;
+		bool m_lightCastsShadows = true;
 		rdl2::Int m_sideType = -1;
 		bool m_automaticInstancing = true;
 		vector<std::pair<string, ConstDataPtr>> m_geometryAttributes;
@@ -1105,6 +1111,8 @@ struct LightEntry
 {
 	rdl2::Light *light = nullptr;
 	bool removed = false;
+	// USD's `shadow:enable` : off puts the light in every geometry's ShadowSet.
+	bool castsShadows = true;
 };
 
 class MoonRayObject : public Renderer::ObjectInterface
@@ -1171,8 +1179,10 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			V2i resolution;
 			// Depth of field : the lens radius in world units, 0 for none.
 			float lensRadius = 0.0f;
-			// Absolute, in frames.
-			V2f shutter;
+			// Relative to the frame. Gaffer gives cameras absolute shutters;
+			// cameras without one get Gaffer's default.
+			V2f shutter = V2f( -0.25f, 0.25f );
+			bool absoluteShutter = false;
 		};
 
 		MoonRayRenderer( RenderType renderType, const std::string &fileName, const IECore::MessageHandlerPtr &messageHandler )
@@ -1294,6 +1304,23 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 
 			const Shader *shader = network->outputShader();
+			GeometryEntry *meshLightEntry = nullptr;
+			if( shader->getName() == "MeshLight" )
+			{
+				// USD's MeshLightAPI : the mesh is rendered with its material, and
+				// lights the scene as a MoonRay MeshLight.
+				if( !runTimeCast<const IECoreScene::MeshPrimitive>( samples.empty() ? nullptr : samples[0].get() ) )
+				{
+					msg( Msg::Warning, g_context, fmt::format( "Light \"{}\" : MeshLight needs a mesh", name ) );
+					return nullptr;
+				}
+				meshLightEntry = createGeometryEntry( name, samples, moonRayAttributes );
+				if( !meshLightEntry )
+				{
+					return nullptr;
+				}
+			}
+
 			rdl2::SceneObject *object = nullptr;
 			try
 			{
@@ -1326,7 +1353,14 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			m_lights.push_back( std::make_unique<LightEntry>() );
 			m_lights.back()->light = light;
+			m_lights.back()->castsShadows = moonRayAttributes->lightCastsShadows();
 			m_membershipChanged = true;
+
+			if( meshLightEntry )
+			{
+				setupMeshLight( name, samples[0].get(), light, meshLightEntry, moonRayAttributes, shader );
+				return new MoonRayObject( this, meshLightEntry->geometry, meshLightEntry, m_lights.back().get() );
+			}
 			return new MoonRayObject( this, object, nullptr, m_lights.back().get(), moonRayAttributes->lightCorrection() );
 		}
 
@@ -1415,6 +1449,16 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				return new MoonRayObject( this, instancer, entry );
 			}
 
+			GeometryEntry *entry = createGeometryEntry( name, samples, moonRayAttributes );
+			return entry ? new MoonRayObject( this, entry->geometry, entry ) : nullptr;
+		}
+
+		// A geometry in the layer, not instanced. Called with `m_mutex` held.
+		GeometryEntry *createGeometryEntry( const std::string &name, const ObjectSamples &samples, const MoonRayAttributes *moonRayAttributes )
+		{
+			const bool curves = runTimeCast<const IECoreScene::CurvesPrimitive>( samples[0].get() );
+			const bool deforming = samples.size() > 1;
+
 			// Replaced in an interactive render : start from the defaults. An
 			// instancer of the same name is left alone.
 			string geometryName = "geometry:" + name;
@@ -1447,8 +1491,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			entry->attributes = moonRayAttributes;
 			entry->attributes->apply( geometry );
 			m_membershipChanged = true;
-
-			return new MoonRayObject( this, geometry, entry );
+			return entry;
 		}
 
 		// One RdlInstancerGeometry, with a transform for each point and an
@@ -1959,14 +2002,20 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				// Each set is only written if it differs from the last one, so
 				// replacing a light by an edited one doesn't resend them.
 				vector<rdl2::Light *> lights;
+				vector<rdl2::Light *> shadowless;
 				std::unordered_set<rdl2::Light *> added;
 				for( const auto &entry : m_lights )
 				{
 					if( added.insert( entry->light ).second )
 					{
 						lights.push_back( entry->light );
+						if( !entry->castsShadows && !entry->removed )
+						{
+							shadowless.push_back( entry->light );
+						}
 					}
 				}
+				connectPortals( lights );
 				if( lights != m_lightSetContents )
 				{
 					// rdl2 objects can't be deleted, and a running render (Arras)
@@ -2018,7 +2067,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 					layerContents.push_back( {
 						entry->geometry, surface ? surface : defaultMaterial,
 						entry->attributes ? entry->attributes->displacement() : nullptr,
-						linkedLightSet( links, lightSet ), linkedShadowSet( links, lights )
+						linkedLightSet( links, lightSet ), linkedShadowSet( links, lights, shadowless )
 					} );
 				}
 
@@ -2044,7 +2093,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 					;
 					layerContents.push_back( {
 						prototype->geometry, surface ? surface : defaultMaterial, prototype->attributes->displacement(),
-						linkedLightSet( prototype->links, lightSet ), linkedShadowSet( prototype->links, lights )
+						linkedLightSet( prototype->links, lightSet ), linkedShadowSet( prototype->links, lights, shadowless )
 					} );
 				}
 
@@ -2179,7 +2228,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 						frame = frameData->readable();
 					}
 				}
-				const V2f shutter = camera->shutter - V2f( frame );
+				const V2f shutter = camera->absoluteShutter ? camera->shutter - V2f( frame ) : camera->shutter;
 				const rdl2::FloatVector motionSteps = { shutter[0], shutter[1] };
 				if( sceneVariables.get( rdl2::SceneVariables::sMotionSteps ) != motionSteps )
 				{
@@ -2279,6 +2328,140 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 		}
 
+		// The MoonRay MeshLight for a USD mesh light, emitting from `entry`'s geometry.
+		// As UsdLux's default `materialSyncMode` ("materialGlowTintsLight") asks,
+		// camera rays see the geometry's material, and the light's colour is
+		// multiplied by the material's emission : its value, and its map if one is
+		// connected (`map_shader`). Other rays see the light, not the geometry.
+		// Called with `m_mutex` held.
+		void setupMeshLight( const std::string &name, const IECore::Object *mesh, rdl2::Light *light, GeometryEntry *entry, const MoonRayAttributes *attributes, const Shader *shader )
+		{
+			// MoonRay won't light from a geometry in the layer : the MeshLight
+			// gets its own copy, outside it.
+			const string lightGeometryName = "meshLight:" + name;
+			if( m_context.sceneObjectExists( lightGeometryName ) )
+			{
+				rdl2::SceneObject *existing = m_context.getSceneObject( lightGeometryName );
+				rdl2::SceneObject::UpdateGuard guard( existing );
+				existing->resetAllToDefault();
+			}
+			rdl2::Geometry *lightGeometry = GeometryAlgo::convert( mesh, lightGeometryName, m_context );
+
+			{
+				rdl2::SceneObject::UpdateGuard guard( entry->geometry );
+				for( const char *v : g_visibilityAttributes )
+				{
+					if( strcmp( v, "visible_in_camera" ) )
+					{
+						entry->geometry->set( v, false );
+					}
+				}
+			}
+
+			rdl2::SceneObject::UpdateGuard guard( light );
+			light->set( "geometry", static_cast<rdl2::SceneObject *>( lightGeometry ) );
+
+			auto syncMode = shader->parametersData()->member<StringData>( "materialSyncMode" );
+			if( syncMode && syncMode->readable() != "materialGlowTintsLight" )
+			{
+				// "independent", and "noMaterialResponse", which also hides the
+				// material : the light's colour alone.
+				if( syncMode->readable() == "noMaterialResponse" )
+				{
+					msg( Msg::Warning, g_context, fmt::format( "{} : materialSyncMode \"noMaterialResponse\" is treated as \"independent\"", light->getName() ) );
+				}
+				return;
+			}
+
+			rdl2::Rgb emission( 0.0f );
+			rdl2::SceneObject *map = nullptr;
+			if( rdl2::Material *material = attributes->surface() )
+			{
+				emission = materialEmission( material, map );
+			}
+			light->set( "color", light->get<rdl2::Rgb>( "color" ) * emission );
+			if( map )
+			{
+				light->set( "map_shader", map );
+			}
+		}
+
+		// The emission of a material converted from MaterialX or USD, or a native
+		// MoonRay one : its value, weighted where the material has a weight, and its
+		// map if one is bound.
+		static rdl2::Rgb materialEmission( rdl2::Material *material, rdl2::SceneObject *&map )
+		{
+			auto &sceneClass = const_cast<rdl2::SceneClass &>( material->getSceneClass() );
+			struct Candidate { const char *color; const char *weight; };
+			for( const Candidate &c : {
+				Candidate{ "emission_color", "emission" }, // standard_surface, OpenPBR via standard_surface
+				Candidate{ "emissiveColor", nullptr }, // UsdPreviewSurface
+				Candidate{ "emission", nullptr }, // DwaBaseMaterial and other native materials
+			} )
+			{
+				if( !sceneClass.hasAttribute( c.color ) )
+				{
+					continue;
+				}
+				const rdl2::Attribute *attribute = sceneClass.getAttribute( c.color );
+				if( attribute->getType() != rdl2::TYPE_RGB )
+				{
+					continue;
+				}
+				rdl2::Rgb result = material->get( rdl2::AttributeKey<rdl2::Rgb>( *attribute ) );
+				if( attribute->isBindable() )
+				{
+					map = material->getBinding( *attribute );
+				}
+				if( c.weight && sceneClass.hasAttribute( c.weight ) )
+				{
+					const rdl2::Attribute *weight = sceneClass.getAttribute( c.weight );
+					if( weight->getType() == rdl2::TYPE_FLOAT )
+					{
+						result *= material->get( rdl2::AttributeKey<rdl2::Float>( *weight ) );
+					}
+				}
+				return result;
+			}
+			return rdl2::Rgb( 0.0f );
+		}
+
+		// USD PortalLights guide the sampling of a DomeLight, which USD leaves
+		// implicit : MoonRay's PortalLights name theirs. Points those without one at
+		// the scene's EnvLight. Called with `m_mutex` held.
+		void connectPortals( const vector<rdl2::Light *> &lights )
+		{
+			vector<rdl2::Light *> envLights;
+			vector<rdl2::Light *> portals;
+			for( rdl2::Light *light : lights )
+			{
+				const string &className = light->getSceneClass().getName();
+				if( className == "EnvLight" && light->get<rdl2::Bool>( "on" ) )
+				{
+					envLights.push_back( light );
+				}
+				else if( className == "PortalLight" )
+				{
+					portals.push_back( light );
+				}
+			}
+			for( rdl2::Light *portal : portals )
+			{
+				rdl2::SceneObject *target = envLights.size() == 1 ? envLights[0] : nullptr;
+				if( !target )
+				{
+					msg( Msg::Warning, g_context, fmt::format(
+						"{} : {} dome lights, so the portal has none to guide", portal->getName(), envLights.size()
+					) );
+				}
+				if( portal->get<rdl2::SceneObject *>( "light" ) != target )
+				{
+					rdl2::SceneObject::UpdateGuard guard( portal );
+					portal->set( "light", target );
+				}
+			}
+		}
+
 		// Called with `m_mutex` held.
 		float floatOption( const IECore::InternedString &name, float defaultValue ) const
 		{
@@ -2374,7 +2557,13 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				}
 			}
 
-			m_cameras[name] = CameraEntry{ object->asA<rdl2::Camera>(), camera->renderResolution(), lensRadius, camera->getShutter() };
+			CameraEntry entry{ object->asA<rdl2::Camera>(), camera->renderResolution(), lensRadius };
+			if( camera->hasShutter() )
+			{
+				entry.shutter = camera->getShutter();
+				entry.absoluteShutter = true;
+			}
+			m_cameras[name] = entry;
 			return object;
 		}
 
@@ -2903,17 +3092,25 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 		// The ShadowSet for `links`, which lists the lights the object casts
 		// no shadow from : all others than its shadowed lights.
-		rdl2::ShadowSet *linkedShadowSet( const LightLinks &links, const vector<rdl2::Light *> &allLights )
+		// The lights a geometry casts no shadow from : those its shadow links leave
+		// out, and `shadowless` ones.
+		rdl2::ShadowSet *linkedShadowSet( const LightLinks &links, const vector<rdl2::Light *> &allLights, const vector<rdl2::Light *> &shadowless )
 		{
-			if( !links.shadowsLinked )
-			{
-				return nullptr;
-			}
-			const std::unordered_set<rdl2::Light *> shadowed( links.shadowedLights.begin(), links.shadowedLights.end() );
 			vector<rdl2::Light *> unshadowed;
-			for( rdl2::Light *light : allLights )
+			if( links.shadowsLinked )
 			{
-				if( !shadowed.count( light ) )
+				const std::unordered_set<rdl2::Light *> shadowed( links.shadowedLights.begin(), links.shadowedLights.end() );
+				for( rdl2::Light *light : allLights )
+				{
+					if( !shadowed.count( light ) )
+					{
+						unshadowed.push_back( light );
+					}
+				}
+			}
+			for( rdl2::Light *light : shadowless )
+			{
+				if( std::find( unshadowed.begin(), unshadowed.end(), light ) == unshadowed.end() )
 				{
 					unshadowed.push_back( light );
 				}
@@ -2999,10 +3196,11 @@ void MoonRayObject::link( const IECore::InternedString &type, const Renderer::Co
 		}
 		std::sort( filters.begin(), filters.end(), [] ( auto a, auto b ) { return a->getName() < b->getName(); } );
 		std::lock_guard<std::mutex> lock( m_renderer->mutex() );
-		if( m_object->get<rdl2::SceneObjectVector>( "light_filters" ) != filters )
+		rdl2::Light *light = m_lightEntry->light;
+		if( light->get<rdl2::SceneObjectVector>( "light_filters" ) != filters )
 		{
-			rdl2::SceneObject::UpdateGuard guard( m_object );
-			m_object->set( "light_filters", filters );
+			rdl2::SceneObject::UpdateGuard guard( light );
+			light->set( "light_filters", filters );
 		}
 		return;
 	}
@@ -3045,13 +3243,20 @@ void MoonRayObject::transform( const Renderer::TransformSamples &samples, const 
 		m_object->set( "node_xform", DataAlgo::convert( m_correction * samples.front() ), rdl2::TIMESTEP_BEGIN );
 		m_object->set( "node_xform", DataAlgo::convert( m_correction * samples.back() ), rdl2::TIMESTEP_END );
 	}
+	if( m_lightEntry && m_lightEntry->light != m_object )
+	{
+		// A mesh light : its MeshLight places the geometry's points as the geometry does.
+		rdl2::SceneObject::UpdateGuard lightGuard( m_lightEntry->light );
+		m_lightEntry->light->set( "node_xform", m_object->get<rdl2::Mat4d>( "node_xform", rdl2::TIMESTEP_BEGIN ), rdl2::TIMESTEP_BEGIN );
+		m_lightEntry->light->set( "node_xform", m_object->get<rdl2::Mat4d>( "node_xform", rdl2::TIMESTEP_END ), rdl2::TIMESTEP_END );
+	}
 }
 
 bool MoonRayObject::attributes( const Renderer::AttributesInterface *attributes )
 {
-	if( !m_entry )
+	if( !m_entry || m_lightEntry )
 	{
-		// Cameras and lights : edits need a new object.
+		// Cameras, lights and mesh lights : edits need a new object.
 		return false;
 	}
 	std::lock_guard<std::mutex> lock( m_renderer->mutex() );

@@ -55,6 +55,9 @@ namespace
 
 const char *g_context = "IECoreMoonRay::LightAlgo";
 
+// The radius of `treatAsPoint` and `treatAsLine` lights.
+const float g_pointRadius = 1e-4f;
+
 template<typename T>
 T parameterValue( const Shader *shader, const char *name, const T &defaultValue )
 {
@@ -167,7 +170,7 @@ ShaderPtr IECoreMoonRay::LightAlgo::convertUSDLight( const Shader *usdLight, M44
 	{
 		className = "EnvLight";
 	}
-	else if( type == "DistantLight" || type == "RectLight" || type == "SphereLight" || type == "DiskLight" || type == "CylinderLight" )
+	else if( type == "DistantLight" || type == "RectLight" || type == "SphereLight" || type == "DiskLight" || type == "CylinderLight" || type == "MeshLight" || type == "PortalLight" )
 	{
 		className = type;
 	}
@@ -239,7 +242,7 @@ ShaderPtr IECoreMoonRay::LightAlgo::convertUSDLight( const Shader *usdLight, M44
 			setParameter( result.get(), "intensity", new FloatData( parameterValue( usdLight, "intensity", 1.0f ) / distantLightSizeFactor( angle ) ) );
 		}
 	}
-	else if( type == "RectLight" && !spot )
+	else if( ( type == "RectLight" && !spot ) || type == "PortalLight" )
 	{
 		setParameter( result.get(), "width", new FloatData( parameterValue( usdLight, "width", 1.0f ) ) );
 		setParameter( result.get(), "height", new FloatData( parameterValue( usdLight, "height", 1.0f ) ) );
@@ -249,7 +252,10 @@ ShaderPtr IECoreMoonRay::LightAlgo::convertUSDLight( const Shader *usdLight, M44
 		setParameter( result.get(), "radius", new FloatData( parameterValue( usdLight, "radius", 0.5f ) ) );
 		if( type == "SphereLight" && parameterValue( usdLight, "treatAsPoint", false ) )
 		{
-			msg( Msg::Warning, g_context, "SphereLight.treatAsPoint is not supported" );
+			// MoonRay has no point lights : a tiny normalised sphere, as Gaffer's
+			// Cycles backend makes a normalised point light.
+			setParameter( result.get(), "radius", new FloatData( g_pointRadius ) );
+			setParameter( result.get(), "normalized", new BoolData( true ) );
 		}
 	}
 	else if( type == "CylinderLight" )
@@ -258,7 +264,9 @@ ShaderPtr IECoreMoonRay::LightAlgo::convertUSDLight( const Shader *usdLight, M44
 		setParameter( result.get(), "height", new FloatData( parameterValue( usdLight, "length", 1.0f ) ) );
 		if( parameterValue( usdLight, "treatAsLine", false ) )
 		{
-			msg( Msg::Warning, g_context, "CylinderLight.treatAsLine is not supported" );
+			// A thin normalised cylinder, as for `treatAsPoint`.
+			setParameter( result.get(), "radius", new FloatData( g_pointRadius ) );
+			setParameter( result.get(), "normalized", new BoolData( true ) );
 		}
 		// USD's cylinder lies along X, MoonRay's along Y : rotate -90 degrees
 		// about Z, as MoonRay's Hydra delegate does.
@@ -304,9 +312,16 @@ ShaderPtr IECoreMoonRay::LightAlgo::convertUSDLight( const Shader *usdLight, M44
 	{
 		msg( Msg::Warning, g_context, fmt::format( "{} : IES profiles are not supported", type ) );
 	}
-	if( !parameterValue( usdLight, "shadow:enable", true ) )
+
+	// Measured from the shaded point, as MoonRay's `max_shadow_distance` is.
+	const float shadowDistance = parameterValue( usdLight, "shadow:distance", -1.0f );
+	if( shadowDistance > 0.0f )
 	{
-		msg( Msg::Warning, g_context, fmt::format( "{} : shadow:enable is not supported", type ) );
+		setParameter( result.get(), "max_shadow_distance", new FloatData( shadowDistance ) );
+	}
+	if( parameterValue( usdLight, "shadow:color", Color3f( 0.0f ) ) != Color3f( 0.0f ) )
+	{
+		msg( Msg::Warning, g_context, fmt::format( "{} : shadow:color is not supported", type ) );
 	}
 
 	// Textures.

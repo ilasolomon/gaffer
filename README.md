@@ -122,6 +122,17 @@ Normalised distant lights give UsdLux's illuminance (`intensity`), not MoonRay's
 Dome lights are visible to the camera, as in Gaffer's other renderers and Hydra (MoonRay's lights follow its
 `lights_visible_in_camera` option, off by default).
 
+- Mesh lights (`MeshLightAPI`) : the mesh is rendered with its material, to the camera only, and lights the
+  scene through a MoonRay MeshLight of a copy of the mesh (MoonRay won't light from a geometry in its layer).
+  As UsdLux's default `materialSyncMode` asks, the light's colour is multiplied by the material's emission :
+  its value and weight, and its map (`map_shader`) when one is connected. Gaffer's `testUSDMeshLight` passes.
+- Portal lights : MoonRay PortalLights, guiding the sampling of the scene's dome light (with one dome; more or
+  none warn). `checks/moonray_portal.py` : same brightness, less than half the noise.
+- `treatAsPoint` and `treatAsLine` : a normalised sphere or cylinder of radius 1e-4 (MoonRay has no point or
+  line lights), as Gaffer's Cycles backend makes a normalised point light.
+- `shadow:enable` off puts the light in every geometry's ShadowSet; `shadow:distance` is MoonRay's
+  `max_shadow_distance`.
+
 **MaterialX, translated at render time** (`MaterialXAlgo.cpp`). MaterialX graphs stay pure MaterialX in the
 scene and in exported USD; the translation happens only inside the backend.
 
@@ -317,7 +328,9 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 - MaterialX : `generalized_schlick_bsdf` is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
   0.5 mix, from Dwa's metallic model), and Dwa's fuzz is brighter than MaterialX's sheen. MoonRay's noise
   nodes don't match MaterialX's reference noise, so noise patterns differ from other renderers.
-- USD lights : no mesh, portal or IES lights, no `shaping:focus`, `treatAsPoint` or `shadow:enable`.
+- USD lights : no IES profiles, `shaping:focus`, `shadow:color` or `shadow:falloff`; `diffuse` and `specular`
+  only 0 or 1; dome textures latlong only (MoonRay has no equivalents). Mesh lights don't blur and take
+  `materialSyncMode` "noMaterialResponse" as "independent".
 - Native MoonRay light values are passed as they are; MoonRay's units differ from USD's.
 - Shaders connected to lights aren't supported.
 
