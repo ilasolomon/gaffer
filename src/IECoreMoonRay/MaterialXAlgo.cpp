@@ -1302,6 +1302,10 @@ class BSDFConverter
 				params["roughness"] = roughness( h );
 				thinFilm( h );
 			}
+			else if( boost::starts_with( name, "ND_generalized_schlick_bsdf" ) )
+			{
+				generalizedSchlick( h, *leaf, weight );
+			}
 			else if( name == "ND_sheen_bsdf" )
 			{
 				leaf->fuzz = true;
@@ -1324,6 +1328,74 @@ class BSDFConverter
 				}
 			}
 			return leaf;
+		}
+
+		// A Schlick Fresnel from `color0` (normal incidence) to `color90`
+		// (grazing), with `color82` tinting it near grazing (F82). Two uses :
+		// - A metal (OpenPBR's, with its `specular_color` as `color82`) : a Dwa
+		//   metal, `color0` its reflectivity and `color82` its edge colour, as
+		//   `open_pbr_surface` itself is translated (an approximation : Dwa's
+		//   edge colour, Gulbrandsen's edge tint, isn't the F82 tint).
+		// - A grey `color0` below 0.2 with white `color82` and `color90` : a
+		//   dielectric, its refractive index from `color0`. As are transmissive
+		//   ones (`scatter_mode` T or RT), from `color0`'s mean.
+		// Dwa's Fresnel reaches white at grazing with an exponent of 5 : other
+		// `color90` and `exponent` values are ignored.
+		void generalizedSchlick( const InternedString &h, Closure &leaf, const Input &weight )
+		{
+			auto &params = leaf.params;
+			static ConstDataPtr g_reflect = new StringData( "R" );
+			const string mode = stringValue( value( h, "scatter_mode", g_reflect.get() ) );
+			const Input color0 = input( h, "color0", new Color3fData( Color3f( 1.0f ) ) );
+			const Input color82 = input( h, "color82", new Color3fData( Color3f( 1.0f ) ) );
+			const Input color90 = input( h, "color90", new Color3fData( Color3f( 1.0f ) ) );
+			const Input exponent = input( h, "exponent", new FloatData( 5.0f ) );
+			if( color90.source || colorValue( color90.value.get() ) != Color3f( 1.0f ) )
+			{
+				m_unsupported.insert( "generalized_schlick_bsdf color90 other than white" );
+			}
+			if( exponent.source || floatValue( exponent.value.get() ) != 5.0f )
+			{
+				m_unsupported.insert( "generalized_schlick_bsdf exponent other than 5" );
+			}
+
+			const Color3f f0 = color0.source ? Color3f( 1.0f ) : colorValue( color0.value.get() );
+			const bool white82 = !color82.source && colorValue( color82.value.get() ) == Color3f( 1.0f );
+			const bool dielectric = mode != "R" || (
+				!color0.source && white82 && f0[0] == f0[1] && f0[1] == f0[2] && f0[0] < 0.2f
+			);
+
+			params["roughness"] = roughness( h );
+			if( dielectric )
+			{
+				const float meanF0 = std::min( std::max( ( f0[0] + f0[1] + f0[2] ) / 3.0f, 0.0f ), 0.99f );
+				if( color0.source || f0[0] != f0[1] || f0[1] != f0[2] )
+				{
+					m_unsupported.insert( "generalized_schlick_bsdf tinted color0 in transmission" );
+				}
+				const float r = sqrt( meanF0 );
+				params["refractive_index"] = { new FloatData( ( 1.0f + r ) / ( 1.0f - r ) ), {} };
+				if( mode == "R" )
+				{
+					leaf.specular = true;
+					params["specular"] = weight;
+				}
+				else
+				{
+					leaf.transmission = true;
+					params["transmission"] = weight;
+					params["specular"] = { new FloatData( mode == "RT" ? 1.0f : 0.0f ), {} };
+				}
+			}
+			else
+			{
+				leaf.metal = true;
+				params["metallic"] = { new FloatData( 1.0f ), {} };
+				params["specular"] = { new FloatData( 1.0f ), {} };
+				params["metallic_color"] = product( weight, color0, "metallic_color" );
+				params["metallic_edge_color"] = color82;
+			}
+			thinFilm( h );
 		}
 
 		void thinFilm( const InternedString &handle )

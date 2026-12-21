@@ -696,6 +696,49 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( diffuse, r'\["refractive_index"\] = 1\b' )
 		self.assertNotRegex( diffuse, r'\["specular"\]' )
 
+	def testMaterialXGeneralizedSchlick( self ) :
+
+		# A metal (as OpenPBR's) : Dwa's metal, `color0` its reflectivity and
+		# `color82` its edge colour.
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_generalized_schlick_bsdf", "surface", {
+					"weight" : 0.5, "color0" : imath.Color3f( 1, 0.75, 0.25 ), "color82" : imath.Color3f( 0.5, 0.75, 1 ),
+					"roughness" : imath.V2f( 0.09 ),
+				} ),
+			},
+			[]
+		)
+		self.assertEqual( messages, [] )
+		metal = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface.material"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( metal, r'\["metallic"\] = 1' )
+		self.assertRegex( metal, r'\["metallic_color"\] = Rgb\(0.5, 0.375, 0.125\)' )
+		self.assertRegex( metal, r'\["metallic_edge_color"\] = Rgb\(0.5, 0.75, 1\)' )
+		self.assertRegex( metal, r'\["roughness"\] = 0.3000' )
+
+		# A grey dielectric one layered over a diffuse : the specular, its index
+		# from `color0`. Other `color90` and `exponent` values are reported.
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_layer_bsdf", "surface" ),
+				"coat" : IECoreScene.Shader( "ND_generalized_schlick_bsdf", "surface", {
+					"color0" : imath.Color3f( 0.0277778 ), "scatter_mode" : "R", "color90" : imath.Color3f( 0.5 ), "exponent" : 4.0,
+				} ),
+				"diffuse" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "surface", { "color" : imath.Color3f( 0.5 ) } ),
+			},
+			[
+				( ( "coat", "out" ), ( "bsdf", "top" ) ),
+				( ( "diffuse", "out" ), ( "bsdf", "base" ) ),
+			]
+		)
+		material = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface.material"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( material, r'\["albedo"\] = Rgb\(0.5, 0.5, 0.5\)' )
+		self.assertRegex( material, r'\["refractive_index"\] = 1.(39999|4\b|40000)' )
+		self.assertNotRegex( material, r'\["metallic"\]' )
+		self.assertEqual( len( messages ), 1 )
+		self.assertIn( "generalized_schlick_bsdf color90 other than white", messages[0].message )
+		self.assertIn( "generalized_schlick_bsdf exponent other than 5", messages[0].message )
+
 	def testMaterialXBSDFLayerOverMix( self ) :
 
 		# A sheen masked by a mix with nothing (a dielectric of weight 0), over
@@ -731,13 +774,13 @@ class RendererTest( GafferTest.TestCase ) :
 
 		rdla, messages = self.__bsdfGraphRDLA(
 			{
-				"bsdf" : IECoreScene.Shader( "ND_generalized_schlick_bsdf", "surface" ),
+				"bsdf" : IECoreScene.Shader( "ND_translucent_bsdf", "surface" ),
 			},
 			[]
 		)
 		self.assertEqual( len( messages ), 1 )
 		self.assertEqual( messages[0].level, IECore.Msg.Level.Warning )
-		self.assertIn( "no equivalent for ND_generalized_schlick_bsdf", messages[0].message )
+		self.assertIn( "no equivalent for ND_translucent_bsdf", messages[0].message )
 
 	def testMaterialXMissingInputs( self ) :
 

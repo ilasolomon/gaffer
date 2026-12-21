@@ -143,7 +143,10 @@ scene and in exported USD; the translation happens only inside the backend.
 - Pattern nodes map 1:1 to MoonRay's MaterialX map shaders (`moonray/materialx_shaders`, about 600 `ND_*`
   classes), with colour spaces converted to MoonRay's `gamma` input and `separate*` nodes to `extract`.
 - `standard_surface` and `open_pbr_surface` become `DwaBaseMaterial`. pbrlib BSDF graphs (`surface` with
-  `oren_nayar`, `dielectric`, `conductor`, `sheen`, `mix_bsdf`, `layer_bsdf` ...) become Dwa material layers.
+  `oren_nayar`, `dielectric`, `conductor`, `sheen`, `generalized_schlick`, `mix_bsdf`, `layer_bsdf` ...) become
+  Dwa material layers. A `generalized_schlick_bsdf` is a Dwa metal (`color0` its reflectivity, `color82` its edge
+  colour, as for OpenPBR's metals), or a dielectric (index from `color0`) when `color0` is a grey below 0.2 with
+  white `color82` and `color90`, or it transmits; `color90` other than white and `exponent` other than 5 are ignored.
 - Subsurface (`standard_surface` `subsurface`, `open_pbr_surface` `subsurface_weight`, `subsurface_bsdf`)
   becomes Dwa's random walk subsurface, which replaces the diffuse. A partial weight mixes the diffuse and
   subsurface albedos and scales the scattering distance by the weight; weights of 0 and 1 are exact. Within
@@ -329,7 +332,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 - Not translated yet : crop and overscan,
   `instanceID` outputs, `header:` output metadata.
   Encapsulated Instancers (capsules) render nothing.
-- MaterialX : `generalized_schlick_bsdf` is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
+- MaterialX : partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
   0.5 mix, from Dwa's metallic model), and Dwa's fuzz is brighter than MaterialX's sheen. MoonRay's noise
   nodes don't match MaterialX's reference noise, so noise patterns differ from other renderers.
 - USD lights : no IES profiles, `shaping:focus`, `shadow:color` or `shadow:falloff`; `diffuse` and `specular`
