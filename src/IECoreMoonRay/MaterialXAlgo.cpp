@@ -1954,7 +1954,102 @@ ShaderNetworkPtr convertInternal( const ShaderNetwork *network, bool curves )
 	return result;
 }
 
+// MaterialX's displacement shaders, as MoonRay's own : `ND_displacement_float`
+// moves along the normal (NormalDisplacement, height times `scale`), and
+// `ND_displacement_vector3` by a tangent space vector, whose x, y and z are
+// the tangent, bitangent and normal (VectorDisplacement in its "tbn" style).
+bool convertDisplacementShader( ShaderNetwork *network )
+{
+	const InternedString handle = network->getOutput().shader;
+	const ConstShaderPtr output = network->getShader( handle );
+	const bool vector = output->getName() == "ND_displacement_vector3";
+	if( !vector && output->getName() != "ND_displacement_float" )
+	{
+		msg( Msg::Warning, g_context, fmt::format( "MaterialX displacement \"{}\" isn't supported by MoonRay, ignoring the network", output->getName() ) );
+		return false;
+	}
+
+	const ShaderNetwork::Parameter displacementSource = network->input( { handle, "displacement" } );
+	const ShaderNetwork::Parameter scaleSource = network->input( { handle, "scale" } );
+	for( const auto &[parameter, source] : { std::pair( "displacement", displacementSource ), std::pair( "scale", scaleSource ) } )
+	{
+		if( source )
+		{
+			network->removeConnection( { source, { handle, parameter } } );
+		}
+	}
+	const Data *displacementValue = output->parametersData()->member<Data>( "displacement" );
+	const float scale = floatValue( output->parametersData()->member<Data>( "scale" ), 1.0f );
+
+	ShaderPtr displacement;
+	if( !vector )
+	{
+		displacement = new Shader( "NormalDisplacement", output->getType() );
+		displacement->parameters()["height"] = new FloatData( floatValue( displacementValue ) );
+		displacement->parameters()["zero_value"] = new FloatData( 0.0f );
+		displacement->parameters()["height_multiplier"] = new FloatData( scale );
+		network->setShader( handle, std::move( displacement ) );
+		if( displacementSource )
+		{
+			network->addConnection( { displacementSource, { handle, "height" } } );
+		}
+		if( scaleSource )
+		{
+			network->addConnection( { scaleSource, { handle, "height_multiplier" } } );
+		}
+		return true;
+	}
+
+	auto v3f = runTimeCast<const V3fData>( displacementValue );
+	const V3f value = v3f ? v3f->readable() : V3f( 0.0f );
+	displacement = new Shader( "VectorDisplacement", output->getType() );
+	displacement->parameters()["vector"] = new V3fData( value );
+	displacement->parameters()["factor"] = new FloatData( scaleSource ? 1.0f : scale );
+	displacement->parameters()["source_space"] = new IntData( 0 ); // tangent
+	displacement->parameters()["tangent_space_style"] = new IntData( 1 ); // tbn
+	network->setShader( handle, std::move( displacement ) );
+	ShaderNetwork::Parameter vectorSource = displacementSource;
+	if( scaleSource )
+	{
+		// `factor` can't be connected : multiply the vector instead.
+		const InternedString multiply = uniqueHandle( network, handle.string() + ".scale" );
+		ShaderPtr multiplyShader = new Shader( "ND_multiply_vector3FA", output->getType() );
+		multiplyShader->parameters()["in1"] = new V3fData( value );
+		network->addShader( multiply, std::move( multiplyShader ) );
+		if( displacementSource )
+		{
+			network->addConnection( { displacementSource, { multiply, "in1" } } );
+		}
+		network->addConnection( { scaleSource, { multiply, "in2" } } );
+		vectorSource = { multiply, InternedString() };
+	}
+	if( vectorSource )
+	{
+		network->addConnection( { vectorSource, { handle, "vector" } } );
+	}
+	return true;
+}
+
 } // namespace
+
+ShaderNetworkPtr MaterialXAlgo::convertDisplacement( const ShaderNetwork *network )
+{
+	if( !network->outputShader() )
+	{
+		return nullptr;
+	}
+	ShaderNetworkPtr result = network->copy();
+	IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( result.get(), "mtlx:" );
+	convertSeparates( result.get() );
+	convertDots( result.get() );
+	convertImages( result.get() );
+	removeMissingInputs( result.get() );
+	if( !convertDisplacementShader( result.get() ) )
+	{
+		return nullptr;
+	}
+	return result;
+}
 
 ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
 {

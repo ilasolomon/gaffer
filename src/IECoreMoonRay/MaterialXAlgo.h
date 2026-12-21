@@ -58,6 +58,12 @@ IECoreScene::ShaderNetworkPtr convert( const IECoreScene::ShaderNetwork *network
 /// has none, for the result of `convert()` to be used.
 IECoreScene::ShaderNetworkPtr convertForCurves( const IECoreScene::ShaderNetwork *network );
 
+/// Converts a MaterialX displacement network (`ND_displacement_float` or
+/// `ND_displacement_vector3`) to one with MoonRay's NormalDisplacement or
+/// VectorDisplacement as its output. Returns null, with a warning, for other
+/// networks.
+IECoreScene::ShaderNetworkPtr convertDisplacement( const IECoreScene::ShaderNetwork *network );
+
 } // namespace MaterialXAlgo
 
 } // namespace IECoreMoonRay

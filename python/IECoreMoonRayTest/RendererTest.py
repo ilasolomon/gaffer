@@ -445,6 +445,91 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( rdla, r'ND_extract_color3\("shader:[0-9a-f]+/separate.outr"\) \{[^}]*\["in"\] = Rgb\(0.1000.*, 0.2000.*, 0.3000.*\)' )
 		self.assertNotIn( "separate3", rdla )
 
+	def testMaterialXDisplacement( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		networks = {
+			"constant" : IECoreScene.ShaderNetwork(
+				shaders = { "d" : IECoreScene.Shader( "ND_displacement_float", "displacement", { "displacement" : 0.25, "scale" : 2.0 } ) },
+				output = ( "d", "out" )
+			),
+			"connected" : IECoreScene.ShaderNetwork(
+				shaders = {
+					"d" : IECoreScene.Shader( "ND_displacement_float", "displacement" ),
+					"image" : IECoreScene.Shader( "ND_image_float", "shader", { "file" : "height.exr" } ),
+					"scale" : IECoreScene.Shader( "ND_constant_float", "shader", { "value" : 0.5 } ),
+				},
+				connections = [ ( ( "image", "out" ), ( "d", "displacement" ) ), ( ( "scale", "out" ), ( "d", "scale" ) ) ],
+				output = ( "d", "out" )
+			),
+			"vector" : IECoreScene.ShaderNetwork(
+				shaders = { "d" : IECoreScene.Shader( "ND_displacement_vector3", "displacement", { "displacement" : imath.V3f( 0.1, 0.2, 0.3 ), "scale" : 0.5 } ) },
+				output = ( "d", "out" )
+			),
+			"vectorScaled" : IECoreScene.ShaderNetwork(
+				shaders = {
+					"d" : IECoreScene.Shader( "ND_displacement_vector3", "displacement", { "displacement" : imath.V3f( 0, 0, 1 ) } ),
+					"scale" : IECoreScene.Shader( "ND_constant_float", "shader", { "value" : 0.5 } ),
+				},
+				connections = [ ( ( "scale", "out" ), ( "d", "scale" ) ) ],
+				output = ( "d", "out" )
+			),
+		}
+
+		mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) )
+		with IECore.CapturingMessageHandler() as mh :
+			for name, network in networks.items() :
+				renderer.object(
+					"/" + name, mesh,
+					renderer.attributes( IECore.CompoundObject( { "mtlx:displacement" : network } ) )
+				)
+			# Not a displacement : ignored, with a warning.
+			renderer.object(
+				"/surface", mesh,
+				renderer.attributes( IECore.CompoundObject( { "mtlx:displacement" : IECoreScene.ShaderNetwork(
+					shaders = { "s" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ) },
+					output = ( "s", "out" )
+				) } ) )
+			)
+			renderer.render()
+			del renderer
+		self.assertEqual(
+			[ m.message for m in mh.messages ],
+			[ 'MaterialX displacement "ND_standard_surface_surfaceshader" isn\'t supported by MoonRay, ignoring the network' ]
+		)
+
+		rdla = fileName.read_text()
+
+		def displacement( name ) :
+			# The displacement assigned to the object's prototype in the layer.
+			prototype = self.__prototype( rdla, "/" + name )
+			# { geometry, part, material, light set, displacement, ... }
+			m = re.search( r'\{{ *RdlMeshGeometry\("{}"\), *"[^"]*", *\w+\("[^"]*"\), *\w+\("[^"]*"\), *\w+\("([^"]*)"\)'.format( prototype ), rdla )
+			self.assertIsNotNone( m, name )
+			return m.group( 1 ), self.__block( rdla, m.group( 1 ) )
+
+		handle, block = displacement( "constant" )
+		self.assertIn( 'NormalDisplacement("{}")'.format( handle ), rdla )
+		self.assertIn( '["height"] = 0.25', block )
+		self.assertIn( '["height_multiplier"] = 2', block )
+
+		handle, block = displacement( "connected" )
+		self.assertRegex( block, r'\["height"\] = bind\(\w+\("[^"]*image[^"]*"\)' )
+		self.assertRegex( block, r'\["height_multiplier"\] = bind\(\w+\("[^"]*scale[^"]*"\)' )
+
+		handle, block = displacement( "vector" )
+		self.assertIn( 'VectorDisplacement("{}")'.format( handle ), rdla )
+		self.assertIn( '["vector"] = Vec3(0.100000001, 0.200000003, 0.300000012)', block )
+		self.assertIn( '["factor"] = 0.5', block )
+		self.assertIn( '["tangent_space_style"] = "tbn"', block )
+
+		# `factor` can't be bound : the vector is multiplied by the scale.
+		handle, block = displacement( "vectorScaled" )
+		self.assertRegex( block, r'\["vector"\] = bind\(\w+\("[^"]*\.scale"\)' )
+		self.assertNotIn( '["factor"]', block )
+
 	def testMaterialXSubsurface( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"

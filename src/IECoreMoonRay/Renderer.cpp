@@ -142,6 +142,10 @@ const vector<InternedString> g_surfaceAttributeNames = {
 	"mtlx:surface:full", "surface:full"
 };
 const InternedString g_displacementAttributeName( "moonray:displacement" );
+const InternedString g_mtlxDisplacementAttributeName( "mtlx:displacement" );
+const vector<InternedString> g_displacementAttributeNames = {
+	g_displacementAttributeName, g_mtlxDisplacementAttributeName, "mtlx:displacement:full"
+};
 const InternedString g_lightAttributeName( "moonray:light" );
 const InternedString g_lightMuteAttributeName( "light:mute" );
 const InternedString g_usdLightAttributeName( "light" );
@@ -275,7 +279,13 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 					break;
 				}
 			}
-			m_displacement = convertNetwork( attributes, g_displacementAttributeName, context, shaderCache, textureCache );
+			for( const auto &name : g_displacementAttributeNames )
+			{
+				if( ( m_displacement = convertNetwork( attributes, name, context, shaderCache, textureCache, /* displacement = */ true ) ) )
+				{
+					break;
+				}
+			}
 
 			if( auto n = attributes->member<const ShaderNetwork>( g_lightAttributeName ) )
 			{
@@ -429,7 +439,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 
 	private :
 
-		static rdl2::SceneObject *convertNetwork( const CompoundObject *attributes, const InternedString &name, rdl2::SceneContext &context, ShaderCache &shaderCache, TextureCache *textureCache )
+		static rdl2::SceneObject *convertNetwork( const CompoundObject *attributes, const InternedString &name, rdl2::SceneContext &context, ShaderCache &shaderCache, TextureCache *textureCache, bool displacement = false )
 		{
 			auto network = attributes->member<const ShaderNetwork>( name );
 			if( !network || !network->getOutput() )
@@ -445,7 +455,7 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 			rdl2::SceneObject *result = nullptr;
 			if( startsWith( name.string(), "mtlx:" ) )
 			{
-				if( ConstShaderNetworkPtr converted = MaterialXAlgo::convert( network ) )
+				if( ConstShaderNetworkPtr converted = displacement ? MaterialXAlgo::convertDisplacement( network ) : MaterialXAlgo::convert( network ) )
 				{
 					result = ShaderNetworkAlgo::convert( converted.get(), "shader:" + h.toString(), context, textureCache );
 				}

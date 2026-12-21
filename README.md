@@ -134,6 +134,14 @@ scene and in exported USD; the translation happens only inside the backend.
   subsurface albedos and scales the scattering distance by the weight; weights of 0 and 1 are exact. Within
   2 % of Cycles at a scattering distance of a third of the object's size; at the object's size, redder
   (random walk models differ). Subsurface anisotropy has no equivalent (warned).
+- Displacement (`mtlx:displacement`) : `ND_displacement_float` becomes MoonRay's NormalDisplacement
+  (`displacement` as its height, `scale` as its multiplier) and `ND_displacement_vector3` its
+  VectorDisplacement in tangent space (x, y, z the tangent, bitangent and normal; a connected `scale`
+  multiplies the vector, which MoonRay can't scale by a map). Meshes, polygon or subdivision, are
+  tessellated up to `moonray:mesh_resolution` (MoonRay's default 2; raise it for coarse meshes, or use
+  `moonray:adaptive_error`, which instances don't support). Matches Cycles (`checks/moonray_displacement.py` :
+  a sphere displaced by 0.25 measures 2.499 units across, 2.500 in Cycles). Unwelded vertices, such as
+  the poles of Gaffer's mesh sphere, split apart when displaced, as in any renderer.
 - `UsdPreviewSurface` and `UsdUVTexture` render natively.
 - Inputs, nodes and closures MoonRay can't represent are listed in one warning per material, never
   silently dropped (asset-side problems are reported, not worked around). Inputs MoonRay's classes lack
@@ -280,7 +288,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 - In MoonRay's viewer : moving its camera doesn't move Gaffer's; geometry edits reload the whole scene,
   which takes a while for large scenes (textures are read again).
 - Not translated yet : motion blur, depth of field, light linking, light filters, crop and overscan,
-  displacement, `instanceID` outputs, `header:` output metadata, `user:` attributes read by shaders.
+  `instanceID` outputs, `header:` output metadata, `user:` attributes read by shaders.
   Encapsulated Instancers (capsules) render nothing.
 - MaterialX : `generalized_schlick_bsdf` is unsupported, partial mixes of metal and non-metal BSDFs render darker than in Cycles (up to 25 % at a
   0.5 mix, from Dwa's metallic model), and Dwa's fuzz is brighter than MaterialX's sheen. MoonRay's noise
@@ -293,7 +301,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
 
 0. Client kit on Gaffer's dependencies. *Done.*
 1. Batch backend : geometry, cameras, native shaders and lights, options and attributes nodes, UI. *Done.*
-2. MaterialX and USD lights. *Done* except displacement.
+2. MaterialX and USD lights. *Done*.
 3. Interactive rendering. *Done* : 3a, in MoonRay's viewer window; 3b, in Gaffer's Viewer through a local
    Arras session.
 4. Production features : AOVs (*done* : LPEs, state and material AOVs, IDs, Cryptomatte), instancing
