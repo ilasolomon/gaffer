@@ -49,9 +49,11 @@
 #include "IECoreScene/Camera.h"
 #include "IECoreScene/CurvesPrimitive.h"
 #include "IECoreScene/MeshPrimitive.h"
+#include "IECoreScene/PointInstancer.h"
 #include "IECoreScene/PointsPrimitive.h"
 #include "IECoreScene/Output.h"
 #include "IECoreScene/ShaderNetwork.h"
+#include "IECoreScene/SpherePrimitive.h"
 
 #include "IECoreImage/DisplayDriver.h"
 
@@ -1022,6 +1024,8 @@ struct GeometryEntry
 	// `prototype`.
 	rdl2::Geometry *geometry = nullptr;
 	InstancePrototype *prototype = nullptr;
+	// The prototypes of a point instancer, which `geometry` instances.
+	std::vector<InstancePrototype *> pointPrototypes;
 	// A mesh, curves or points, which are instanced unless the attributes
 	// turn automatic instancing off.
 	bool instanceable = false;
@@ -1316,6 +1320,102 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			return new MoonRayObject( this, geometry, entry );
 		}
 
+		// One RdlInstancerGeometry, with a transform for each point and an
+		// index into its prototypes, which are shared as automatic instancing's
+		// are. Per-point primitive variables become per-instance attributes.
+		// Motion blur is not supported : the first sample is used.
+		ObjectInterfacePtr pointInstancer( const std::string &name, const PointInstancerSamples &samples, const SampleTimes &times, const std::vector<Prototype> &prototypes, const AttributesInterface *attributes ) override
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			const IECoreScene::PointInstancer *pointInstancer = samples[0].get();
+			auto prototypeIndices = pointInstancer->getPrototypeIndex();
+			if( !prototypeIndices )
+			{
+				return nullptr;
+			}
+
+			std::lock_guard<std::mutex> lock( m_mutex );
+
+			// Prototypes MoonRay can share : others are left out, with their points.
+			vector<InstancePrototype *> pointPrototypes;
+			vector<int> referenceIndices( prototypes.size(), -1 );
+			for( size_t i = 0; i < prototypes.size(); ++i )
+			{
+				if( prototypes[i].samples.empty() || !prototypes[i].attributes )
+				{
+					continue;
+				}
+				const IECore::Object *object = prototypes[i].samples[0].get();
+				if( !canInstance( object ) && !runTimeCast<const IECoreScene::SpherePrimitive>( object ) )
+				{
+					msg(
+						Msg::Warning, g_context,
+						fmt::format( "\"{}\" : prototype {} is a {}, which can't be instanced : its points are not rendered", name, i, object->typeName() )
+					);
+					continue;
+				}
+				InstancePrototype *prototype = acquirePrototype(
+					object, static_cast<const MoonRayAttributes *>( prototypes[i].attributes.get() ),
+					runTimeCast<const IECoreScene::CurvesPrimitive>( object )
+				);
+				if( prototype )
+				{
+					referenceIndices[i] = pointPrototypes.size();
+					pointPrototypes.push_back( prototype );
+				}
+			}
+			if( pointPrototypes.empty() )
+			{
+				return nullptr;
+			}
+
+			const size_t count = prototypeIndices.size();
+			IECoreScene::PointInstancer::VisibilityQuery visibilityQuery( *pointInstancer );
+			const IECoreScene::PointInstancer::TransformQuery transformQuery( *pointInstancer );
+			rdl2::Mat4dVector xforms;
+			rdl2::IntVector refIndices;
+			rdl2::IntVector disabled;
+			xforms.reserve( count );
+			refIndices.reserve( count );
+			for( size_t i = 0; i < count; ++i )
+			{
+				const int prototypeIndex = prototypeIndices[i];
+				const int reference = prototypeIndex >= 0 && prototypeIndex < (int)referenceIndices.size() ? referenceIndices[prototypeIndex] : -1;
+				xforms.push_back( DataAlgo::convert( transformQuery.transform( i ) ) );
+				refIndices.push_back( std::max( reference, 0 ) );
+				if( reference < 0 || !visibilityQuery.visible( i ) )
+				{
+					disabled.push_back( i );
+				}
+			}
+
+			auto moonRayAttributes = static_cast<const MoonRayAttributes *>( attributes );
+			rdl2::Geometry *instancer = createOrReset( "RdlInstancerGeometry", "geometry:" + name )->asA<rdl2::Geometry>();
+			{
+				rdl2::SceneObject::UpdateGuard guard( instancer );
+				rdl2::SceneObjectVector references;
+				for( InstancePrototype *p : pointPrototypes )
+				{
+					references.push_back( p->geometry );
+				}
+				instancer->set( "references", references );
+				instancer->set( "method", rdl2::Int( 2 ) ); // xform list
+				instancer->set( "xform_list", xforms );
+				instancer->set( "ref_indices", refIndices );
+				instancer->set( "disable_indices", disabled );
+			}
+			GeometryAlgo::convertInstanceAttributes( pointInstancer, instancer, m_context );
+			moonRayAttributes->apply( instancer );
+
+			m_geometry.push_back( std::make_unique<GeometryEntry>() );
+			GeometryEntry *entry = m_geometry.back().get();
+			entry->geometry = instancer;
+			entry->pointPrototypes = pointPrototypes;
+			entry->attributes = moonRayAttributes;
+			m_membershipChanged = true;
+			return new MoonRayObject( this, instancer, entry );
+		}
+
 		void render() override
 		{
 			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
@@ -1387,11 +1487,18 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		// Called with the lock held.
 		void setConstantPrimitiveAttribute( rdl2::Geometry *geometry, const string &prefix, const string &name, float value )
 		{
+			// An RdlInstancerGeometry only gives its instances values it has one
+			// of for each.
+			size_t count = 1;
+			if( geometry->getSceneClass().getName() == "RdlInstancerGeometry" )
+			{
+				count = std::max<size_t>( 1, geometry->get<rdl2::Mat4dVector>( "xform_list" ).size() );
+			}
 			rdl2::SceneObject *userData = createOrGet( "UserData", prefix + geometry->getName() );
 			{
 				rdl2::SceneObject::UpdateGuard guard( userData );
 				userData->set( "float_key", name );
-				userData->set( "float_values_0", rdl2::FloatVector( { value } ) );
+				userData->set( "float_values_0", rdl2::FloatVector( count, value ) );
 				userData->set( "rate", rdl2::Int( 1 ) ); // Constant
 			}
 
@@ -1579,9 +1686,17 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				);
 				for( const auto &e : m_geometry )
 				{
-					if( e->removed && e->prototype )
+					if( !e->removed )
+					{
+						continue;
+					}
+					if( e->prototype )
 					{
 						e->prototype->users--;
+					}
+					for( InstancePrototype *p : e->pointPrototypes )
+					{
+						p->users--;
 					}
 				}
 				m_geometry.erase(

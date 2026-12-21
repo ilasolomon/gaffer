@@ -1252,6 +1252,66 @@ class RendererTest( GafferTest.TestCase ) :
 		for name in [ "P", "uv", "c4" ] :
 			self.assertNotIn( 'UserData("primvar:{}:{}")'.format( prototype, name ), rdla )
 
+	def testPointInstancer( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		pointInstancer = IECoreScene.PointInstancer( 4 )
+		pointInstancer.setPosition( IECore.V3fVectorData( [ imath.V3f( i, 0, 0 ) for i in range( 4 ) ] ) )
+		pointInstancer.setPrototypeIndex( IECore.IntVectorData( [ 0, 1, 0, 2 ] ) )
+		pointInstancer.setID( IECore.Int64VectorData( [ 10, 11, 12, 13 ] ) )
+		pointInstancer["invisibleIds"] = IECoreScene.PrimitiveVariable(
+			IECoreScene.PrimitiveVariable.Interpolation.Constant, IECore.Int64VectorData( [ 12 ] )
+		)
+		pointInstancer["myColor"] = IECoreScene.PrimitiveVariable(
+			IECoreScene.PrimitiveVariable.Interpolation.Vertex,
+			IECore.Color3fVectorData( [ imath.Color3f( i, 0, 0 ) for i in range( 4 ) ] )
+		)
+
+		attributes = renderer.attributes( IECore.CompoundObject() )
+		mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -0.4 ), imath.V2f( 0.4 ) ) )
+		Prototype = GafferScene.Private.IECoreScenePreview.Renderer.Prototype
+		with IECore.CapturingMessageHandler() as mh :
+			instancer = renderer.pointInstancer(
+				"/instancer", [ pointInstancer ], [ 0.0 ],
+				[
+					Prototype( [ mesh ], [ 0.0 ], attributes ),
+					Prototype( [ IECoreScene.SpherePrimitive( 0.4 ) ], [ 0.0 ], attributes ),
+					# Not instanceable : its point is left out.
+					Prototype( [ IECoreScene.Camera() ], [ 0.0 ], attributes ),
+				],
+				attributes
+			)
+		self.assertEqual( [ m.message for m in mh.messages ], [ '"/instancer" : prototype 2 is a Camera, which can\'t be instanced : its points are not rendered' ] )
+		self.assertIsNotNone( instancer )
+		instancer.assignID( 5 )
+		# An automatic instance shares the mesh prototype.
+		plane = renderer.object( "/plane", mesh, attributes )
+
+		renderer.render()
+		del instancer, plane, attributes
+		del renderer
+
+		rdla = fileName.read_text()
+		block = self.__block( rdla, "geometry:/instancer" )
+		self.assertIn( 'RdlInstancerGeometry("geometry:/instancer")', rdla )
+		references = re.search( r'\["references"\] = \{([^}]*)\}', block ).group( 1 )
+		prototypes = re.findall( r'\w+\("([^"]+)"\)', references )
+		self.assertEqual( len( prototypes ), 2 )
+		self.assertIn( 'RdlMeshGeometry("{}")'.format( prototypes[0] ), rdla )
+		self.assertIn( 'SphereGeometry("{}")'.format( prototypes[1] ), rdla )
+		self.assertEqual( self.__prototype( rdla, "/plane" ), prototypes[0] )
+
+		self.assertEqual( len( re.findall( r"Mat4\(", re.search( r'\["xform_list"\] = \{([^}]*)\}', block ).group( 1 ) ) ), 4 )
+		self.assertIn( '["ref_indices"] = { 0, 1, 0, 0}', block )
+		# The hidden point, and the one whose prototype can't be instanced.
+		self.assertIn( '["disable_indices"] = { 2, 3}', block )
+
+		# A value for each instance.
+		self.assertRegex( rdla, r'UserData\("primvar:geometry:/instancer:myColor"\) \{[^}]*"color_key"\] = "myColor"' )
+		self.assertRegex( rdla, r'UserData\("id:geometry:/instancer"\) \{[^}]*\["float_values_0"\] = \{ 5, 5, 5, 5\}' )
+
 	def testInstancing( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"

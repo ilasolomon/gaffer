@@ -38,6 +38,8 @@
 
 #include "IECore/Object.h"
 
+#include "IECoreScene/PointInstancer.h"
+
 #include "scene_rdl2/scene/rdl2/rdl2.h"
 
 namespace IECoreMoonRay
@@ -53,6 +55,10 @@ bool canConvert( const IECore::Object *object );
 /// curves, points or sphere). Returns nullptr and warns for unsupported
 /// objects. The caller must hold any lock protecting `context`.
 scene_rdl2::rdl2::Geometry *convert( const IECore::Object *object, const std::string &name, scene_rdl2::rdl2::SceneContext &context );
+
+/// Lists the point instancer's per-instance attributes in the `primitive_attributes`
+/// of `instancer` (an RdlInstancerGeometry), which gives each instance its value.
+void convertInstanceAttributes( const IECoreScene::PointInstancer *pointInstancer, scene_rdl2::rdl2::Geometry *instancer, scene_rdl2::rdl2::SceneContext &context );
 
 } // namespace GeometryAlgo
 

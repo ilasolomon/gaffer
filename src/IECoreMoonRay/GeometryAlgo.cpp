@@ -538,6 +538,21 @@ rdl2::Geometry *convertSphere( const SpherePrimitive *sphere, const string &name
 
 } // namespace
 
+void GeometryAlgo::convertInstanceAttributes( const IECoreScene::PointInstancer *pointInstancer, rdl2::Geometry *instancer, rdl2::SceneContext &context )
+{
+	std::set<string> skip;
+	for( const auto &[name, primitiveVariable] : pointInstancer->variables )
+	{
+		skip.insert( name );
+	}
+	for( const auto &[name, primitiveVariable] : pointInstancer->instanceAttributes() )
+	{
+		skip.erase( name );
+	}
+	rdl2::SceneObject::UpdateGuard guard( instancer );
+	convertPrimitiveVariables( pointInstancer, instancer, context, skip );
+}
+
 bool GeometryAlgo::canConvert( const IECore::Object *object )
 {
 	return

@@ -38,6 +38,7 @@ from .MoonRayShaderTest import MoonRayShaderTest
 from .MoonRayLightTest import MoonRayLightTest
 from .MoonRayOptionsTest import MoonRayOptionsTest
 from .MoonRayAttributesTest import MoonRayAttributesTest
+from .MoonRayRenderTest import MoonRayRenderTest
 
 if __name__ == "__main__":
 	import unittest
