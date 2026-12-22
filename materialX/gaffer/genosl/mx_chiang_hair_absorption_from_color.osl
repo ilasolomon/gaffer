@@ -1,0 +1,20 @@
+// Gaffer implementation of the MaterialX `chiang_hair_absorption_from_color` node.
+// MaterialX 1.39.4 implements it for OSL as `vector(1.0)`, ignoring its inputs.
+// Ported from MaterialX's GLSL implementation (`pbrlib/genglsl/mx_chiang_hair_bsdf.glsl`,
+// Apache License 2.0). See Chiang et al. 2016, equation 9.
+
+void mx_chiang_hair_absorption_from_color( color C, float azimuthal_roughness, output vector absorption )
+{
+    float b = azimuthal_roughness;
+    float b2 = b * b;
+    float b4 = b2 * b2;
+    float bFactor =
+        5.969 -
+        ( 0.215 * b ) +
+        ( 2.532 * b2 ) -
+        ( 10.73 * b2 * b ) +
+        ( 5.574 * b4 ) +
+        ( 0.245 * b4 * b );
+    color sigma = log( min( max( C, color( 0.001 ) ), color( 1.0 ) ) ) / bFactor;
+    absorption = vector( sigma[0] * sigma[0], sigma[1] * sigma[1], sigma[2] * sigma[2] );
+}

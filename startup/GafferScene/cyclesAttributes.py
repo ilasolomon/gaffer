@@ -408,7 +408,9 @@ Gaffer.Metadata.registerValues( {
 		"defaultValue" : "bump",
 		"description" :
 		"""
-		Method to use for the displacement.
+		Method to use for the displacement. When this attribute isn't set,
+		MaterialX displacement uses True, as Arnold and RenderMan do, and
+		Cycles' own displacement uses Bump.
 		""",
 		"label" : "Displacement Method",
 		"layout:section" : "Shader",

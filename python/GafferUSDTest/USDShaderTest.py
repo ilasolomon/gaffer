@@ -274,3 +274,78 @@ class USDShaderTest( GafferSceneTest.SceneTestCase ) :
 
 		self.assertTrue( "exposure" in shader["parameters"] )
 		self.assertEqual( shader["out"].typeId(), Gaffer.Plug.staticTypeId() )
+
+	def testMtlxSurfaceAssignment( self ) :
+
+		sphere = GafferScene.Sphere()
+
+		shader = GafferUSD.USDShader()
+		shader.loadShader( "ND_surface" )
+
+		sphereFilter = GafferScene.PathFilter()
+		sphereFilter["paths"].setValue( IECore.StringVectorData( [ "/sphere" ] ) )
+
+		shaderAssignment = GafferScene.ShaderAssignment()
+		shaderAssignment["in"].setInput( sphere["out"] )
+		shaderAssignment["filter"].setInput( sphereFilter["out"] )
+		shaderAssignment["shader"].setInput( shader["out"]["out"] )
+
+		self.assertEqual( shaderAssignment["out"].attributes( "/sphere" ).keys(), [ "mtlx:surface" ] )
+		self.assertIsInstance( shaderAssignment["out"].attributes( "/sphere" )["mtlx:surface"], IECoreScene.ShaderNetwork )
+
+	def testMtlxVersionedNodeDefaults( self ) :
+
+		# MaterialX has two versions of `standard_surface`, which share the
+		# Sdr name `ND_standard_surface_surfaceshader`. We must load the one
+		# with that identifier, version 1.0.1, and its defaults, not the
+		# 1.0.0 one (`ND_standard_surface_surfaceshader_100`).
+
+		shader = GafferUSD.USDShader()
+		shader.loadShader( "ND_standard_surface_surfaceshader" )
+		self.assertEqual( shader["name"].getValue(), "ND_standard_surface_surfaceshader" )
+		self.assertEqual( shader["parameters"]["base"].defaultValue(), 1.0 )
+		self.assertEqual( shader["parameters"]["base_color"].defaultValue(), imath.Color3f( 0.8 ) )
+
+		shader.loadShader( "ND_standard_surface_surfaceshader_100" )
+		self.assertEqual( shader["name"].getValue(), "ND_standard_surface_surfaceshader_100" )
+		self.assertAlmostEqual( shader["parameters"]["base"].defaultValue(), 0.8, places = 6 )
+		self.assertEqual( shader["parameters"]["base_color"].defaultValue(), imath.Color3f( 1.0 ) )
+
+	def testMtlxDisplacementAssignment( self ) :
+
+		sphere = GafferScene.Sphere()
+
+		shader = GafferUSD.USDShader()
+		shader.loadShader( "ND_displacement_float" )
+
+		sphereFilter = GafferScene.PathFilter()
+		sphereFilter["paths"].setValue( IECore.StringVectorData( [ "/sphere" ] ) )
+
+		shaderAssignment = GafferScene.ShaderAssignment()
+		shaderAssignment["in"].setInput( sphere["out"] )
+		shaderAssignment["filter"].setInput( sphereFilter["out"] )
+		shaderAssignment["shader"].setInput( shader["out"]["out"] )
+
+		self.assertEqual( shaderAssignment["out"].attributes( "/sphere" ).keys(), [ "mtlx:displacement" ] )
+		self.assertIsInstance( shaderAssignment["out"].attributes( "/sphere" )["mtlx:displacement"], IECoreScene.ShaderNetwork )
+
+	def testMtlxVolumeAssignment( self ) :
+
+		sphere = GafferScene.Sphere()
+
+		shader = GafferUSD.USDShader()
+		shader.loadShader( "ND_volume" )
+
+		sphereFilter = GafferScene.PathFilter()
+		sphereFilter["paths"].setValue( IECore.StringVectorData( [ "/sphere" ] ) )
+
+		shaderAssignment = GafferScene.ShaderAssignment()
+		shaderAssignment["in"].setInput( sphere["out"] )
+		shaderAssignment["filter"].setInput( sphereFilter["out"] )
+		shaderAssignment["shader"].setInput( shader["out"]["out"] )
+
+		self.assertEqual( shaderAssignment["out"].attributes( "/sphere" ).keys(), [ "mtlx:volume" ] )
+		self.assertIsInstance( shaderAssignment["out"].attributes( "/sphere" )["mtlx:volume"], IECoreScene.ShaderNetwork )
+
+if __name__ == "__main__":
+	unittest.main()

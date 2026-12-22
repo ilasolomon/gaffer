@@ -77,9 +77,14 @@ def __primProperty( plug ) :
 	else :
 		return None
 
+# Returns `None` for plugs that aren't Sdr properties, such as the dynamic
+# `<name>_colorspace` plugs that EditMaterial adds.
 def __sdrProperty( plug ) :
 
-	sdrNode = Sdr.Registry().GetShaderNodeByName( __shaderName( plug ) )
+	# By identifier first, as in `USDShader::loadShader()`.
+	sdrNode = Sdr.Registry().GetShaderNodeByIdentifier( __shaderName( plug ) ) or Sdr.Registry().GetShaderNodeByName( __shaderName( plug ) )
+	if sdrNode is None :
+		return None
 	if plug.direction() == Gaffer.Plug.Direction.In :
 		return sdrNode.GetShaderInput( plug.getName() )
 	else :
@@ -87,7 +92,8 @@ def __sdrProperty( plug ) :
 
 def __sdrMetadata( plug, name ) :
 
-	return __sdrProperty( plug ).GetMetadata().get( name )
+	property = __sdrProperty( plug )
+	return property.GetMetadata().get( name ) if property else None
 
 def __layoutIndex( plug ) :
 
@@ -112,7 +118,8 @@ def __layoutSection( plug ) :
 	if property :
 		return property.GetMetadata( "displayGroup" )
 
-	return __sdrProperty( plug ).GetPage()
+	property = __sdrProperty( plug )
+	return property.GetPage() if property else None
 
 def __label( plug ) :
 
@@ -120,7 +127,8 @@ def __label( plug ) :
 	if property :
 		return property.GetMetadata( "displayName" )
 
-	return __sdrProperty( plug ).GetLabel() or None
+	property = __sdrProperty( plug )
+	return ( property.GetLabel() or None ) if property else None
 
 def __description( plug ) :
 
@@ -153,7 +161,7 @@ def __widgetType( plug ) :
 
 		property = __sdrProperty( plug )
 
-		if property.GetWidget() not in ( "", "default" ) :
+		if property and property.GetWidget() not in ( "", "default" ) :
 			# The UsdPreviewSurface shaders don't provide any useful widget
 			# metadata, but we'd love to use it if they did, so alert
 			# ourselves if it appears in future.
@@ -164,7 +172,7 @@ def __widgetType( plug ) :
 				)
 			)
 
-		if property.GetOptions() :
+		if property and property.GetOptions() :
 			return "GafferUI.PresetsPlugValueWidget"
 
 	# Fall back to metadata we provide ourselves.
@@ -180,7 +188,7 @@ def __presetNames( plug ) :
 		return IECore.StringVectorData( allowedTokens ) if allowedTokens else None
 
 	property = __sdrProperty( plug )
-	options = property.GetOptions()
+	options = property.GetOptions() if property else None
 	if options :
 		return IECore.StringVectorData( [ o[0] for o in options ] )
 
@@ -192,16 +200,91 @@ def __presetValues( plug ) :
 		return IECore.StringVectorData( allowedTokens ) if allowedTokens else None
 
 	property = __sdrProperty( plug )
-	options = property.GetOptions()
+	options = property.GetOptions() if property else None
 	if options :
-		if len( options ) > 1 and all( o[1] == "" for o in options ) :
+		if all( o[1] == "" for o in options ) :
 			# USD's `_CreateSdrShaderProperty` method in `shaderDefUtils.cpp`
 			# always uses an empty string for the option value when converting
 			# from `allowedTokens`. Ignore that, and use the names as the values
-			# as intended by the author of `allowedTokens`.
+			# as intended by the author of `allowedTokens`. This includes single
+			# options, such as MaterialX's `distribution` enums, which only
+			# have `ggx`.
 			return IECore.StringVectorData( [ o[0] for o in options ] )
 		else :
 			return IECore.StringVectorData( [ o[1] for o in options ] )
+
+# MaterialX shaders show only their main inputs in the GraphEditor, like Gaffer's other
+# shaders, and the rest can be shown with the "+" button. The main inputs are curated
+# for the large surface shaders. For other nodes they are the inputs that MaterialX
+# doesn't mark as `uniform` (settings such as file names and modes) or `uiadvanced`.
+__mtlxMainInputs = {
+	"ND_standard_surface_surfaceshader" : {
+		"base_color", "metalness", "specular_roughness", "transmission", "subsurface",
+		"coat", "emission_color", "opacity", "normal",
+	},
+	"ND_open_pbr_surface_surfaceshader" : {
+		"base_color", "base_metalness", "specular_roughness", "transmission_weight", "subsurface_weight",
+		"coat_weight", "emission_color", "geometry_opacity", "geometry_normal",
+	},
+	"ND_gltf_pbr_surfaceshader" : {
+		"base_color", "metallic", "roughness", "normal", "occlusion", "emissive", "alpha",
+	},
+	"ND_UsdPreviewSurface_surfaceshader" : {
+		"diffuseColor", "metallic", "roughness", "normal", "emissiveColor", "opacity", "displacement",
+	},
+}
+
+@functools.lru_cache( maxsize = None )
+def __mtlxMainInputNames( shaderName ) :
+
+	if shaderName in __mtlxMainInputs :
+		return __mtlxMainInputs[shaderName]
+
+	try :
+		document = __mtlxDocument()
+		nodeDef = document.getNodeDef( shaderName ) if document is not None else None
+	except Exception :
+		return None
+
+	if nodeDef is None :
+		return None
+
+	return {
+		i.getName() for i in nodeDef.getActiveInputs()
+		if not i.getIsUniform() and i.getAttribute( "uiadvanced" ) != "true"
+	}
+
+@functools.lru_cache( maxsize = None )
+def __mtlxDocument() :
+
+	import os
+	import MaterialX
+
+	document = MaterialX.createDocument()
+	MaterialX.loadLibraries(
+		[ "libraries" ], MaterialX.FileSearchPath( os.environ.get( "PXR_MTLX_STDLIB_SEARCH_PATHS", "" ) ), document
+	)
+	return document
+
+def __noduleVisible( plug ) :
+
+	if plug.getInput() is not None :
+		# Keep connections visible.
+		return True
+
+	node = plug.node()
+	if isinstance( node, GafferUSD.USDLight ) :
+		return None
+
+	shaderName = __shaderName( plug )
+	if not shaderName.startswith( "ND_" ) :
+		return None
+
+	mainInputs = __mtlxMainInputNames( shaderName )
+	if mainInputs is None :
+		return None
+
+	return plug.relativeName( node["parameters"] ).split( "." )[0] in mainInputs
 
 def __noduleType( plug ) :
 
@@ -215,7 +298,87 @@ def __noduleType( plug ) :
 	property = __sdrProperty( plug )
 	# `None` means "no opinion", so a nodule will be created based
 	# on the plug's type. `""` means "no nodule please".
-	return None if property.IsConnectable() else ""
+	return None if property and property.IsConnectable() else ""
+
+# The following are for MaterialX and its many signatures to support
+# drop-down + refresh to change the underlying shader.
+def __getShaderNameHasSignature( plug ) :
+
+	from GafferMaterialX import _MaterialXUtils
+	shaderName = __shaderName( plug )
+	if not shaderName.startswith( "ND_" ) :
+		# Only interested in MaterialX nodes
+		return None
+	shaderName = shaderName.removeprefix( "ND_" )
+	if shaderName in _MaterialXUtils.signatures :
+		# Doesn't have node types in the suffix
+		return None
+	# The longest base name whose signatures include the rest of the name.
+	# Signatures can contain "_" themselves, as for `convert` (`float_color3`),
+	# `mix` (`color3_color3`) and the glTF nodes (`color3_color3_1_0`).
+	_split = shaderName.split( "_" )
+	for i in range( len( _split ) - 1, 0, -1 ) :
+		baseName = "_".join( _split[:i] )
+		signatures = _MaterialXUtils.signatures.get( baseName, None )
+		if signatures and "_".join( _split[i:] ) in signatures :
+			return baseName
+	# A signature we don't list, such as `ND_constant_filename` : offer the
+	# ones we do.
+	if len( _split ) > 1 and _MaterialXUtils.signatures.get( "_".join( _split[:-1] ), None ) :
+		return "_".join( _split[:-1] )
+	if _MaterialXUtils.signatures.get( _split[0], None ) :
+		return _split[0]
+	return None
+
+def __shaderNameReadOnly( plug ) :
+
+	try :
+		from GafferMaterialX import _MaterialXUtils
+		shaderName = __getShaderNameHasSignature( plug )
+		if shaderName :
+			return False
+	except :
+		return True
+	return True
+
+def __signatureWidgetType( plug ) :
+
+	try :
+		from GafferMaterialX import _MaterialXUtils
+		shaderName = __getShaderNameHasSignature( plug )
+		if shaderName :
+			return "GafferUSDUI.USDShaderUI._ShaderNamePresetsPlugValueWidget"
+	except :
+		return None
+	return None
+
+def __signaturePresetNames( plug ) :
+
+	try :
+		from GafferMaterialX import _MaterialXUtils
+		shaderName = __getShaderNameHasSignature( plug )
+		if shaderName :
+			label = _MaterialXUtils.labelNames["labels"].get( shaderName.replace(" ", ""), shaderName.capitalize() )
+			return IECore.StringVectorData(
+				[ "MaterialX - {} - {}".format( label, signature.capitalize() ) for signature in _MaterialXUtils.signatures[shaderName] ]
+			)
+	except :
+		return None
+	return None
+
+def __signaturePresetValues( plug ) :
+
+	try :
+		from GafferMaterialX import _MaterialXUtils
+		shaderName = __getShaderNameHasSignature( plug )
+		if shaderName :
+			return IECore.StringVectorData(
+				[ "ND_{}_{}".format( shaderName, nodeType ) for nodeType in _MaterialXUtils.signatures[shaderName] ]
+			)
+	except :
+		return None
+	return None
+
 
 Gaffer.Metadata.registerNode(
 
@@ -229,6 +392,15 @@ Gaffer.Metadata.registerNode(
 
 	plugs = {
 
+		"name" : {
+
+			"readOnly" : __shaderNameReadOnly,
+			"plugValueWidget:type" : __signatureWidgetType,
+			"presetNames" : __signaturePresetNames,
+			"presetValues" : __signaturePresetValues,
+
+		},
+
 		"out" : {
 
 			"nodule:type" : "GafferUI::CompoundNodule",
@@ -238,6 +410,7 @@ Gaffer.Metadata.registerNode(
 		"parameters.*" : {
 
 			"nodule:type" : __noduleType,
+			"noduleLayout:visible" : __noduleVisible,
 
 		},
 
@@ -331,4 +504,43 @@ __widgetTypes = {
 	"DomeLight.texture:file" : "GafferUI.FileSystemPathPlugValueWidget",
 	"RectLight.texture:file" : "GafferUI.FileSystemPathPlugValueWidget",
 
+	"ND_image_color3.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_image_color4.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_image_float.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_image_vector2.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_image_vector3.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_image_vector4.file" : "GafferUI.FileSystemPathPlugValueWidget",
+
+	"ND_tiledimage_color3.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_tiledimage_color4.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_tiledimage_float.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_tiledimage_vector2.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_tiledimage_vector3.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_tiledimage_vector4.file" : "GafferUI.FileSystemPathPlugValueWidget",
+
+	"ND_hextiledimage_color3.file" : "GafferUI.FileSystemPathPlugValueWidget",
+	"ND_hextiledimage_color4.file" : "GafferUI.FileSystemPathPlugValueWidget",
+
+	"ND_hextilednormalmap_vector3.file" : "GafferUI.FileSystemPathPlugValueWidget",
+
 }
+
+##########################################################################
+# PlugValueWidgets
+##########################################################################
+
+class _ShaderNamePresetsPlugValueWidget( GafferUI.PresetsPlugValueWidget ) :
+
+	def __init__( self, plugs, **kw ) :
+
+		GafferUI.PresetsPlugValueWidget.__init__( self, plugs, **kw )
+
+		self.getPlug().node().plugSetSignal().connect( Gaffer.WeakMethod( self.__plugSet ) )
+
+	def __plugSet( self, plug ) :
+
+		if plug != self.getPlug() :
+			return
+
+		with Gaffer.UndoScope( self.scriptNode() ) :
+			plug.node().reloadShader()

@@ -213,7 +213,18 @@ class RenderManRenderer final : public IECoreScenePreview::Renderer
 			}
 			else
 			{
-				return new IECoreRenderMan::Object( name, geometryPrototype, typedAttributes, m_lightLinker.get(), m_session );
+				// Mesh face sets are rendered as one prototype each, so they can have their own materials.
+				IECoreRenderMan::Object::FaceSetPrototypes faceSetPrototypes;
+				for( const auto &faceSet : IECoreRenderMan::Object::faceSets( samples[0].get() ) )
+				{
+					ConstGeometryPrototypePtr faceSetPrototype = m_geometryPrototypeCache->get( samples, times, typedAttributes, /* messageContext = */ name, &faceSet.faces );
+					if( !faceSetPrototype )
+					{
+						return nullptr;
+					}
+					faceSetPrototypes.push_back( { faceSet.name, faceSetPrototype } );
+				}
+				return new IECoreRenderMan::Object( name, geometryPrototype, typedAttributes, m_lightLinker.get(), m_session, faceSetPrototypes );
 			}
 		}
 

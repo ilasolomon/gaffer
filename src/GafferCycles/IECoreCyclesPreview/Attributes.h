@@ -46,6 +46,8 @@ IECORE_POP_DEFAULT_VISIBILITY
 
 #include "tbb/concurrent_hash_map.h"
 
+#include <map>
+
 namespace IECoreCycles
 {
 
@@ -134,8 +136,12 @@ class Attributes : public IECoreScenePreview::Renderer::AttributesInterface
 
 		// Generates a signature for the work done by `applyShader()`.
 		void hashShader( IECore::MurmurHash &h ) const;
-		// Applies the shader to the geometry.
-		void applyShader( ccl::Geometry *geometry, ccl::Scene *scene ) const;
+		// Applies the shader to the geometry. `faceSetNames` are the names
+		// of the material binding face sets that mesh faces are assigned to,
+		// in the order of the shader indices made by `MeshAlgo`. Faces in a
+		// set without a `<surfaceAttribute>:geomSubset:<name>` assignment
+		// use the main shader.
+		void applyShader( ccl::Geometry *geometry, ccl::Scene *scene, const std::vector<std::string> &faceSetNames = {} ) const;
 
 		// Applies attributes relevant to `light`. Instancing is not an
 		// issue here because we never instance lights.
@@ -169,6 +175,8 @@ class Attributes : public IECoreScenePreview::Renderer::AttributesInterface
 		IECoreScene::ConstShaderNetworkPtr m_lightAttribute;
 		ShaderPtr m_lightShader;
 		ShaderPtr m_shader;
+		// Shaders for material binding face sets, keyed by face set name.
+		std::map<std::string, ShaderPtr> m_faceSetShaders;
 		int m_visibility;
 		bool m_useHoldout;
 		bool m_isShadowCatcher;

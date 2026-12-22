@@ -38,6 +38,7 @@ import ctypes
 import unittest
 import math
 import os
+import pathlib
 import subprocess
 
 import arnold
@@ -46,6 +47,7 @@ import imath
 
 import IECore
 import IECoreScene
+import IECoreMaterialX
 import IECoreArnold
 
 class ShaderNetworkAlgoTest( unittest.TestCase ) :
@@ -414,6 +416,77 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 			)
 			self.assertEqual( convertedShader.parameters["emission"], IECore.FloatData( 1 ) )
 
+	def testConvertMaterialXOpenPBR( self ) :
+
+		# MaterialX `open_pbr_surface` becomes Arnold's native `openpbr_surface`, whose
+		# parameters have the same names, types and defaults. Only `emission_luminance`
+		# is scaled, as Arnold takes 1000 nits as a radiance of 1.
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader(
+					"ND_open_pbr_surface_surfaceshader", "surface",
+					{
+						"base_metalness" : 0.25,
+						"specular_color" : imath.Color3f( 0.5, 0.75, 1 ),
+						"transmission_depth" : 0.5,
+						"geometry_thin_walled" : True,
+						"geometry_coat_normal" : imath.V3f( 0, 1, 0 ),
+						"emission_luminance" : 2.0,
+					}
+				),
+				"color" : IECoreScene.Shader( "ND_constant_color3", "shader", { "value" : imath.Color3f( 0.1, 0.2, 0.3 ) } ),
+			},
+			connections = [
+				( ( "color", "out" ), ( "surface", "base_color" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		IECoreArnold.ShaderNetworkAlgo.convertUSDShaders( network )
+		self.assertEqual( network.getOutput(), ( "surface", "out" ) )
+		self.assertEqual( network.getShader( "surface" ).name, "openpbr_surface" )
+		self.assertEqual( network.input( ( "surface", "base_color" ) ), ( "color", "out" ) )
+
+		IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "arnold", False, True )
+
+		with IECoreArnold.UniverseBlock( writable = True ) as universe :
+
+			with IECore.CapturingMessageHandler() as mh :
+				nodes = IECoreArnold.ShaderNetworkAlgo.convert( network, universe, "test" )
+			self.assertEqual( [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+
+			surface = nodes[-1]
+			self.assertEqual( arnold.AiNodeEntryGetName( arnold.AiNodeGetNodeEntry( surface ) ), "openpbr_surface" )
+			self.assertAlmostEqual( arnold.AiNodeGetFlt( surface, "base_metalness" ), 0.25 )
+			c = arnold.AiNodeGetRGB( surface, "specular_color" )
+			self.assertEqual( ( c.r, c.g, c.b ), ( 0.5, 0.75, 1 ) )
+			self.assertAlmostEqual( arnold.AiNodeGetFlt( surface, "transmission_depth" ), 0.5 )
+			self.assertTrue( arnold.AiNodeGetBool( surface, "geometry_thin_walled" ) )
+			v = arnold.AiNodeGetVec( surface, "geometry_coat_normal" )
+			self.assertEqual( ( v.x, v.y, v.z ), ( 0, 1, 0 ) )
+			self.assertTrue( arnold.AiNodeIsLinked( surface, "base_color" ) )
+			self.assertAlmostEqual( arnold.AiNodeGetFlt( surface, "emission_luminance" ), 2000.0 )
+
+		# A connected `emission_luminance` goes through a multiply.
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface" ),
+				"luminance" : IECoreScene.Shader( "ND_constant_float", "shader", { "value" : 3.0 } ),
+			},
+			connections = [
+				( ( "luminance", "out" ), ( "surface", "emission_luminance" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		IECoreArnold.ShaderNetworkAlgo.convertUSDShaders( network )
+		multiply = network.input( ( "surface", "emission_luminance" ) )
+		self.assertEqual( network.getShader( multiply.shader ).name, "ND_multiply_float" )
+		self.assertEqual( network.getShader( multiply.shader ).parameters["in2"].value, 1000.0 )
+		self.assertEqual( network.input( ( multiply.shader, "in1" ) ), ( "luminance", "out" ) )
+
 	def testConvertUSDPreviewSurfaceNormalMap( self ) :
 
 		network = IECoreScene.ShaderNetwork(
@@ -442,6 +515,128 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 		inputConnection = convertedNetwork.input( ( normalConnection.shader, "input" ) )
 		inputShader = convertedNetwork.getShader( inputConnection.shader )
 		self.assertEqual( inputShader.name, "image" )
+
+	def testMaterialXClosuresCompiledForArnold( self ) :
+
+		# Arnold's OSL doesn't provide the closures the MaterialX OSL shaders call as
+		# builtins : its `stdosl.h` defines them as functions of its own closures. So
+		# MaterialX shaders with closure outputs are compiled against that header for
+		# Arnold, and `conductor_bsdf()` uses Arnold's `metal()`, because Arnold's
+		# `conductor_bsdf()` ignores `ior` and `extinction`.
+
+		def network() :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader( "ND_surface", "mtlx:surface" ),
+					"mix" : IECoreScene.Shader( "ND_mix_bsdf", "mtlx:shader", { "mix" : 0.5 } ),
+					"conductor" : IECoreScene.Shader( "ND_conductor_bsdf", "mtlx:shader" ),
+					"diffuse" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "mtlx:shader" ),
+					"colour" : IECoreScene.Shader( "ND_constant_color3", "mtlx:shader", { "value" : imath.Color3f( 1, 0.5, 0 ) } ),
+				},
+				connections = [
+					( ( "colour", "out" ), ( "diffuse", "color" ) ),
+					( ( "conductor", "out" ), ( "mix", "fg" ) ),
+					( ( "diffuse", "out" ), ( "mix", "bg" ) ),
+					( ( "mix", "out" ), ( "surface", "bsdf" ) ),
+				],
+				output = ( "surface", "out" ),
+			)
+
+		arnold = network()
+		IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( arnold, "arnold", True, True )
+
+		def code( shader ) :
+
+			with open( shader.name + ".oso", encoding = "utf-8" ) as f :
+				return f.read()
+
+		for handle in ( "surface", "mix", "conductor", "diffuse" ) :
+			with self.subTest( handle = handle ) :
+				shader = arnold.getShader( handle )
+				self.assertTrue( shader.type.startswith( "osl:" ) )
+				self.assertIn( "_arnold_", pathlib.Path( shader.name ).name )
+				self.assertTrue( pathlib.Path( shader.name + ".oso" ).is_file() )
+
+		self.assertIn( '"metal"', code( arnold.getShader( "conductor" ) ) )
+		self.assertIn( '"oren_nayar"', code( arnold.getShader( "diffuse" ) ) )
+
+		# Shaders without closures are shared with the other renderers.
+		self.assertNotIn( "_arnold_", arnold.getShader( "colour" ).name )
+
+		# Other renderers are unaffected.
+		cycles = network()
+		IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( cycles, "cycles", True, True )
+		for handle in ( "surface", "mix", "conductor", "diffuse" ) :
+			self.assertNotIn( "_arnold_", cycles.getShader( handle ).name )
+
+	def testConvertMaterialXVolume( self ) :
+
+		# MaterialX VDFs and `uniform_edf` call OSL closures that Arnold doesn't provide,
+		# and OSL's `getattribute()` doesn't see volume grids in Arnold.
+
+		def network( outputName, outputType ) :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader( outputName, outputType ),
+					"density" : IECoreScene.Shader( "ND_geompropvalue_vector3", "mtlx:shader", { "geomprop" : "density" } ),
+					"anisotropic" : IECoreScene.Shader( "ND_anisotropic_vdf", "mtlx:shader", { "scattering" : imath.V3f( 0.5 ), "anisotropy" : 0.25 } ),
+					"absorption" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 2 ) } ),
+					"mix" : IECoreScene.Shader( "ND_mix_vdf", "mtlx:shader", { "mix" : 0.75 } ),
+					"edf" : IECoreScene.Shader( "ND_uniform_edf", "mtlx:shader", { "color" : imath.Color3f( 1, 0.5, 0 ) } ),
+				},
+				connections = [
+					( ( "density", "out" ), ( "anisotropic", "absorption" ) ),
+					( ( "anisotropic", "out" ), ( "mix", "fg" ) ),
+					( ( "absorption", "out" ), ( "mix", "bg" ) ),
+				] + (
+					[ ( ( "mix", "out" ), ( "output", "vdf" ) ), ( ( "edf", "out" ), ( "output", "edf" ) ) ]
+					if outputName == "ND_volume" else
+					[ ( ( "edf", "out" ), ( "output", "edf" ) ), ( ( "density", "out" ), ( "edf", "color" ) ) ]
+				),
+				output = ( "output", "out" ),
+			)
+
+		volume = network( "ND_volume", "mtlx:volume" )
+		IECoreArnold.ShaderNetworkAlgo.convertUSDShaders( volume )
+
+		self.assertEqual( volume.getShader( "output" ).name, "ND_add_bsdf" )
+		self.assertEqual( volume.input( ( "output", "in1" ) ), ( "mix", "out" ) )
+		self.assertEqual( volume.input( ( "output", "in2" ) ), ( "edf", "out" ) )
+		self.assertEqual( volume.getShader( "mix" ).name, "ND_mix_bsdf" )
+		self.assertEqual( volume.getShader( "mix" ).parameters["mix"], IECore.FloatData( 0.75 ) )
+		self.assertEqual( volume.input( ( "mix", "fg" ) ), ( "anisotropic", "out" ) )
+		self.assertEqual( volume.input( ( "mix", "bg" ) ), ( "absorption", "out" ) )
+
+		anisotropic = volume.getShader( "anisotropic" )
+		self.assertEqual( ( anisotropic.name, anisotropic.type ), ( "__arnold/MaterialXVDF", "osl:shader" ) )
+		self.assertEqual( anisotropic.parameters["scattering"], IECore.V3fData( imath.V3f( 0.5 ) ) )
+		self.assertEqual( anisotropic.parameters["anisotropy"], IECore.FloatData( 0.25 ) )
+		self.assertEqual( volume.input( ( "anisotropic", "absorption" ) ).shader, "density" )
+
+		absorption = volume.getShader( "absorption" )
+		self.assertEqual( absorption.name, "__arnold/MaterialXVDF" )
+		self.assertEqual( absorption.parameters["absorption"], IECore.V3fData( imath.V3f( 2 ) ) )
+		self.assertNotIn( "scattering", absorption.parameters )
+
+		density = volume.getShader( "density" )
+		self.assertEqual( ( density.name, density.type ), ( "volume_sample_rgb", "ai:shader" ) )
+		self.assertEqual( density.parameters["channel"], IECore.StringData( "density" ) )
+
+		edf = volume.getShader( "edf" )
+		self.assertEqual( ( edf.name, edf.type ), ( "__arnold/MaterialXUniformEDF", "osl:shader" ) )
+		self.assertEqual( edf.parameters["emittance"], IECore.Color3fData( imath.Color3f( 1, 0.5, 0 ) ) )
+		self.assertEqual( edf.parameters["volume"], IECore.IntData( 1 ) )
+
+		# Outside volumes, `uniform_edf` emits from surfaces and `geompropvalue` is
+		# left to read primitive variables.
+
+		surface = network( "ND_surface", "mtlx:surface" )
+		IECoreArnold.ShaderNetworkAlgo.convertUSDShaders( surface )
+		self.assertEqual( surface.getShader( "edf" ).parameters["volume"], IECore.IntData( 0 ) )
+		self.assertEqual( surface.getShader( "density" ).name, "ND_geompropvalue_vector3" )
+		self.assertEqual( surface.input( ( "edf", "emittance" ) ), ( "density", "out" ) )
 
 	def testConvertUSDFloat3ToColor3f( self ) :
 

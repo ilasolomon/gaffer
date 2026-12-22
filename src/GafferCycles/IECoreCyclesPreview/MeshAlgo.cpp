@@ -45,6 +45,8 @@
 #include "scene/mesh.h"
 #include "util/types.h"
 
+#include "boost/algorithm/string/predicate.hpp"
+
 #include "fmt/format.h"
 
 using namespace std;
@@ -73,6 +75,8 @@ namespace
 // tagging of normal attributes with ATTR_STD_VERTEX_NORMAL or
 // ATTR_STD_CORNER_NORMAL. This also handles octahedral packing of normals
 // via the `ccl::packed_normal()` utility function.
+const std::string g_materialBindFaceSetName( "geomSubset:materialBind" );
+
 bool hasSmoothNormals( const IECoreScene::MeshPrimitive *mesh )
 {
 	auto it = mesh->variables.find( "N" );
@@ -113,6 +117,27 @@ ccl::Mesh *convertPrimary( const IECoreScene::MeshPrimitive *mesh, ccl::Scene *s
 		mesh = triangulatedMesh.get();
 	}
 
+	// Shader indices. Faces in the material binding family of USD GeomSubsets
+	// (loaded as an indexed `geomSubset:materialBind` primitive variable) use
+	// shader `1 + index`, where `index` is the face set's position in the
+	// primitive variable's data. All other faces use shader 0. See
+	// `Attributes::applyShader()` for the shaders that are assigned.
+
+	const vector<int> *faceSetIndices = nullptr;
+	auto faceSetIt = mesh->variables.find( g_materialBindFaceSetName );
+	if(
+		faceSetIt != mesh->variables.end() &&
+		faceSetIt->second.interpolation == PrimitiveVariable::Uniform &&
+		faceSetIt->second.indices &&
+		runTimeCast<const StringVectorData>( faceSetIt->second.data.get() )
+	)
+	{
+		faceSetIndices = &faceSetIt->second.indices->readable();
+	}
+	auto faceShader = [&] ( size_t faceIndex ) {
+		return faceSetIndices ? 1 + (*faceSetIndices)[faceIndex] : 0;
+	};
+
 	// Convert topology and points
 
 	const size_t numFaces = mesh->numFaces();
@@ -144,7 +169,7 @@ ccl::Mesh *convertPrimary( const IECoreScene::MeshPrimitive *mesh, ccl::Scene *s
 		{
 			cmesh->add_subd_face(
 				const_cast<int*>(&vertexIds[indexOffset]), vertsPerFace[i],
-				/* shader = */ 0, /* smooth = */ true
+				/* shader = */ faceShader( i ), /* smooth = */ true
 			);
 			indexOffset += vertsPerFace[i];
 		}
@@ -190,7 +215,7 @@ ccl::Mesh *convertPrimary( const IECoreScene::MeshPrimitive *mesh, ccl::Scene *s
 		{
 			cmesh->add_triangle(
 				vertexIds[i], vertexIds[i+1], vertexIds[i+2],
-				/* shader = */ 0, /* smooth = */ smooth
+				/* shader = */ faceShader( i / 3 ), /* smooth = */ smooth
 			);
 		}
 	}
@@ -203,6 +228,12 @@ ccl::Mesh *convertPrimary( const IECoreScene::MeshPrimitive *mesh, ccl::Scene *s
 		if( name == "P" )
 		{
 			// Converted above already
+			continue;
+		}
+		if( boost::starts_with( name, "geomSubset:" ) )
+		{
+			// Face sets aren't renderable data. The material
+			// binding face sets were converted to shader indices above.
 			continue;
 		}
 		if( name == "N" && variable.interpolation == PrimitiveVariable::Uniform )

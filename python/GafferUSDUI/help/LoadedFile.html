@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+  Distributed under the same BSD-style licence as Gaffer (see LICENSE).
+-->
+<html><head><meta charset="utf-8"><title>MaterialX Library : a loaded file</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p class="nav"><a href="index.html">MaterialX look-dev</a> · <a href="MaterialXLibrary.html">MaterialX Library</a> · <a href="MaterialXContainer.html">MaterialX Container</a> · <a href="MaterialXAssign.html">Assign Material</a> · <a href="EditMaterial.html">Edit Material</a> · <a href="EditMaterials.html">Edit Materials</a> · <a href="ResolveMaterialBindings.html">Resolve Material Bindings</a> · <a href="MaterialXWriter.html">MaterialX Writer</a></p>
+<h1>MaterialX Library : a loaded file</h1>
+
+<p>A Box made by a <a href="MaterialXLibrary.html">MaterialX Library</a> for one row of its file
+list, named after the file. It holds one Box per material of the file
+(<a href="LoadedMaterial.html">see below</a>), merged into its output.</p>
+<table>
+<tr><th>Node</th><th>Role</th></tr>
+<tr><td>A Box per material</td><td>The rebuilt shader network of each material.</td></tr>
+<tr><td>Merge</td><td>Puts the file&apos;s materials side by side, so they stay directly under the library&apos;s Scope.</td></tr>
+<tr><td>Switch</td><td>Driven by the row&apos;s checkbox : off, it outputs nothing.</td></tr>
+</table>
+<div class="note">The Box is replaced when the row is reloaded : edits made inside are lost (Undo
+brings them back). Use the row&apos;s checkbox rather than this Box&apos;s <i>enabled</i>.</div>
+
+</body></html>

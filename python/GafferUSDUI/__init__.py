@@ -40,5 +40,14 @@ from . import USDShaderUI
 from . import USDLightUI
 from . import USDMeshLightUI
 from . import PromotePointInstancesUI
+from . import MaterialPathPlugValueWidget
+from . import MaterialXAssignUI
+from . import EditMaterialUI
+from . import EditMaterialsUI
+from . import MaterialXUI
+from . import ResolveMaterialBindingsUI
+from . import MaterialXWriterUI
+from . import MaterialXLibrary
+from . import MaterialXShaderMenu
 
 __import__( "IECore" ).loadConfig( "GAFFER_STARTUP_PATHS", subdirectory = "GafferUSDUI" )

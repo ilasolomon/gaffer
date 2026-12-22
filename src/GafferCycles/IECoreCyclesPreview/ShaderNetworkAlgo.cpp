@@ -39,8 +39,12 @@
 
 #include "GafferCycles/IECoreCyclesPreview/SocketAlgo.h"
 
+#include "TextureAlgo.h"
+
 #include "IECoreScene/Shader.h"
 #include "IECoreScene/ShaderNetworkAlgo.h"
+
+#include "IECoreMaterialX/ShaderNetworkAlgo.h"
 
 #include "IECore/AngleConversion.h"
 #include "IECore/LRUCache.h"
@@ -49,6 +53,8 @@
 #include "IECore/SimpleTypedData.h"
 #include "IECore/RampData.h"
 #include "IECore/VectorTypedData.h"
+
+#include "Imath/ImathFun.h"
 
 #include "boost/algorithm/string.hpp"
 #include "boost/algorithm/string/predicate.hpp"
@@ -65,9 +71,16 @@ IECORE_PUSH_DEFAULT_VISIBILITY
 #include "util/version.h"
 IECORE_POP_DEFAULT_VISIBILITY
 
+#include "OSL/oslquery.h"
+
 #include "fmt/format.h"
 
+#include "tbb/blocked_range.h"
+#include "tbb/parallel_for.h"
+
+#include <array>
 #include <filesystem>
+#include <set>
 #include <unordered_map>
 
 using namespace std;
@@ -100,13 +113,245 @@ ShaderSearchPathCache g_shaderSearchPathCache( shaderCacheGetter, 10000 );
 
 using ShaderMap = boost::unordered_map<ShaderNetwork::Parameter, ccl::ShaderNode *>;
 
-ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, const IECoreScene::ShaderNetwork *shaderNetwork, const std::string &namePrefix, ccl::Scene *scene, ccl::ShaderGraph *shaderGraph, ShaderMap &converted )
+// MaterialX default geometric properties
+// ======================================
+//
+// MaterialX's OSL code generator tags inputs that default to a geometric property
+// with `mtlx_defaultgeomprop` metadata, eg. `"Tworld"` for the `tangent` input of
+// `ND_normalmap`. When such an input is unconnected, the OSL code falls back to its
+// own default, which is `dPdu` for `Tworld` and `dPdv` for `Bworld`. In Cycles
+// those follow the parameterisation of each triangle rather than the UVs, so
+// normal maps (and anisotropy) point in arbitrary directions.
+//
+// Cycles 5.2 connects some of these inputs itself, but Cycles 5.1 only
+// recognises the old `defaultgeomprop` name, and even 5.2 uses the radial
+// `geometry.Tangent`, which isn't derived from the UVs either. So at render
+// time we connect unconnected `Tworld` and `Bworld` inputs to a UV tangent
+// frame built from Cycles' own nodes. Cycles then computes MikkTSpace tangents
+// for meshes that use the shader, from their FaceVarying `uv`, unless the mesh
+// provides `uv.tangent` and `uv.tangent_sign` itself.
+
+struct GeomPropDefaults
+{
+	// Pairs of input name and default geometric property.
+	std::vector<std::pair<std::string, std::string>> inputs;
+	// True for shaders that output closures (ie. surface shaders).
+	bool closure = false;
+};
+
+using GeomPropDefaultsPtr = std::shared_ptr<const GeomPropDefaults>;
+
+GeomPropDefaultsPtr geomPropDefaultsGetter( const std::string &shaderFileName, size_t &cost )
+{
+	cost = 1;
+	auto result = std::make_shared<GeomPropDefaults>();
+	OSL::OSLQuery query;
+	if( !query.open( shaderFileName ) )
+	{
+		return result;
+	}
+
+	for( size_t i = 0; i < query.nparams(); ++i )
+	{
+		const OSL::OSLQuery::Parameter *parameter = query.getparam( i );
+		if( parameter->isoutput )
+		{
+			result->closure = result->closure || parameter->isclosure;
+			continue;
+		}
+		for( const auto &metadata : parameter->metadata )
+		{
+			if( metadata.name == "mtlx_defaultgeomprop" && metadata.type == OIIO::TypeDesc::STRING && metadata.sdefault.size() )
+			{
+				result->inputs.push_back( { parameter->name.string(), metadata.sdefault[0].string() } );
+			}
+		}
+	}
+
+	return result;
+}
+
+using GeomPropDefaultsCache = IECore::LRUCache<std::string, GeomPropDefaultsPtr>;
+GeomPropDefaultsCache g_geomPropDefaultsCache( geomPropDefaultsGetter, 10000 );
+
+// A world space UV tangent frame, shared by all the nodes of a graph.
+struct TangentFrame
+{
+
+	ccl::ShaderOutput *tangent( ccl::ShaderGraph *graph )
+	{
+		if( !m_tangent )
+		{
+			// Orthogonal to the shading normal, like the `tangent` input of
+			// Cycles' `normal_map`.
+			auto tangentNode = graph->create_node<ccl::TangentNode>();
+			tangentNode->set_direction_type( ccl::NODE_TANGENT_UVMAP );
+			m_tangent = tangentNode->output( "Tangent" );
+		}
+		return m_tangent;
+	}
+
+	ccl::ShaderOutput *bitangent( ccl::ShaderGraph *graph )
+	{
+		if( !m_bitangent )
+		{
+			// `tangent_sign * cross( N, T )`, the MikkTSpace bitangent, as used by
+			// Cycles' `normal_map`.
+			auto sign = graph->create_node<ccl::AttributeNode>();
+			sign->set_attribute( ccl::ustring( "tangent_sign" ) );
+			auto geometry = graph->create_node<ccl::GeometryNode>();
+			auto cross = graph->create_node<ccl::VectorMathNode>();
+			cross->set_math_type( ccl::NODE_VECTOR_MATH_CROSS_PRODUCT );
+			graph->connect( geometry->output( "Normal" ), cross->input( "Vector1" ) );
+			graph->connect( tangent( graph ), cross->input( "Vector2" ) );
+			auto scale = graph->create_node<ccl::VectorMathNode>();
+			scale->set_math_type( ccl::NODE_VECTOR_MATH_SCALE );
+			graph->connect( cross->output( "Vector" ), scale->input( "Vector1" ) );
+			graph->connect( sign->output( "Fac" ), scale->input( "Scale" ) );
+			m_bitangent = scale->output( "Vector" );
+		}
+		return m_bitangent;
+	}
+
+	private :
+
+		ccl::ShaderOutput *m_tangent = nullptr;
+		ccl::ShaderOutput *m_bitangent = nullptr;
+
+};
+
+// Surface shaders only use their tangent for anisotropic specular, and computing
+// tangents has a cost for every mesh using the shader. So we only provide them
+// when an anisotropy that depends on the tangent is non-zero or connected. Scattering
+// anisotropies are phase function parameters, which don't.
+bool usesTangent( const IECoreScene::Shader *shader, const IECoreScene::ShaderNetwork *shaderNetwork, const ShaderNetwork::Parameter &shaderParameter )
+{
+	for( const auto &[name, value] : shader->parameters() )
+	{
+		const std::string &n = name.string();
+		if(
+			!boost::ends_with( n, "nisotropy" ) ||
+			boost::icontains( n, "scatter" ) || boost::icontains( n, "subsurface" )
+		)
+		{
+			continue;
+		}
+		const FloatData *f = runTimeCast<const FloatData>( value.get() );
+		if( ( f && f->readable() != 0.0f ) || shaderNetwork->input( { shaderParameter.shader, name } ) )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void connectGeomPropDefaults( ccl::ShaderNode *node, const std::string &shaderFileName, const IECoreScene::Shader *shader, const IECoreScene::ShaderNetwork *shaderNetwork, const ShaderNetwork::Parameter &shaderParameter, ccl::ShaderGraph *shaderGraph, TangentFrame &tangentFrame )
+{
+	const GeomPropDefaultsPtr defaults = g_geomPropDefaultsCache.get( shaderFileName );
+	if( defaults->inputs.empty() )
+	{
+		return;
+	}
+
+	bool checkedTangentUse = false;
+	bool tangentUsed = true;
+	for( const auto &[inputName, geomProp] : defaults->inputs )
+	{
+		if( geomProp != "Tworld" && geomProp != "Bworld" )
+		{
+			continue;
+		}
+
+		ccl::ShaderInput *input = node->input( ccl::ustring( inputName ) );
+		if( !input || input->link )
+		{
+			continue;
+		}
+
+		if( defaults->closure && !checkedTangentUse )
+		{
+			tangentUsed = usesTangent( shader, shaderNetwork, shaderParameter );
+			checkedTangentUse = true;
+		}
+		if( !tangentUsed )
+		{
+			return;
+		}
+
+		shaderGraph->connect(
+			geomProp == "Tworld" ? tangentFrame.tangent( shaderGraph ) : tangentFrame.bitangent( shaderGraph ),
+			input
+		);
+	}
+}
+
+// MaterialX's `tangent` and `bitangent` nodes output `normalize( dPdu )` and
+// `normalize( dPdv )`, transformed to their `space`. In Cycles those follow each
+// triangle rather than the UVs, so we output the UV tangent frame instead.
+bool isMtlxTangent( const IECoreScene::Shader *shader )
+{
+	return
+		boost::ends_with( shader->getName(), "ND_tangent_vector3" ) ||
+		boost::ends_with( shader->getName(), "ND_bitangent_vector3" )
+	;
+}
+
+ccl::ShaderNode *convertMtlxTangent( const IECoreScene::Shader *shader, ccl::ShaderGraph *shaderGraph, TangentFrame &tangentFrame )
+{
+	std::string space = "object";
+	int index = 0;
+	for( const auto &[name, value] : shader->parameters() )
+	{
+		if( name == "space" )
+		{
+			if( auto d = runTimeCast<const StringData>( value.get() ) )
+			{
+				space = d->readable();
+			}
+		}
+		else if( name == "index" )
+		{
+			if( auto d = runTimeCast<const IntData>( value.get() ) )
+			{
+				index = d->readable();
+			}
+		}
+	}
+
+	if( index != 0 )
+	{
+		msg(
+			Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+			fmt::format( "MaterialX node \"{}\" with `index` {} is not supported, and will use the default UVs.", shader->getName(), index )
+		);
+	}
+
+	// A single output, so that connections from `out` find it.
+	auto transform = shaderGraph->create_node<ccl::VectorTransformNode>();
+	transform->set_transform_type( ccl::NODE_VECTOR_TRANSFORM_TYPE_VECTOR );
+	transform->set_convert_from( ccl::NODE_VECTOR_TRANSFORM_CONVERT_SPACE_WORLD );
+	transform->set_convert_to( space == "world" ? ccl::NODE_VECTOR_TRANSFORM_CONVERT_SPACE_WORLD : ccl::NODE_VECTOR_TRANSFORM_CONVERT_SPACE_OBJECT );
+	shaderGraph->connect(
+		boost::ends_with( shader->getName(), "ND_bitangent_vector3" ) ? tangentFrame.bitangent( shaderGraph ) : tangentFrame.tangent( shaderGraph ),
+		transform->input( "Vector" )
+	);
+	return transform;
+}
+
+ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, const IECoreScene::ShaderNetwork *shaderNetwork, const std::string &namePrefix, ccl::Scene *scene, ccl::ShaderGraph *shaderGraph, ShaderMap &converted, TangentFrame &tangentFrame )
 {
 	// Reuse previously created node if we can.
 	const IECoreScene::Shader *shader = shaderNetwork->getShader( outputParameter.shader );
 	ccl::ShaderNode *&node = converted[outputParameter.shader];
 	if( node )
 	{
+		return node;
+	}
+
+	if( scene->shader_manager->use_osl() && isMtlxTangent( shader ) )
+	{
+		node = convertMtlxTangent( shader, shaderGraph, tangentFrame );
+		node->name = ccl::ustring( namePrefix + outputParameter.shader.string() );
 		return node;
 	}
 
@@ -123,11 +368,12 @@ ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, c
 		( !boost::starts_with( shader->getType(), "cycles:" ) && !nodeType )
 	;
 
+	std::string shaderFileName;
 	if( isOSLShader )
 	{
 		if( scene->shader_manager->use_osl() )
 		{
-			std::string shaderFileName = g_shaderSearchPathCache.get( shader->getName() );
+			shaderFileName = g_shaderSearchPathCache.get( shader->getName() );
 			node = ccl::OSLShaderManager::osl_node( shaderGraph, scene, shaderFileName.c_str() );
 		}
 		else
@@ -231,7 +477,7 @@ ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, c
 
 	for( const auto &connection : shaderNetwork->inputConnections( outputParameter.shader ) )
 	{
-		ccl::ShaderNode *sourceNode = convertWalk( connection.source, shaderNetwork, namePrefix, scene, shaderGraph, converted );
+		ccl::ShaderNode *sourceNode = convertWalk( connection.source, shaderNetwork, namePrefix, scene, shaderGraph, converted, tangentFrame );
 		if( !sourceNode )
 		{
 			continue;
@@ -250,6 +496,11 @@ ccl::ShaderNode *convertWalk( const ShaderNetwork::Parameter &outputParameter, c
 				shaderGraph->connect( shaderOutput, shaderInput );
 			}
 		}
+	}
+
+	if( isOSLShader )
+	{
+		connectGeomPropDefaults( node, shaderFileName, shader, shaderNetwork, outputParameter, shaderGraph, tangentFrame );
 	}
 
 	return node;
@@ -282,6 +533,15 @@ T parameterValue( const IECore::CompoundDataMap &parameters, const IECore::Inter
 
 	return defaultValue;
 }
+
+const bool g_disableMaterialxUSDShaders = []() -> bool {
+	const char *c = getenv( "GAFFERCYCLES_DISABLE_MATERIALX_USD_SHADERS" );
+	if( !c )
+	{
+		return false;
+	}
+	return strcmp( c, "0" );
+}();
 
 const bool g_useLegacyLights = []() -> bool {
 	const char *c = getenv( "GAFFERCYCLES_USE_LEGACY_LIGHTS" );
@@ -360,6 +620,57 @@ Imath::Color3f constantLightStrength( const IECoreScene::ShaderNetwork *light )
 const InternedString g_empty( "" );
 const InternedString g_out( "out" );
 
+// The MaterialX image nodes, converted to OSL shaders, read their `file` with
+// OSL's `texture()`, which is only efficient with tiled, MIP-mapped textures.
+// Replace plain images with converted copies (see `TextureAlgo`). Native
+// Cycles image nodes load whole images, so they don't need this.
+const InternedString g_oslFileParameter( "file" );
+
+void convertOSLTextures( ShaderNetwork *network )
+{
+	struct Texture
+	{
+		InternedString handle;
+		const Shader *shader;
+		ShaderPtr converted;
+	};
+
+	vector<Texture> textures;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( shader->parametersData()->member<StringData>( g_oslFileParameter ) && boost::starts_with( shader->getType(), "osl:" ) )
+		{
+			textures.push_back( { handle, shader.get(), nullptr } );
+		}
+	}
+
+	// Convert in parallel, since a first conversion can take seconds per image.
+	tbb::parallel_for(
+		tbb::blocked_range<size_t>( 0, textures.size(), 1 ),
+		[&]( const tbb::blocked_range<size_t> &range ) {
+			for( size_t i = range.begin(); i != range.end(); ++i )
+			{
+				Texture &t = textures[i];
+				const string &fileName = t.shader->parametersData()->member<StringData>( g_oslFileParameter )->readable();
+				const string texture = IECoreCycles::TextureAlgo::textureFileName( fileName );
+				if( texture != fileName )
+				{
+					t.converted = t.shader->copy();
+					t.converted->parameters()[g_oslFileParameter] = new StringData( texture );
+				}
+			}
+		}
+	);
+
+	for( auto &t : textures )
+	{
+		if( t.converted )
+		{
+			network->setShader( t.handle, std::move( t.converted ) );
+		}
+	}
+}
+
 } // namespace
 
 namespace IECoreCycles
@@ -423,6 +734,9 @@ std::unique_ptr<ccl::ShaderGraph> convertGraph( const IECoreScene::ShaderNetwork
 {
 	std::unique_ptr<ccl::ShaderGraph> graph = std::make_unique<ccl::ShaderGraph>();
 
+	// Shared by the surface, displacement and volume networks.
+	TangentFrame tangentFrame;
+
 	using NamedNetwork = std::pair<std::string, const IECoreScene::ShaderNetwork *>;
 	for( const auto &[name, network] : { NamedNetwork( "surface", surfaceShader ), NamedNetwork( "displacement", displacementShader ), NamedNetwork( "volume", volumeShader ) } )
 	{
@@ -441,12 +755,32 @@ std::unique_ptr<ccl::ShaderGraph> convertGraph( const IECoreScene::ShaderNetwork
 		/// Hardcoded to the old OSL version to indicate that component connection adapters are
 		/// required - even though OSL now supports component connections, the Cycles API AFAIK doesn't.
 		IECoreScene::ShaderNetworkAlgo::convertToOSLConventions( toConvert.get(), 10900 );
+		// Convert MaterialX nodes that are better suited to native Cycles shaders eg.
+		// ND_geompropvalue_*/ND_image_*. Images only in SVM mode, OSL mode keeps the
+		// MaterialX OSL implementations.
+		IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( toConvert.get(), /* convertTextures */ !scene->shader_manager->use_osl() );
+		// Convert all MaterialX nodes to OSL nodes. `convertToOSLConventions()` above only adds component
+		// connection adapters for `osl:` shaders, so let `convertToOSLNodes()` add them for `mtlx:` ones.
+		// For the OSL backend, use the MaterialX OSL implementations of UsdPreviewSurface/UsdUVTexture/etc.
+		// as these would be a better match to the specification, and then pass to convertUSDShaders for the rest.
+		// GAFFERCYCLES_DISABLE_MATERIALX_USD_SHADERS environment variable disables this and uses the same
+		// conversion that the SVM backend uses.
+		const bool usdNodes = scene->shader_manager->use_osl() && !g_disableMaterialxUSDShaders;
+		if( scene->shader_manager->use_osl() )
+		{
+			IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( toConvert.get(), "cycles", /* usdNodes */ usdNodes, /* addAdapters */ true );
+			convertOSLTextures( toConvert.get() );
+		}
 		IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( toConvert.get() );
-		// The convertToOSLConventions call only added component connection adaptors for OSL.
-		// Now add them for native Cycles shaders.
-		IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( toConvert.get() );
+		// The above only added component connection adaptors for OSL and MaterialX. Now add them for
+		// native Cycles shaders. In OSL mode this is limited to `cycles:` shaders, because the converted
+		// MaterialX shaders are `osl:` shaders whose struct inputs are connected per member (eg.
+		// `texcoord.x` on a `vector2`), which must not be mistaken for color/vector components.
+		IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters(
+			toConvert.get(), scene->shader_manager->use_osl() ? "cycles:" : ""
+		);
 		ShaderMap converted;
-		ccl::ShaderNode *node = convertWalk( toConvert->getOutput(), toConvert.get(), namePrefix, scene, graph.get(), converted );
+		ccl::ShaderNode *node = convertWalk( toConvert->getOutput(), toConvert.get(), namePrefix, scene, graph.get(), converted, tangentFrame );
 
 		if( node )
 		{
@@ -465,7 +799,8 @@ std::unique_ptr<ccl::ShaderGraph> convertGraph( const IECoreScene::ShaderNetwork
 void convertAOV( const IECoreScene::ShaderNetwork *shaderNetwork, ccl::ShaderGraph *graph, ccl::Scene *scene, const std::string &namePrefix )
 {
 	ShaderMap converted;
-	convertWalk( shaderNetwork->getOutput(), shaderNetwork, namePrefix, scene, graph, converted );
+	TangentFrame tangentFrame;
+	convertWalk( shaderNetwork->getOutput(), shaderNetwork, namePrefix, scene, graph, converted, tangentFrame );
 }
 
 void setSingleSided( ccl::ShaderGraph *graph )
@@ -783,6 +1118,23 @@ T parameterValue( const Shader *shader, InternedString parameterName, const T &d
 			return d->readable().string();
 		}
 	}
+	else if constexpr( is_same_v<remove_cv_t<T>, V3f> )
+	{
+		// Convert V2f to V3f, UVs from MaterialX are often V2f but Cycles expects V3f.
+		if( auto d = shader->parametersData()->member<V2fData>( parameterName ) )
+		{
+			return V3f( d->readable()[0], d->readable()[1], 0.0f );
+		}
+	}
+	else if constexpr( is_same_v<remove_cv_t<T>, float > )
+	{
+		// Conversion of V2f to the first value eg. `ND_normalmap_vector2`
+		if( auto d = shader->parametersData()->member<V2fData>( parameterName ) )
+		{
+			const V2f &v = d->readable();
+			return v[0];
+		}
+	}
 
 	return defaultValue;
 }
@@ -802,11 +1154,18 @@ void transferUSDParameter( ShaderNetwork *network, InternedString shaderHandle, 
 	}
 }
 
+const InternedString g_absorptionCoeffsParameter( "absorption_coeffs" );
+const InternedString g_absorptionParameter( "absorption" );
+const InternedString g_anisotropyParameter( "anisotropy" );
+const InternedString g_transmissionParameter( "transmission" );
+const InternedString g_transmissionDepthParameter( "transmission_depth" );
+const InternedString g_thicknessParameter( "thickness" );
 const InternedString g_aParameter( "a" );
 const InternedString g_alphaParameter( "alpha" );
 const InternedString g_angleParameter( "angle" );
 const InternedString g_attributeParameter( "attribute" );
 const InternedString g_baseColorParameter( "base_color" );
+const InternedString g_bgParameter( "bg" );
 const InternedString g_bParameter( "b" );
 const InternedString g_biasParameter( "bias" );
 const InternedString g_BSDFParameter( "BSDF" );
@@ -825,6 +1184,9 @@ const InternedString g_colorspaceParameter( "colorspace" );
 const InternedString g_colorTemperatureParameter( "colorTemperature" );
 const InternedString g_diffuseParameter( "diffuse" );
 const InternedString g_diffuseColorParameter( "diffuseColor" );
+const InternedString g_displacementParameter( "displacement" );
+const InternedString g_edfParameter( "edf" );
+const InternedString g_emissionCoeffsParameter( "emission_coeffs" );
 const InternedString g_emissionColorParameter( "emission_color" );
 const InternedString g_emissionStrengthParameter( "emission_strength" );
 const InternedString g_emissiveColorParameter( "emissiveColor" );
@@ -832,24 +1194,37 @@ const InternedString g_enableColorTemperatureParameter( "enableColorTemperature"
 const InternedString g_exposureParameter( "exposure" );
 const InternedString g_extensionParameter( "extension" );
 const InternedString g_facParameter( "fac" );
+const InternedString g_fallbackParameter( "fallback" );
+const InternedString g_fallbackAParameter( "fallback.a" );
+const InternedString g_fgParameter( "fg" );
 const InternedString g_fileParameter( "file" );
+const InternedString g_fileColorspaceParameter( "file_colorspace" );
 const InternedString g_filenameParameter( "filename" );
 const InternedString g_gParameter( "g" );
 const InternedString g_heightParameter( "height" );
+const InternedString g_in1Parameter( "in1" );
+const InternedString g_in2Parameter( "in2" );
 const InternedString g_inParameter( "in" );
+const InternedString g_mixParameter( "mix" );
+const InternedString g_outParameter( "out" );
 const InternedString g_intensityParameter( "intensity" );
+const InternedString g_midlevelParameter( "midlevel" );
 const InternedString g_iorParameter( "ior" );
 const InternedString g_lengthParameter( "length" );
 const InternedString g_locationParameter( "location" );
 const InternedString g_mappingTypeParameter( "mapping_type" );
 const InternedString g_mathTypeParameter( "math_type" );
 const InternedString g_metallicParameter( "metallic" );
+const InternedString g_missingParameter( "missing" );
+const InternedString g_missingAlphaParameter( "missing_alpha" );
 const InternedString g_normalParameter( "normal" );
 const InternedString g_normalizeParameter( "normalize" );
 const InternedString g_occlusionParameter( "occlusion" );
 const InternedString g_opacityParameter( "opacity" );
+const InternedString g_opacityModeParameter( "opacityMode" );
 const InternedString g_opacityThresholdParameter( "opacityThreshold" );
 const InternedString g_parametricParameter( "parametric" );
+const InternedString g_phaseParameter( "phase" );
 const InternedString g_positionParameter( "position");
 const InternedString g_projectionParameter( "projection");
 const InternedString g_rParameter( "r" );
@@ -858,6 +1233,9 @@ const InternedString g_resultParameter( "result" );
 const InternedString g_rgbParameter( "rgb" );
 const InternedString g_rotationParameter( "rotation" );
 const InternedString g_scaleParameter( "scale" );
+const InternedString g_scatterCoeffsParameter( "scatter_coeffs" );
+const InternedString g_scatteringParameter( "scattering" );
+const InternedString g_spaceParameter( "space" );
 const InternedString g_strengthParameter( "strength" );
 const InternedString g_roughnessParameter( "roughness" );
 const InternedString g_shadowEnableParameter( "shadow:enable" );
@@ -879,6 +1257,7 @@ const InternedString g_texMappingScaleParameter( "tex_mapping__scale" );
 const InternedString g_texMappingYMappingParameter( "tex_mapping__y_mapping" );
 const InternedString g_texMappingZMappingParameter( "tex_mapping__z_mapping" );
 const InternedString g_translationParameter( "translation" );
+const InternedString g_transmissionWeightParameter( "transmission_weight" );
 const InternedString g_treatAsPointParameter( "treatAsPoint" );
 const InternedString g_useClampParameter( "use_clamp" );
 const InternedString g_useMISParameter( "use_mis" );
@@ -889,7 +1268,11 @@ const InternedString g_value1Parameter( "value1" );
 const InternedString g_value2Parameter( "value2" );
 const InternedString g_value3Parameter( "value3" );
 const InternedString g_varnameParameter( "varname" );
+const InternedString g_vdfParameter( "vdf" );
 const InternedString g_vectorParameter( "vector" );
+const InternedString g_xParameter( "x" );
+const InternedString g_yParameter( "y" );
+const InternedString g_zParameter( "z" );
 const InternedString g_vectorXParameter( "vector.x" );
 const InternedString g_vectorYParameter( "vector.y" );
 const InternedString g_vectorZParameter( "vector.z" );
@@ -907,16 +1290,35 @@ const InternedString g_isCameraRayOutput( "is_camera_ray" );
 const InternedString g_isReflectionRayOutput( "is_reflection_ray" );
 const InternedString g_isTransmissionRayOutput( "is_transmission_ray" );
 const InternedString g_vectorOutput( "vector" );
+const InternedString g_interpolationParameter( "interpolation" );
+const InternedString g_filterTypeParameter( "filtertype" );
+const InternedString g_uAddressModeParameter( "uaddressmode" );
+const InternedString g_vAddressModeParameter( "vaddressmode" );
+const InternedString g_texcoordParameter( "texcoord" );
+const InternedString g_defaultParameter( "default" );
+const InternedString g_defaultAParameter( "default.a" );
+const InternedString g_geompropParameter( "geomprop" );
+const InternedString g_indexParameter( "index" );
+const InternedString g_tangentParameter( "tangent" );
+const InternedString g_bitangentParameter( "bitangent" );
 
 const string g_cyclesNamespace( "cycles:" );
 
 const InternedString g_lightAttributeName( "light" );
 
+// Followed by the `:full` variants of USD material bindings with the `full` purpose, as
+// searched by `Attributes.cpp` for the shaders themselves.
 const std::vector<InternedString> g_surfaceShaderAttributeNames = {
 	"cycles:surface",
+	"mtlx:surface",
 	"osl:surface",
 	"osl:shader",
-	"surface"
+	"surface",
+	"cycles:surface:full",
+	"mtlx:surface:full",
+	"osl:surface:full",
+	"osl:shader:full",
+	"surface:full"
 };
 
 /// \todo This is copied from `IECoreCyclesPreview/Renderer`. Should
@@ -1117,11 +1519,37 @@ const std::unordered_map<std::string, InternedString> g_resultParameterMap = {
 	{ "UsdPrimvarReader_point", g_vectorParameter },
 	{ "UsdPrimvarReader_vector", g_vectorParameter },
 	{ "UsdTransform2d", g_vectorParameter },
+	{ "ND_geompropvalue_boolean", g_facParameter },
+	{ "ND_geompropvalue_float", g_facParameter },
+	{ "ND_geompropvalue_integer", g_facParameter },
+	{ "ND_geompropvalue_color3", g_colorParameter },
+	{ "ND_geompropvalue_color4", g_colorParameter },
+	{ "ND_geompropvalue_vector2", g_UVParameter },
+	{ "ND_geompropvalue_vector3", g_colorParameter },
+	{ "ND_geompropvalue_vector4", g_colorParameter },
+	{ "ND_normalmap", g_normalParameter },
+	{ "ND_normalmap_float", g_normalParameter },
+	{ "ND_normalmap_vector2", g_normalParameter },
+};
+
+// MaterialX closure nodes, and the output of the Cycles shader that replaces each
+// (see `convertMtlxShaders()`).
+const std::unordered_map<std::string, InternedString> g_mtlxClosureOutputMap = {
+	{ "ND_chiang_hair_bsdf", "BSDF" },
+	{ "ND_volume", "closure" },
+	{ "ND_anisotropic_vdf", "volume" },
+	{ "ND_absorption_vdf", "volume" },
+	{ "ND_mix_vdf", "closure" },
+	{ "ND_add_vdf", "closure" },
 };
 
 const InternedString remapOutputParameterName( const InternedString name, const InternedString shaderName )
 {
-	if( name == g_resultParameter )
+	if( auto it = g_mtlxClosureOutputMap.find( shaderName ); it != g_mtlxClosureOutputMap.end() )
+	{
+		return it->second;
+	}
+	else if( name == g_resultParameter )
 	{
 		// `result` parameters are remapped based on the shader name
 		const auto it = g_resultParameterMap.find( shaderName );
@@ -1129,6 +1557,14 @@ const InternedString remapOutputParameterName( const InternedString name, const 
 		{
 			return it->second;
 		}
+	}
+	else if( boost::starts_with( shaderName.string(), "ND_image" ) )
+	{
+		return g_colorParameter;
+	}
+	else if( boost::starts_with( shaderName.string(), "ND_displacement" ) )
+	{
+		return g_displacementParameter;
 	}
 	else
 	{
@@ -1143,6 +1579,17 @@ const InternedString remapOutputParameterName( const InternedString name, const 
 	return name;
 }
 
+// Moves a connection from one input of a shader to another, for inputs without values
+// (closures).
+void transferConnection( ShaderNetwork *network, InternedString shaderHandle, InternedString from, InternedString to )
+{
+	if( ShaderNetwork::Parameter input = network->input( { shaderHandle, from } ) )
+	{
+		network->removeConnection( { input, { shaderHandle, from } } );
+		network->addConnection( { input, { shaderHandle, to } } );
+	}
+}
+
 void removeInput( ShaderNetwork *network, const ShaderNetwork::Parameter &parameter )
 {
 	if( auto i = network->input( parameter ) )
@@ -1151,12 +1598,219 @@ void removeInput( ShaderNetwork *network, const ShaderNetwork::Parameter &parame
 	}
 }
 
+// MaterialX `chiang_hair_bsdf`
+// ============================
+//
+// The node takes, for each of its R, TT and TRT lobes, a `vector2` of the longitudinal
+// variance and the azimuthal scale, which `chiang_hair_roughness` computes from the
+// artist-facing roughnesses (Chiang et al. 2016, equations 7 and 8). Cycles'
+// `principled_hair_bsdf` takes the artist-facing roughnesses and applies the same
+// mapping itself, so the conversion inverts it.
+
+const InternedString g_hairRoughnessParameters[3] = { "roughness_R", "roughness_TT", "roughness_TRT" };
+const V2f g_hairRoughnessDefaults[3] = { V2f( 0.1f ), V2f( 0.05f ), V2f( 0.2f ) };
+const InternedString g_hairTintParameters[3] = { "tint_R", "tint_TT", "tint_TRT" };
+const InternedString g_absorptionCoefficientParameter( "absorption_coefficient" );
+const InternedString g_azimuthalParameter( "azimuthal" );
+const InternedString g_curveDirectionParameter( "curve_direction" );
+const InternedString g_cuticleAngleParameter( "cuticle_angle" );
+const InternedString g_longitudinalParameter( "longitudinal" );
+const InternedString g_modelParameter( "model" );
+const InternedString g_offsetParameter( "offset" );
+const InternedString g_parametrizationParameter( "parametrization" );
+const InternedString g_radialRoughnessParameter( "radial_roughness" );
+const InternedString g_scaleTTParameter( "scale_TT" );
+const InternedString g_scaleTRTParameter( "scale_TRT" );
+
+float hairLongitudinalVariance( float roughness )
+{
+	roughness = std::clamp( roughness, 0.001f, 1.0f );
+	const float x = 0.726f * roughness + 0.812f * roughness * roughness + 3.7f * std::pow( roughness, 20.0f );
+	return x * x;
+}
+
+float hairAzimuthalScale( float roughness )
+{
+	roughness = std::clamp( roughness, 0.001f, 1.0f );
+	return 0.265f * roughness + 1.194f * roughness * roughness + 5.372f * std::pow( roughness, 22.0f );
+}
+
+// Inverts one of the two functions above, which increase monotonically over [0.001, 1].
+template<typename F>
+float hairRoughnessFrom( F mapping, float value )
+{
+	float low = 0.001f;
+	float high = 1.0f;
+	if( value <= mapping( low ) )
+	{
+		return low;
+	}
+	if( value >= mapping( high ) )
+	{
+		return high;
+	}
+	for( int i = 0; i < 40; ++i )
+	{
+		const float middle = 0.5f * ( low + high );
+		( mapping( middle ) < value ? low : high ) = middle;
+	}
+	return 0.5f * ( low + high );
+}
+
+// Returns the ( variance, scale ) roughness of each lobe of the `chiang_hair_bsdf` at
+// `handle`, and removes their input connections. A connection is supported from a
+// `chiang_hair_roughness` with constant inputs, which is evaluated here. Other
+// connections are ignored with a warning.
+std::array<V2f, 3> hairRoughness( ShaderNetwork *network, InternedString handle )
+{
+	const Shader *shader = network->getShader( handle );
+	std::array<V2f, 3> result;
+	for( int i = 0; i < 3; ++i )
+	{
+		const InternedString name = g_hairRoughnessParameters[i];
+		result[i] = parameterValue( shader, name, g_hairRoughnessDefaults[i] );
+		const ShaderNetwork::Parameter source = network->input( { handle, name } );
+		if( !source )
+		{
+			continue;
+		}
+		network->removeConnection( { source, { handle, name } } );
+
+		const Shader *sourceShader = network->getShader( source.shader );
+		const ShaderNetwork::ConnectionRange sourceInputs = network->inputConnections( source.shader );
+		if( sourceShader->getName() != "ND_chiang_hair_roughness" || sourceInputs.begin() != sourceInputs.end() )
+		{
+			msg(
+				Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+				fmt::format(
+					"Input to \"{}.{}\" is not supported in Cycles, which only supports a `chiang_hair_roughness` node with constant inputs there. Using the value instead.",
+					handle.string(), name.string()
+				)
+			);
+			continue;
+		}
+
+		float scale = 1.0f;
+		if( source.name == g_hairRoughnessParameters[1] )
+		{
+			scale = parameterValue( sourceShader, g_scaleTTParameter, 0.5f );
+		}
+		else if( source.name == g_hairRoughnessParameters[2] )
+		{
+			scale = parameterValue( sourceShader, g_scaleTRTParameter, 2.0f );
+		}
+		result[i] = V2f(
+			hairLongitudinalVariance( parameterValue( sourceShader, g_longitudinalParameter, 0.1f ) ) * scale * scale,
+			hairAzimuthalScale( parameterValue( sourceShader, g_azimuthalParameter, 0.2f ) )
+		);
+	}
+	return result;
+}
+
+// Converts a MaterialX `chiang_hair_bsdf` to Cycles' `principled_hair_bsdf`, which
+// implements the same model. Cycles' OSL doesn't provide the `chiang_hair_bsdf`
+// closure that MaterialX's OSL implementation uses.
+ShaderPtr convertMtlxHair( ShaderNetwork *network, InternedString handle, const Shader *shader )
+{
+	auto warning = [&] ( const std::string &what ) {
+		msg(
+			Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+			fmt::format( "{} of MaterialX node \"{}\" is not supported in Cycles", what, handle.string() )
+		);
+	};
+
+	ShaderPtr result = new Shader( "principled_hair_bsdf", "cycles:shader" );
+	result->parameters()[g_modelParameter] = new StringData( "Chiang" );
+	result->parameters()[g_parametrizationParameter] = new StringData( "Absorption coefficient" );
+	transferUSDParameter( network, handle, shader, g_absorptionCoefficientParameter, result.get(), g_absorptionCoefficientParameter, V3f( 0.0f ) );
+	transferUSDParameter( network, handle, shader, g_iorParameter, result.get(), g_iorParameter, 1.55f );
+
+	// MaterialX maps `cuticle_angle` from [0, 1] to a tilt of [-pi/2, pi/2] radians, applied
+	// as Cycles applies `offset` (both follow Chiang et al.).
+	result->parameters()[g_offsetParameter] = new FloatData(
+		parameterValue( shader, g_cuticleAngleParameter, 0.5f ) * float( M_PI ) - float( M_PI_2 )
+	);
+	if( network->input( { handle, g_cuticleAngleParameter } ) )
+	{
+		warning( "An input to `cuticle_angle`" );
+		removeInput( network, { handle, g_cuticleAngleParameter } );
+	}
+
+	// Cycles derives the TT and TRT roughness from the R roughness, as
+	// `chiang_hair_roughness` does with its default scales.
+	const std::array<V2f, 3> roughness = hairRoughness( network, handle );
+	result->parameters()[g_roughnessParameter] = new FloatData( hairRoughnessFrom( hairLongitudinalVariance, roughness[0].x ) );
+	result->parameters()[g_radialRoughnessParameter] = new FloatData( hairRoughnessFrom( hairAzimuthalScale, roughness[0].y ) );
+	if(
+		!equalWithRelError( roughness[1].x, 0.25f * roughness[0].x, 1e-3f ) ||
+		!equalWithRelError( roughness[2].x, 4.0f * roughness[0].x, 1e-3f ) ||
+		!equalWithRelError( roughness[1].y, roughness[0].y, 1e-3f ) ||
+		!equalWithRelError( roughness[2].y, roughness[0].y, 1e-3f )
+	)
+	{
+		warning( "Separate TT and TRT roughness (other than `chiang_hair_roughness` with its default scales)" );
+	}
+
+	bool tinted = false;
+	for( const auto &tint : g_hairTintParameters )
+	{
+		if( network->input( { handle, tint } ) || parameterValue( shader, tint, Color3f( 1.0f ) ) != Color3f( 1.0f ) )
+		{
+			tinted = true;
+		}
+		removeInput( network, { handle, tint } );
+	}
+	if( tinted )
+	{
+		warning( "Tinting" );
+	}
+
+	// Cycles shades hair in the frame of the curve.
+	for( const auto &name : { g_normalParameter, g_curveDirectionParameter } )
+	{
+		if( network->input( { handle, name } ) )
+		{
+			warning( fmt::format( "An input to `{}`", name.string() ) );
+			removeInput( network, { handle, name } );
+		}
+	}
+
+	return result;
+}
+
 void replaceUSDShader( ShaderNetwork *network, InternedString handle, ShaderPtr &&newShader )
 {
 	const InternedString shaderName = network->getShader( handle )->getName();
 
 	// Replace original shader with the new.
 	network->setShader( handle, std::move( newShader ) );
+
+	// Need a separate node
+	InternedString separareHandle;
+	bool hasSeparateNode = false;
+	if( shaderName == "image_texture" )
+	{
+		ShaderNetwork::ConnectionRange range = network->outputConnections( handle );
+		vector<ShaderNetwork::Connection> outputConnections( range.begin(), range.end() );
+		for( auto &c : outputConnections )
+		{
+			if(
+				c.source.name == g_rParameter ||
+				c.source.name == g_gParameter ||
+				c.source.name == g_bParameter
+			)
+			{
+				hasSeparateNode = true;
+				break;
+			}
+		}
+		if( hasSeparateNode )
+		{
+			ShaderPtr separate = new Shader( "separate_color", "cycles:shader" );
+			separareHandle = network->addShader( handle.string() + "Separate", std::move( separate ) );
+			network->addConnection( ShaderNetwork::Connection( { handle, g_rgbParameter }, { separareHandle, g_colorParameter } ) );
+		}
+	}
 
 	// When replacing the output shader, remap the network output parameter name.
 	ShaderNetwork::Parameter outParameter = network->getOutput();
@@ -1172,9 +1826,45 @@ void replaceUSDShader( ShaderNetwork *network, InternedString handle, ShaderPtr 
 	for( auto &c : outputConnections )
 	{
 		network->removeConnection( c );
-		c.source.name = remapOutputParameterName( c.source.name, shaderName );
+		if( hasSeparateNode && ( c.source.name == g_rParameter || c.source.name == g_gParameter || c.source.name == g_bParameter ) )
+		{
+			c.source.shader = separareHandle;
+		}
+		else
+		{
+			c.source.name = remapOutputParameterName( c.source.name, shaderName );
+		}
 		network->addConnection( c );
 	}
+}
+
+// Returns the colour space to give the Cycles `image_texture` shader, which looks it
+// up in the OCIO config. The colour space authored on the file is held in the
+// `file_colorspace` parameter by IECoreUSD. For `UsdUVTexture`, `sourceColorSpace`
+// takes precedence unless it is `auto` (which is passed on if nothing else is
+// authored). USD's `sRGB` token is mapped to the
+// MaterialX `srgb_texture` name, which the OCIO studio configs define.
+string imageColorSpace( const Shader *shader )
+{
+	string colorSpace;
+	if( shader->getName() == "UsdUVTexture" )
+	{
+		colorSpace = parameterValue( shader, g_sourceColorSpaceParameter, string() );
+	}
+	if( colorSpace.empty() || colorSpace == "auto" )
+	{
+		const string fileColorSpace = parameterValue( shader, g_fileColorspaceParameter, string() );
+		if( !fileColorSpace.empty() )
+		{
+			colorSpace = fileColorSpace;
+		}
+	}
+
+	if( colorSpace == "sRGB" )
+	{
+		return "srgb_texture";
+	}
+	return colorSpace;
 }
 
 void convertUSDUVTextures( ShaderNetwork *network )
@@ -1188,7 +1878,7 @@ void convertUSDUVTextures( ShaderNetwork *network )
 
 		ShaderPtr imageShader = new Shader( "image_texture", "cycles:shader" );
 		transferUSDParameter( network, handle, shader.get(), g_fileParameter, imageShader.get(), g_filenameParameter, string() );
-		transferUSDParameter( network, handle, shader.get(), g_sourceColorSpaceParameter, imageShader.get(), g_colorspaceParameter, string() );
+		imageShader->parameters()[g_colorspaceParameter] = new StringData( imageColorSpace( shader.get() ) );
 
 		// Cycles has a single "extension" parameter for wrapping a texture in
 		// both directions, so we take the first wrap parameter with a value.
@@ -1262,6 +1952,80 @@ void convertUSDUVTextures( ShaderNetwork *network )
 
 			network->addConnection( ShaderNetwork::Connection( { handle, g_colorParameter }, { multiplyAddHandle, g_vector1Parameter } ) );
 			network->addConnection( ShaderNetwork::Connection( { handle, g_alphaParameter }, { alphaMultiplyAddHandle, g_value1Parameter } ) );
+		}
+
+		// Fallback
+		const Color4f rgba = parameterValue( shader.get(), g_fallbackParameter, Color4f( 0.0f ) );
+		imageShader->parameters()[g_missingParameter] = new Color3fData( Color3f( rgba.r, rgba.g, rgba.b ) );
+		imageShader->parameters()[g_missingAlphaParameter] = new FloatData( rgba.a );
+		if( const ShaderNetwork::Parameter fallbackInput = network->input( { handle, g_fallbackParameter } ) )
+		{
+			network->addConnection( ShaderNetwork::Connection( fallbackInput, { handle, g_missingParameter } ) );
+			network->removeConnection( ShaderNetwork::Connection( fallbackInput, { handle, g_fallbackParameter } ) );
+		}
+		if( const ShaderNetwork::Parameter fallbackInput = network->input( { handle, g_fallbackAParameter } ) )
+		{
+			network->addConnection( ShaderNetwork::Connection( fallbackInput, { handle, g_missingAlphaParameter } ) );
+			network->removeConnection( ShaderNetwork::Connection( fallbackInput, { handle, g_fallbackAParameter } ) );
+		}
+
+		replaceUSDShader( network, handle, std::move( imageShader ) );
+	}
+}
+
+void convertMtlxTextures( ShaderNetwork *network )
+{
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( !boost::starts_with( shader->getName(), "ND_image" ) )
+		{
+			continue;
+		}
+
+		ShaderPtr imageShader = new Shader( "image_texture", "cycles:shader" );
+		transferUSDParameter( network, handle, shader.get(), g_fileParameter, imageShader.get(), g_filenameParameter, string() );
+		// MaterialX only applies colour spaces to colour images.
+		const bool isColor = boost::starts_with( shader->getName(), "ND_image_color" );
+		imageShader->parameters()[g_colorspaceParameter] = new StringData( isColor ? imageColorSpace( shader.get() ) : string() );
+
+		// ND_image has the same matching names as Cycles for `closest`, `linear`, `cubic`
+		imageShader->parameters()[g_interpolationParameter] = new StringData( parameterValue( shader.get(), g_filterTypeParameter, string( "linear" ) ) );
+
+		// Cycles has a single "extension" parameter for wrapping a texture in
+		// both directions, so we take the first wrap parameter with a value.
+		// All seem to match Cycles except `constant`, which we will map to `black`.
+		string mode = parameterValue( shader.get(), g_uAddressModeParameter, string() );
+		if( mode.empty() )
+		{
+			mode = parameterValue( shader.get(), g_vAddressModeParameter, string( "periodic" ) );
+		}
+		if( mode == "constant" )
+		{
+			mode = "black";
+		}
+		imageShader->parameters()[g_extensionParameter] = new StringData( mode );
+
+		transferUSDParameter( network, handle, shader.get(), g_texcoordParameter, imageShader.get(), g_vectorParameter, V3f( 0.0f ) );
+
+		if( shader->getName() == "ND_image_color4" || shader->getName() == "ND_image_vector4" )
+		{
+			const Color4f rgba = parameterValue( shader.get(), g_defaultParameter, Color4f( 0.0f, 0.0f, 0.0f, 1.0f ) );
+			imageShader->parameters()[g_missingParameter] = new Color3fData( Color3f( rgba.r, rgba.g, rgba.b ) );
+			imageShader->parameters()[g_missingAlphaParameter] = new FloatData( rgba.a );
+			if( const ShaderNetwork::Parameter defaultInput = network->input( { handle, g_defaultParameter } ) )
+			{
+				network->addConnection( ShaderNetwork::Connection( defaultInput, { handle, g_missingParameter } ) );
+				network->removeConnection( ShaderNetwork::Connection( defaultInput, { handle, g_defaultParameter } ) );
+			}
+			if( const ShaderNetwork::Parameter defaultInput = network->input( { handle, g_defaultAParameter } ) )
+			{
+				network->addConnection( ShaderNetwork::Connection( defaultInput, { handle, g_missingAlphaParameter } ) );
+				network->removeConnection( ShaderNetwork::Connection( defaultInput, { handle, g_defaultAParameter } ) );
+			}
+		}
+		else if( shader->getName() == "ND_image_color3" || shader->getName() == "ND_image_vector3" )
+		{
+			transferUSDParameter( network, handle, shader.get(), g_defaultParameter, imageShader.get(), g_missingParameter, Color3f( 0.0f ) );
 		}
 
 		replaceUSDShader( network, handle, std::move( imageShader ) );
@@ -1380,6 +2144,304 @@ MultiplierVariant multiplierTree( ShaderNetwork *network, const std::vector<Mult
 	return ShaderNetwork::Parameter( { tintHandle, g_vectorOutput } );
 }
 
+// The `missing` and `missing_alpha` fallback sockets on the `attribute` and `image_texture`
+// nodes don't exist before Cycles 5.2. With older versions, strip them (and any connections
+// into them) so that Cycles doesn't warn about unknown sockets. Missing primvars and textures
+// then fall back to Cycles' own defaults, as they did before MaterialX support was added.
+// MaterialX's `ND_bump_vector3` is implemented by a nodegraph of `heighttonormal` and
+// `normalmap`, and the OSL code generated for it reads the texture coordinates of
+// `heighttonormal` from OSL's `u` and `v` globals. In Cycles those are per-triangle
+// barycentrics rather than the mesh's UVs, so the bump direction was skewed. We
+// expand the nodegraph into its two MaterialX nodes instead, so that the default
+// `texcoord` and `tangent`/`bitangent` inputs are connected to the mesh's UVs and
+// UV tangents like those of any other node.
+void expandMtlxBump( ShaderNetwork *network )
+{
+	std::vector<InternedString> bumps;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( shader->getName() == "ND_bump_vector3" )
+		{
+			bumps.push_back( handle );
+		}
+	}
+
+	for( const auto &handle : bumps )
+	{
+		const Shader *bump = network->getShader( handle );
+
+		ShaderPtr heightToNormal = new Shader( "ND_heighttonormal_vector3", bump->getType() );
+		auto heightIt = bump->parameters().find( g_heightParameter );
+		if( heightIt != bump->parameters().end() )
+		{
+			heightToNormal->parameters()[g_inParameter] = heightIt->second->copy();
+		}
+		const InternedString heightToNormalHandle = network->addShader( handle.string() + "HeightToNormal", std::move( heightToNormal ) );
+
+		if( const ShaderNetwork::Parameter heightInput = network->input( { handle, g_heightParameter } ) )
+		{
+			network->removeConnection( { heightInput, { handle, g_heightParameter } } );
+			network->addConnection( { heightInput, { heightToNormalHandle, g_inParameter } } );
+		}
+
+		ShaderPtr normalMap = new Shader( "ND_normalmap_float", bump->getType(), bump->parameters() );
+		normalMap->parameters().erase( g_heightParameter );
+		network->setShader( handle, std::move( normalMap ) );
+		network->addConnection( { { heightToNormalHandle, g_outParameter }, { handle, g_inParameter } } );
+	}
+}
+
+// MaterialX layers a `top` BSDF over a `base` as `top + base * T( top )`, where `T` is the
+// top's vertical-layering transmittance, and `mix` mixes both responses and transmittances
+// linearly. Cycles' `layer()` closure supports less than this, so two cases are rewritten
+// at render time into equivalent graphs that Cycles does support :
+//
+// - A `mix` in the top containing a closure that isn't layerable in Cycles, such as a
+//   diffuse : Cycles then hides the base entirely, however small the closure's weight.
+//   Assets mix such a BSDF with a dielectric of zero weight to apply it through a mask
+//   (eg. stains or dust over a glaze), and in Cycles the base then disappears everywhere.
+//   As layering is linear in the top, the layer is distributed over the mix :
+//   `layer( mix( fg, bg, m ), base )` becomes `mix( layer( fg, base ), layer( bg, base ), m )`.
+//   Where the mask is zero, only the layer of the dielectric remains, which shows the base.
+//
+// - A `layer` in the top : Cycles doesn't support layers in the top of another layer
+//   (`kernel/osl/osl.h` asserts against it, in debug builds only), and in release builds
+//   the base then isn't attenuated by the top at all. NVIDIA's Lion layers dust, itself
+//   a sheen layered over a masked diffuse, over its gold and glaze, which showed at full
+//   strength through the dust. Layering is associative, so
+//   `layer( layer( a, b ), c )` becomes `layer( a, layer( b, c ) )` : both are
+//   `a + T( a ) * ( b + T( b ) * c )`.
+//
+// Each rewrite can expose the other case, so both are repeated until nothing changes.
+void restructureMtlxLayers( ShaderNetwork *network )
+{
+	static const InternedString g_layerBSDF( "ND_layer_bsdf" );
+	static const InternedString g_mixBSDF( "ND_mix_bsdf" );
+	static const InternedString g_top( "top" );
+	static const InternedString g_base( "base" );
+	static const InternedString g_fg( "fg" );
+	static const InternedString g_bg( "bg" );
+	static const InternedString g_mix( "mix" );
+	static const std::set<string> g_layerable = {
+		"ND_dielectric_bsdf", "ND_generalized_schlick_bsdf", "ND_sheen_bsdf"
+	};
+
+	auto isLayerable = [&] ( const ShaderNetwork::Parameter &source ) {
+		if( !source )
+		{
+			return true;
+		}
+		return g_layerable.count( network->getShader( source.shader )->getName() ) > 0;
+	};
+
+	// Removes `handle` if nothing uses it any more.
+	auto removeIfUnused = [&] ( InternedString handle ) {
+		if( network->outputConnections( handle ).empty() && network->getOutput().shader != handle )
+		{
+			network->removeShader( handle );
+		}
+	};
+
+	// `layer( layer( a, b ), c )` -> `layer( a, layer( b, c ) )`. The inner layer may be used
+	// elsewhere too, so it is left as it is, and a new layer of `b` over `c` is made.
+	auto reassociateLayer = [&] ( InternedString handle, const ShaderNetwork::Parameter &topInput, const ShaderNetwork::Parameter &baseInput ) {
+		const ShaderNetwork::Parameter a = network->input( { topInput.shader, g_top } );
+		const ShaderNetwork::Parameter b = network->input( { topInput.shader, g_base } );
+
+		network->removeConnection( { topInput, { handle, g_top } } );
+		if( baseInput )
+		{
+			network->removeConnection( { baseInput, { handle, g_base } } );
+		}
+
+		// A missing top passes everything on, and a missing base adds nothing.
+		ShaderNetwork::Parameter newBase = baseInput;
+		if( b && baseInput )
+		{
+			const InternedString bOverC = network->addShader(
+				handle.string() + "Base", new Shader( g_layerBSDF.string(), network->getShader( handle )->getType() )
+			);
+			network->addConnection( { b, { bOverC, g_top } } );
+			network->addConnection( { baseInput, { bOverC, g_base } } );
+			newBase = { bOverC, g_outParameter };
+		}
+		else if( b )
+		{
+			newBase = b;
+		}
+
+		if( a )
+		{
+			network->addConnection( { a, { handle, g_top } } );
+		}
+		if( newBase )
+		{
+			network->addConnection( { newBase, { handle, g_base } } );
+		}
+
+		removeIfUnused( topInput.shader );
+	};
+
+	bool changed = true;
+	while( changed )
+	{
+		changed = false;
+		std::vector<InternedString> layers;
+		for( const auto &[handle, shader] : network->shaders() )
+		{
+			if( shader->getName() == g_layerBSDF.string() )
+			{
+				layers.push_back( handle );
+			}
+		}
+
+		for( const auto &handle : layers )
+		{
+			if( !network->getShader( handle ) )
+			{
+				// Removed as unused earlier in this pass.
+				continue;
+			}
+			const ShaderNetwork::Parameter topInput = network->input( { handle, g_top } );
+			const ShaderNetwork::Parameter baseInput = network->input( { handle, g_base } );
+			if( !topInput )
+			{
+				continue;
+			}
+			if( network->getShader( topInput.shader )->getName() == g_layerBSDF.string() )
+			{
+				reassociateLayer( handle, topInput, baseInput );
+				changed = true;
+				continue;
+			}
+			const Shader *mix = network->getShader( topInput.shader );
+			if( mix->getName() != g_mixBSDF.string() )
+			{
+				continue;
+			}
+			if( !baseInput )
+			{
+				continue;
+			}
+			const ShaderNetwork::Parameter fgInput = network->input( { topInput.shader, g_fg } );
+			const ShaderNetwork::Parameter bgInput = network->input( { topInput.shader, g_bg } );
+			if( isLayerable( fgInput ) && isLayerable( bgInput ) )
+			{
+				continue;
+			}
+
+			const Shader *layer = network->getShader( handle );
+			ShaderPtr newMix = new Shader( g_mixBSDF.string(), layer->getType() );
+			auto mixIt = mix->parameters().find( g_mix );
+			if( mixIt != mix->parameters().end() )
+			{
+				newMix->parameters()[g_mix] = mixIt->second->copy();
+			}
+			const ShaderNetwork::Parameter mixInput = network->input( { topInput.shader, g_mix } );
+			const string layerType = layer->getType();
+
+			network->removeConnection( { topInput, { handle, g_top } } );
+			network->removeConnection( { baseInput, { handle, g_base } } );
+			network->setShader( handle, std::move( newMix ) );
+			if( mixInput )
+			{
+				network->addConnection( { mixInput, { handle, g_mix } } );
+			}
+
+			for( const auto &[source, destination] : { std::make_pair( fgInput, g_fg ), std::make_pair( bgInput, g_bg ) } )
+			{
+				if( !source )
+				{
+					// An empty top lets all of the base through.
+					network->addConnection( { baseInput, { handle, destination } } );
+					continue;
+				}
+				const InternedString newLayer = network->addShader(
+					handle.string() + "Layer" + ( destination == g_fg ? "Fg" : "Bg" ), new Shader( g_layerBSDF.string(), layerType )
+				);
+				network->addConnection( { source, { newLayer, g_top } } );
+				network->addConnection( { baseInput, { newLayer, g_base } } );
+				network->addConnection( { { newLayer, g_outParameter }, { handle, destination } } );
+			}
+
+			// Remove the old mix if nothing else uses it.
+			removeIfUnused( topInput.shader );
+			changed = true;
+		}
+	}
+}
+
+void convertMtlxVectorDisplacement( ShaderNetwork *network )
+{
+	std::vector<InternedString> displacements;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( shader->getName() == "ND_displacement_vector3" )
+		{
+			displacements.push_back( handle );
+		}
+	}
+
+	for( const auto &handle : displacements )
+	{
+		const Shader *shader = network->getShader( handle );
+
+		// MaterialX vector displacement is in tangent space, with X along
+		// dPdu, Y along dPdv and Z along the normal. Cycles' `vector_displacement`
+		// `tangent` space (using the tangents of the default UV set) has Y along
+		// the normal and Z along the bitangent instead, so we swap Y and Z.
+		ShaderPtr newShader = new Shader( "vector_displacement", "cycles:shader" );
+		const V3f displacement = parameterValue( shader, g_displacementParameter, V3f( 0.0f ) );
+		newShader->parameters()[g_vectorParameter] = new V3fData( V3f( displacement.x, displacement.z, displacement.y ) );
+		newShader->parameters()[g_scaleParameter] = new FloatData( parameterValue( shader, g_scaleParameter, 1.0f ) );
+		newShader->parameters()[g_midlevelParameter] = new FloatData( 0.0f );
+		newShader->parameters()[g_spaceParameter] = new StringData( "tangent" );
+
+		if( const ShaderNetwork::Parameter input = network->input( { handle, g_displacementParameter } ) )
+		{
+			network->removeConnection( { input, { handle, g_displacementParameter } } );
+			const InternedString separateHandle = network->addShader( handle.string() + "Separate", new Shader( "separate_xyz", "cycles:shader" ) );
+			const InternedString combineHandle = network->addShader( handle.string() + "Combine", new Shader( "combine_xyz", "cycles:shader" ) );
+			network->addConnection( { input, { separateHandle, g_vectorParameter } } );
+			network->addConnection( { { separateHandle, g_xParameter }, { combineHandle, g_xParameter } } );
+			network->addConnection( { { separateHandle, g_yParameter }, { combineHandle, g_zParameter } } );
+			network->addConnection( { { separateHandle, g_zParameter }, { combineHandle, g_yParameter } } );
+			network->addConnection( { { combineHandle, g_vectorParameter }, { handle, g_vectorParameter } } );
+		}
+
+		replaceUSDShader( network, handle, std::move( newShader ) );
+	}
+}
+
+void removeUnsupportedMissingParameters( ShaderNetwork *shaderNetwork )
+{
+#if CYCLES_VERSION_MAJOR < 5 || ( CYCLES_VERSION_MAJOR == 5 && CYCLES_VERSION_MINOR < 2 )
+	vector<InternedString> handles;
+	for( const auto &[handle, shader] : shaderNetwork->shaders() )
+	{
+		if( shader->getName() == "attribute" || shader->getName() == "image_texture" )
+		{
+			handles.push_back( handle );
+		}
+	}
+
+	for( const auto &handle : handles )
+	{
+		removeInput( shaderNetwork, { handle, g_missingParameter } );
+		removeInput( shaderNetwork, { handle, g_missingAlphaParameter } );
+
+		const Shader *shader = shaderNetwork->getShader( handle );
+		if( shader->parameters().count( g_missingParameter ) || shader->parameters().count( g_missingAlphaParameter ) )
+		{
+			ShaderPtr newShader = shader->copy();
+			newShader->parameters().erase( g_missingParameter );
+			newShader->parameters().erase( g_missingAlphaParameter );
+			shaderNetwork->setShader( handle, std::move( newShader ) );
+		}
+	}
+#endif
+}
+
 } // namespace
 
 void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNetwork )
@@ -1433,6 +2495,9 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 			// with a little compare/multiply network.
 
 			float opacity = parameterValue( shader.get(), g_opacityParameter, 1.0f );
+			// When `opacityMode` isn't authored, default to "presence" so that opacity maps to
+			// `alpha` as it always has in Gaffer. Only an explicit "transparent" uses transmission.
+			const string opacityMode = parameterValue( shader.get(), g_opacityModeParameter, string( "presence" ) );
 			const float opacityThreshold = parameterValue( shader.get(), g_opacityThresholdParameter, 0.0f );
 			if( const ShaderNetwork::Parameter opacityInput = shaderNetwork->input( { handle, g_opacityParameter } ) )
 			{
@@ -1451,17 +2516,35 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 					shaderNetwork->removeConnection( ShaderNetwork::Connection( opacityInput, { handle, g_opacityParameter } ) );
 					shaderNetwork->addConnection( ShaderNetwork::Connection( { multiplyHandle, g_valueParameter }, { handle, g_alphaParameter } ) );
 				}
-				else
+				else if( opacityMode == string( "presence" ) )
 				{
 					transferUSDParameter( shaderNetwork, handle, shader.get(), g_opacityParameter, newShader.get(), g_alphaParameter, 1.0f );
 				}
+				else
+				{
+					shaderNetwork->removeConnection( ShaderNetwork::Connection( opacityInput, { handle, g_opacityParameter } ) );
+				}
+
+				if( opacityMode == string( "transparent" ) )
+				{
+					ShaderPtr invertShader = new Shader( "math", "cycles:shader" );
+					invertShader->parameters()[g_value1Parameter] = new FloatData( 1.0f );
+					invertShader->parameters()[g_mathTypeParameter] = new StringData( "subtract" );
+					invertShader->parameters()[g_useClampParameter] = new BoolData( true );
+					const InternedString invertHandle = shaderNetwork->addShader( handle.string() + "OpacityInvert", std::move( invertShader ) );
+					shaderNetwork->addConnection( ShaderNetwork::Connection( opacityInput, { invertHandle, g_value2Parameter } ) );
+					shaderNetwork->addConnection( ShaderNetwork::Connection( { invertHandle, g_valueParameter }, { handle, g_transmissionWeightParameter } ) );
+				}
+			}
+			else if( opacityMode == string( "transparent" ) )
+			{
+				newShader->parameters()[g_transmissionWeightParameter] = new FloatData( 1.0f - opacity );
 			}
 			else
 			{
 				opacity = opacity > opacityThreshold ? opacity : 0.0f;
+				newShader->parameters()[g_alphaParameter] = new FloatData( opacity );
 			}
-
-			newShader->parameters()[g_alphaParameter] = new FloatData( opacity );
 
 			// Normal.
 			if( const ShaderNetwork::Parameter normalInput = shaderNetwork->input( { handle, g_normalParameter } ) )
@@ -1512,18 +2595,44 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 			}
 		}
 		else if(
-			shader->getName() == "UsdPrimvarReader_float" ||
 			shader->getName() == "UsdPrimvarReader_float3" ||
-			shader->getName() == "UsdPrimvarReader_float4" ||
 			shader->getName() == "UsdPrimvarReader_normal" ||
 			shader->getName() == "UsdPrimvarReader_point" ||
-			shader->getName() == "UsdPrimvarReader_vector" ||
+			shader->getName() == "UsdPrimvarReader_vector"
+		)
+		{
+			newShader = new Shader( "attribute", "cycles:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_varnameParameter, newShader.get(), g_attributeParameter, string() );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_fallbackParameter, newShader.get(), g_missingParameter, Imath::Color3f( 0.0f ) );
+		}
+		else if(
+			shader->getName() == "UsdPrimvarReader_float" ||
 			shader->getName() == "UsdPrimvarReader_int" ||
 			shader->getName() == "UsdPrimvarReader_string"
 		)
 		{
 			newShader = new Shader( "attribute", "cycles:shader" );
 			transferUSDParameter( shaderNetwork, handle, shader.get(), g_varnameParameter, newShader.get(), g_attributeParameter, string() );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_fallbackParameter, newShader.get(), g_missingAlphaParameter, 0.0f );
+		}
+		else if( shader->getName() == "UsdPrimvarReader_float4" )
+		{
+			newShader = new Shader( "attribute", "cycles:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_varnameParameter, newShader.get(), g_attributeParameter, string() );
+			const Color4f rgba = parameterValue( shader.get(), g_fallbackParameter, Color4f( 0.0f ) );
+			newShader->parameters()[g_missingParameter] = new Color3fData( Color3f( rgba.r, rgba.g, rgba.b ) );
+			newShader->parameters()[g_missingAlphaParameter] = new FloatData( rgba.a );
+			// Fallback
+			if( const ShaderNetwork::Parameter fallbackInput = shaderNetwork->input( { handle, g_fallbackParameter } ) )
+			{
+				shaderNetwork->addConnection( ShaderNetwork::Connection( fallbackInput, { handle, g_missingParameter } ) );
+				shaderNetwork->removeConnection( ShaderNetwork::Connection( fallbackInput, { handle, g_fallbackParameter } ) );
+			}
+			if( const ShaderNetwork::Parameter fallbackInput = shaderNetwork->input( { handle, g_fallbackAParameter } ) )
+			{
+				shaderNetwork->addConnection( ShaderNetwork::Connection( fallbackInput, { handle, g_missingAlphaParameter } ) );
+				shaderNetwork->removeConnection( ShaderNetwork::Connection( fallbackInput, { handle, g_fallbackAParameter } ) );
+			}
 		}
 		else if( shader->getName() == "SphereLight" )
 		{
@@ -1592,6 +2701,7 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 	}
 
 	IECoreScene::ShaderNetworkAlgo::removeUnusedShaders( shaderNetwork );
+	removeUnsupportedMissingParameters( shaderNetwork );
 }
 
 ConstCompoundObjectPtr IECoreCycles::ShaderNetworkAlgo::convertUSDMeshLightAttributes( const CompoundObject *attributes )
@@ -1732,4 +2842,219 @@ ConstCompoundObjectPtr IECoreCycles::ShaderNetworkAlgo::convertUSDMeshLightAttri
 	result->members().erase( g_lightAttributeName );
 
 	return result;
+}
+
+void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderNetwork, bool convertTextures )
+{
+	expandMtlxBump( shaderNetwork );
+	restructureMtlxLayers( shaderNetwork );
+	convertMtlxVectorDisplacement( shaderNetwork );
+
+	// Must convert these first.
+	// Cycles doesn't allow us to use UDIMs on any other shaders except
+	// the built-in `image_texture` node, so we convert those.
+	// Unfortunately the biggest drawback here is there's no `default`
+	// or `missingColor` fallback so those cases will fail...
+	if( convertTextures )
+	{
+		convertMtlxTextures( shaderNetwork );
+	}
+
+	for( const auto &[handle, shader] : shaderNetwork->shaders() )
+	{
+		ShaderPtr newShader;
+		if( shader->getName() == "ND_geompropvalue_vector2" )
+		{
+			// Cycles seems to do some extra plumbing to get UV reading to work that
+			// free-form calls to `getattribute` in OSL would fail on, so we swap it
+			// in the Cycles `uvmap` node.
+			newShader = new Shader( "uvmap", "cycles:shader" );
+
+			if( parameterValue<string>( shader.get(), g_geompropParameter, "" ) == "st" )
+			{
+				newShader->parameters()[g_attributeParameter] = new StringData( "uv" );
+			}
+			else
+			{
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_geompropParameter, newShader.get(), g_attributeParameter, string() );
+			}
+		}
+		else if( boost::starts_with( shader->getName(), "ND_geompropvalue" ) )
+		{
+			// Same story for geompropvalue, we swap these for a Cycles `attribute`.
+			newShader = new Shader( "attribute", "cycles:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_geompropParameter, newShader.get(), g_attributeParameter, string() );
+		}
+		else if( boost::starts_with( shader->getName(), "ND_texcoord" ) )
+		{
+			// This shader is an index, most likely for the GLSL backend of MaterialX
+			// which GenOSL essentially just maps u and v builtins of OSL and ignores
+			// the index number entirely. This isn't quite what we expect, so just default
+			// to the default UVs of the model and ignore the index number.
+			// Maya's LookdevX will make a similar warning that the node isn't supported
+			// for name-based renderers.
+			newShader = new Shader( "uvmap", "cycles:shader" );
+			newShader->parameters()[g_attributeParameter] = new StringData( "uv" );
+
+			if( parameterValue<int>( shader.get(), g_indexParameter, 0 ) != 0 )
+			{
+				msg(
+					Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+					fmt::format( "MaterialX node \"{}\" is not supported in a name-based renderer and will use the default UVs.", shader->getName() )
+				);
+			}
+		}
+		else if( shader->getName() == "ND_displacement_float" )
+		{
+			// MaterialX displaces along the normal by `displacement * scale`,
+			// as Cycles' `displacement` node does by `( height - midlevel ) * scale`.
+			// Both are in object space.
+			newShader = new Shader( "displacement", "cycles:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_displacementParameter, newShader.get(), g_heightParameter, 0.0f );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_scaleParameter, 1.0f );
+			newShader->parameters()[g_midlevelParameter] = new FloatData( 0.0f );
+			newShader->parameters()[g_spaceParameter] = new StringData( "object" );
+		}
+		else if( shader->getName() == "ND_anisotropic_vdf" || shader->getName() == "ND_absorption_vdf" )
+		{
+			// MaterialX VDFs take absorption and scattering coefficients, as Cycles'
+			// `volume_coefficients` does. MaterialX 1.39.4 has no OSL implementation of
+			// `absorption_vdf`, and implements `anisotropic_vdf` with an OSL closure that
+			// Cycles doesn't provide.
+			newShader = new Shader( "volume_coefficients", "cycles:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_absorptionParameter, newShader.get(), g_absorptionCoeffsParameter, V3f( 0.0f ) );
+			if( shader->getName() == "ND_anisotropic_vdf" )
+			{
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_scatteringParameter, newShader.get(), g_scatterCoeffsParameter, V3f( 0.0f ) );
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_anisotropyParameter, newShader.get(), g_anisotropyParameter, 0.0f );
+			}
+			else
+			{
+				newShader->parameters()[g_scatterCoeffsParameter] = new V3fData( V3f( 0.0f ) );
+			}
+			newShader->parameters()[g_emissionCoeffsParameter] = new V3fData( V3f( 0.0f ) );
+			newShader->parameters()[g_phaseParameter] = new StringData( "Henyey-Greenstein" );
+		}
+		else if( shader->getName() == "ND_chiang_hair_bsdf" )
+		{
+			newShader = convertMtlxHair( shaderNetwork, handle, shader.get() );
+		}
+		else if( shader->getName() == "ND_open_pbr_surface_surfaceshader" || shader->getName() == "ND_gltf_pbr_surfaceshader" )
+		{
+			// These put a medium inside transmissive surfaces, as an `anisotropic_vdf`
+			// under the transmission. Cycles only takes volumes from a volume shader, so
+			// Gaffer's OSL implementation of `anisotropic_vdf` leaves the medium out (see
+			// `materialX/gaffer/genosl/mx_anisotropic_vdf.osl`).
+			const bool openPBR = shader->getName() == "ND_open_pbr_surface_surfaceshader";
+			const InternedString weight = openPBR ? g_transmissionWeightParameter : g_transmissionParameter;
+			const InternedString depth = openPBR ? g_transmissionDepthParameter : g_thicknessParameter;
+			auto used = [&] ( InternedString name ) {
+				return shaderNetwork->input( { handle, name } ) || parameterValue<float>( shader.get(), name, 0.0f ) > 0.0f;
+			};
+			if( used( weight ) && used( depth ) )
+			{
+				msg(
+					Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+					fmt::format(
+						"The transmission medium (`{}`) of MaterialX node \"{}\" is not supported in Cycles, so its absorption and scattering are ignored",
+						depth.string(), handle.string()
+					)
+				);
+			}
+		}
+		else if( shader->getName() == "ND_volume" || shader->getName() == "ND_add_vdf" )
+		{
+			// `volume` combines a VDF and an EDF (MaterialX 1.39.4 has no OSL implementation
+			// of it). Cycles' `uniform_edf` closure emits in volumes.
+			newShader = new Shader( "add_closure", "cycles:shader" );
+			const bool isVolume = shader->getName() == "ND_volume";
+			transferConnection( shaderNetwork, handle, isVolume ? g_vdfParameter : g_in1Parameter, g_closure1Parameter );
+			transferConnection( shaderNetwork, handle, isVolume ? g_edfParameter : g_in2Parameter, g_closure2Parameter );
+		}
+		else if( shader->getName() == "ND_mix_vdf" )
+		{
+			newShader = new Shader( "mix_closure", "cycles:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_mixParameter, newShader.get(), g_facParameter, 0.0f );
+			transferConnection( shaderNetwork, handle, g_bgParameter, g_closure1Parameter );
+			transferConnection( shaderNetwork, handle, g_fgParameter, g_closure2Parameter );
+		}
+		else if( boost::starts_with( shader->getName(), "ND_multiply_vdf" ) )
+		{
+			msg(
+				Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+				fmt::format( "MaterialX node \"{}\" is not supported in Cycles.", shader->getName() )
+			);
+		}
+		else if( boost::starts_with( shader->getName(), "ND_geomcolor" ) )
+		{
+			msg(
+				Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+				fmt::format( "MaterialX node \"{}\" is not supported in a name-based renderer.", shader->getName() )
+			);
+		}
+		/*
+		else if( boost::starts_with( shader->getName(), "ND_normalmap" ) )
+		{
+			newShader = new Shader( "normal_map", "cycles:shader" );
+
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_inParameter, newShader.get(), g_colorParameter, V3f( 0.5f, 0.5, 1.0f ) );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_strengthParameter, 1.0f );
+
+			if( const ShaderNetwork::Parameter tangentInput = shaderNetwork->input( { handle, g_tangentParameter } ) )
+			{
+				const Shader *inShader = shaderNetwork->getShader( tangentInput.shader );
+				if( boost::starts_with( inShader->getName(), "ND_tangent" ) )
+				{
+					IECore::msg(
+						IECore::Msg::Warning,
+						"IECoreCycles",
+						fmt::format( "MaterialX node `{}` is not supported in a name-based renderer.",
+						inShader->getName() ) );
+				}
+				shaderNetwork->removeConnection( { tangentInput, { handle, g_tangentParameter } } );
+			}
+
+			if( const ShaderNetwork::Parameter bitangentInput = shaderNetwork->input( { handle, g_bitangentParameter } ) )
+			{
+				const Shader *inShader = shaderNetwork->getShader( bitangentInput.shader );
+				if( boost::starts_with( inShader->getName(), "ND_bitangent" ) )
+				{
+					IECore::msg(
+						IECore::Msg::Warning,
+						"IECoreCycles",
+						fmt::format( "MaterialX node `{}` is not supported in a name-based renderer.",
+						inShader->getName() ) );
+				}
+				shaderNetwork->removeConnection( { bitangentInput, { handle, g_bitangentParameter } } );
+			}
+		}
+		*/
+
+		for( const auto &c : shaderNetwork->inputConnections( handle ) )
+		{
+			const Shader *inShader = shaderNetwork->getShader( c.source.shader );
+			if( boost::starts_with( shader->getName(), "ND_geompropvalueuniform" ) )
+			{
+				const std::string paramValue = parameterValue<string>( inShader, g_geompropParameter, std::string() );
+				if( !paramValue.empty() )
+				{
+					newShader->parameters()[c.destination.name] = new StringData( fmt::format( "<attr:{}>", paramValue ) );
+					msg(
+						Msg::Debug, "IECoreCycles::ShaderNetworkAlgo",
+						fmt::format( "MaterialX node \"{}\" of shader \"{}\" has been converted to a string substitution onto \"{}.{}\" but will ignore the default fallback value.",
+						inShader->getName(), c.source.shader.string(), handle.string(), c.destination.name.string() )
+					);
+				}
+				shaderNetwork->removeConnection( c );
+			}
+		}
+
+		if( newShader )
+		{
+			replaceUSDShader( shaderNetwork, handle, std::move( newShader ) );
+		}
+	}
+
+	IECoreScene::ShaderNetworkAlgo::removeUnusedShaders( shaderNetwork );
+	removeUnsupportedMissingParameters( shaderNetwork );
 }

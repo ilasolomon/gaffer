@@ -37,8 +37,10 @@
 #include "IECoreRenderMan/ShaderNetworkAlgo.h"
 
 #include "ParamListAlgo.h"
+#include "TextureAlgo.h"
 
 #include "IECoreScene/ShaderNetworkAlgo.h"
+#include "IECoreMaterialX/ShaderNetworkAlgo.h"
 
 #include "IECore/DataAlgo.h"
 #include "IECore/LRUCache.h"
@@ -48,13 +50,19 @@
 
 #include "OSL/oslquery.h"
 
+#include "Imath/ImathFun.h"
+
 #include "boost/algorithm/string.hpp"
+#include "boost/algorithm/string/predicate.hpp"
 #include "boost/container/flat_map.hpp"
 #include "boost/core/span.hpp"
 #include "boost/property_tree/xml_parser.hpp"
 
 #include "fmt/format.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <regex>
 #include <unordered_set>
 
@@ -781,6 +789,33 @@ void convertShaderNetworkWalk( const ShaderNetwork::Parameter &outputParameter, 
 			// if we tried to pass a value for it.
 			continue;
 		}
+		else if( auto v3f = runTimeCast<const V3fData>( parameterValue.get() ); v3f && v3f->getInterpretation() == GeometricData::None )
+		{
+			// V3f values without an interpretation (eg. MaterialX `vector3` values) would be
+			// passed as three floats, which RenderMan doesn't accept for `vector`, `point` or
+			// `normal` parameters : the whole node is dropped silently. Use the parameter's
+			// own type instead.
+			GeometricData::Interpretation interpretation = GeometricData::None;
+			if( const ParameterInfo *parameterInfo = shaderInfo->parameterInfo( parameterName ) )
+			{
+				switch( parameterInfo->type )
+				{
+					case pxrcore::DataType::k_vector : interpretation = GeometricData::Vector; break;
+					case pxrcore::DataType::k_point : interpretation = GeometricData::Point; break;
+					case pxrcore::DataType::k_normal : interpretation = GeometricData::Normal; break;
+					default : break;
+				}
+			}
+			if( interpretation != GeometricData::None )
+			{
+				V3fDataPtr tagged = new V3fData( v3f->readable(), interpretation );
+				ParamListAlgo::convertParameter( RtUString( parameterName.c_str() ), tagged.get(), node.params );
+			}
+			else
+			{
+				ParamListAlgo::convertParameter( RtUString( parameterName.c_str() ), parameterValue.get(), node.params );
+			}
+		}
 		else
 		{
 			ParamListAlgo::convertParameter( RtUString( parameterName.c_str() ), parameterValue.get(), node.params );
@@ -814,6 +849,11 @@ void convertShaderNetworkWalk( const ShaderNetwork::Parameter &outputParameter, 
 
 const InternedString g_sunDirectionParameter( "sunDirection" );
 
+
+const InternedString g_filterTypeParameter( "filtertype" );
+const InternedString g_closestFilterName( "closest" );
+const InternedString g_cubicFilterName( "cubic" );
+const InternedString g_linearFilterName( "linear" );
 
 template<typename T>
 T parameterValue( const Shader *shader, InternedString parameterName, const T &defaultValue )
@@ -858,8 +898,130 @@ T parameterValue( const Shader *shader, InternedString parameterName, const T &d
 			return d->readable().string();
 		}
 	}
+	else if constexpr( is_same_v<remove_cv_t<T>, int > )
+	{
+		// String to Enum for special-case `ND_image.filtertype` to `PxrTexture.filter`.
+		// PxrTexture's filter enum numbers: 0 == closest, 1 == cubic, 2 == linear.
+		if( boost::starts_with( shader->getName(), "ND_image" ) && parameterName == g_filterTypeParameter )
+		{
+			if( auto d = shader->parametersData()->member<InternedStringData>( parameterName ) )
+			{
+				const InternedString &s = d->readable();
+				if( s == g_closestFilterName )
+				{
+					return 0;
+				}
+				else if( s == g_cubicFilterName )
+				{
+					return 1;
+				}
+				else if( s == g_linearFilterName )
+				{
+					return 2;
+				}
+			}
+		}
+	}
+	else if constexpr( is_same_v<remove_cv_t<T>, float > )
+	{
+		// Conversion of V2f to the first value eg. `ND_normalmap_vector2`
+		if( auto d = shader->parametersData()->member<V2fData>( parameterName ) )
+		{
+			const V2f &v = d->readable();
+			return v[0];
+		}
+	}
 
 	return defaultValue;
+}
+
+// RenderMan only reads textures made by `txmake`, so other images are converted.
+// Shader name, parameter name, and whether the texture is an environment map.
+const vector<tuple<InternedString, InternedString, bool>> g_textureParameters = {
+	{ "PxrTexture", "filename", false },
+	{ "PxrNormalMap", "filename", false },
+	{ "PxrBump", "filename", false },
+	{ "PxrMultiTexture", "filename0", false },
+	{ "PxrMultiTexture", "filename1", false },
+	{ "PxrMultiTexture", "filename2", false },
+	{ "PxrMultiTexture", "filename3", false },
+	{ "PxrMultiTexture", "filename4", false },
+	{ "PxrMultiTexture", "filename5", false },
+	{ "PxrMultiTexture", "filename6", false },
+	{ "PxrMultiTexture", "filename7", false },
+	{ "PxrMultiTexture", "filename8", false },
+	{ "PxrMultiTexture", "filename9", false },
+	{ "PxrRectLight", "lightColorMap", false },
+	{ "PxrDomeLight", "lightColorMap", true },
+};
+
+// True for the parameters of MaterialX OSL shaders (from `IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes()`)
+// that name a texture file : `file` on `tiledimage`, `hextiledimage` and so on, and `filex`, `filey`
+// and `filez` on `triplanarprojection`. RenderMan's OSL `texture()` returns black for anything that
+// isn't made by `txmake`, without an error. `ND_image` becomes a native `PxrTexture`, but the others
+// stay as OSL.
+bool isMtlxTextureParameter( const Shader *shader, InternedString parameterName )
+{
+	return
+		shader->getName().find( "/__mtlx/__ND_" ) != string::npos &&
+		boost::starts_with( parameterName.string(), "file" )
+	;
+}
+
+void convertTextures( ShaderNetwork *network )
+{
+	vector<pair<InternedString, ShaderPtr>> newShaders;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		ShaderPtr newShader;
+		for( const auto &[parameterName, value] : shader->parameters() )
+		{
+			const auto fileName = runTimeCast<const StringData>( value.get() );
+			if( !fileName || fileName->readable().empty() || !isMtlxTextureParameter( shader.get(), parameterName ) )
+			{
+				continue;
+			}
+			const string texture = TextureAlgo::textureFileName( fileName->readable(), /* environment = */ false );
+			if( texture != fileName->readable() )
+			{
+				if( !newShader )
+				{
+					newShader = shader->copy();
+				}
+				newShader->parameters()[parameterName] = new StringData( texture );
+			}
+		}
+		for( const auto &[shaderName, parameterName, environment] : g_textureParameters )
+		{
+			if( shader->getName() != shaderName.string() )
+			{
+				continue;
+			}
+			auto fileName = shader->parametersData()->member<StringData>( parameterName );
+			if( !fileName )
+			{
+				continue;
+			}
+			const string texture = TextureAlgo::textureFileName( fileName->readable(), environment );
+			if( texture != fileName->readable() )
+			{
+				if( !newShader )
+				{
+					newShader = shader->copy();
+				}
+				newShader->parameters()[parameterName] = new StringData( texture );
+			}
+		}
+		if( newShader )
+		{
+			newShaders.push_back( { handle, newShader } );
+		}
+	}
+
+	for( auto &[handle, shader] : newShaders )
+	{
+		network->setShader( handle, std::move( shader ) );
+	}
 }
 
 void correctParameters( ShaderNetwork *network )
@@ -879,6 +1041,54 @@ void correctParameters( ShaderNetwork *network )
 	}
 }
 
+// Returns true if `parameter` is a parameter of the shader in its own right, rather
+// than a component of one (eg. the members of OSL struct parameters, like the `in.x`
+// and `in.y` of MaterialX `vector2` inputs).
+bool isShaderParameter( const IECoreScene::ShaderNetwork *network, const ShaderNetwork::Parameter &parameter )
+{
+	if( parameter.name.string().find( '.' ) == string::npos )
+	{
+		return false;
+	}
+	const Shader *shader = network->getShader( parameter.shader );
+	if( !shader )
+	{
+		return false;
+	}
+	ConstShaderInfoPtr shaderInfo = g_shaderInfoCache.get( shader->getName() );
+	return shaderInfo && shaderInfo->parameterInfo( parameter.name );
+}
+
+// As `IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters()`, but leaving
+// connections to and from struct members alone. Adapting them would throw, because
+// the struct itself has no value, and connect the wrong parameters.
+void addComponentConnectionAdaptersExceptStructMembers( IECoreScene::ShaderNetwork *network )
+{
+	vector<ShaderNetwork::Connection> memberConnections;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		for( const auto &connection : network->inputConnections( handle ) )
+		{
+			if( isShaderParameter( network, connection.destination ) || isShaderParameter( network, connection.source ) )
+			{
+				memberConnections.push_back( connection );
+			}
+		}
+	}
+
+	for( const auto &connection : memberConnections )
+	{
+		network->removeConnection( connection );
+	}
+
+	IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( network );
+
+	for( const auto &connection : memberConnections )
+	{
+		network->addConnection( connection );
+	}
+}
+
 ShaderNetworkPtr preprocessedNetwork( const IECoreScene::ShaderNetwork *shaderNetwork )
 {
 	ShaderNetworkPtr result = shaderNetwork->copy();
@@ -886,8 +1096,10 @@ ShaderNetworkPtr preprocessedNetwork( const IECoreScene::ShaderNetwork *shaderNe
 	correctParameters( result.get() );
 	IECoreScene::ShaderNetworkAlgo::expandRamps( result.get() );
 	IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( result.get() );
+	IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( result.get(), "renderman", false );
 	IECoreRenderMan::ShaderNetworkAlgo::resolveVStructs( result.get() );
-	IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( result.get() );
+	addComponentConnectionAdaptersExceptStructMembers( result.get() );
+	convertTextures( result.get() );
 
 	return result;
 }
@@ -1044,15 +1256,20 @@ void transferUSDParameter( ShaderNetwork *network, InternedString shaderHandle, 
 	}
 }
 
+const InternedString g_aParameterName( "a" );
 const InternedString g_angleParameter( "angle" );
 const InternedString g_angleExtentParameter( "angleExtent" );
 const InternedString g_areaNormalizeParameter( "areaNormalize" );
+const InternedString g_bParameterName( "b" );
+const InternedString g_biasParameter( "bias" );
 const InternedString g_bumpNormalParameter( "bumpNormal" );
 const InternedString g_clearcoatDoubleSidedParameter( "clearcoatDoubleSided" );
 const InternedString g_clearcoatFaceColorParameter( "clearcoatFaceColor" );
 const InternedString g_clearcoatEdgeColorParameter( "clearcoatEdgeColor" );
 const InternedString g_clearcoatRoughnessParameter( "clearcoatRoughness" );
+const InternedString g_colorOffsetParameter( "colorOffset" );
 const InternedString g_colorParameter( "color" );
+const InternedString g_colorScaleParameter( "colorScale" );
 const InternedString g_colorTemperatureParameter( "colorTemperature" );
 const InternedString g_coneAngleParameter( "coneAngle" );
 const InternedString g_coneSoftnessParameter( "coneSoftness" );
@@ -1073,6 +1290,7 @@ const InternedString g_enableShadowsParameter( "enableShadows" );
 const InternedString g_enableTemperatureParameter( "enableTemperature" );
 const InternedString g_exposureParameter( "exposure" );
 const InternedString g_fallbackParameter( "fallback" );
+const InternedString g_gParameterName( "g" );
 const InternedString g_glassIorParameter( "glassIor" );
 const InternedString g_glassRoughnessParameter( "glassRoughness" );
 const InternedString g_glowColorParameter( "glowColor" );
@@ -1085,16 +1303,40 @@ const InternedString g_intensityParameter( "intensity" );
 const InternedString g_lengthParameter( "length" );
 const InternedString g_lightColorParameter( "lightColor" );
 const InternedString g_lightColorMapParameter( "lightColorMap" );
+const InternedString g_mainfoldParameter( "mainfold" );
+const InternedString g_manifoldQParameter( "manifold.Q" );
+const InternedString g_manifoldQNParameter( "manifold.QN" );
+const InternedString g_manifoldQradiusParameter( "manifold.Qradius" );
 const InternedString g_normalParameter( "normal" );
 const InternedString g_normalInParameter( "normalIn" );
 const InternedString g_normalizeParameter( "normalize" );
+const InternedString g_offsetSParameter( "offsetS" );
+const InternedString g_offsetTParameter( "offsetT" );
+const InternedString g_offsetXParameter( "offsetX" );
+const InternedString g_offsetYParameter( "offsetY" );
+const InternedString g_prefParameter( "pref" );
 const InternedString g_presenceParameter( "presence" );
+const InternedString g_rParameterName( "r" );
 const InternedString g_radiusParameter( "radius" );
 const InternedString g_refractionGainParameter( "refractionGain" );
 const InternedString g_resultFParameter( "resultF" );
 const InternedString g_resultIParameter( "resultI" );
+const InternedString g_resultRParameter( "resultR" );
+const InternedString g_resultGParameter( "resultG" );
+const InternedString g_resultBParameter( "resultB" );
+const InternedString g_resultAParameter( "resultA" );
 const InternedString g_resultRGBParameter( "resultRGB" );
+const InternedString g_resultQParameter( "result.Q" );
+const InternedString g_resultQNParameter( "result.QN" );
+const InternedString g_resultQradiusParameter( "result.Qradius" );
+const InternedString g_rgbParameterName( "rgb" );
+const InternedString g_rotateZParameter( "rotateZ" );
+const InternedString g_rotationParameter( "rotation" );
 const InternedString g_roughSpecularDoubleSidedParameter( "roughSpecularDoubleSided" );
+const InternedString g_scaleSParameter( "scaleS" );
+const InternedString g_scaleTParameter( "scaleT" );
+const InternedString g_scaleXParameter( "scaleX" );
+const InternedString g_scaleYParameter( "scaleY" );
 const InternedString g_shadowColorParameter( "shadowColor" );
 const InternedString g_shadowColorUSDParameter( "shadow:color" );
 const InternedString g_shadowDistanceParameter( "shadowDistance" );
@@ -1118,20 +1360,40 @@ const InternedString g_specularFaceColorParameter( "specularFaceColor" );
 const InternedString g_specularIorParameter( "specularIor" );
 const InternedString g_specularModelTypeParameter( "specularModelType" );
 const InternedString g_specularRoughnessParameter( "specularRoughness" );
+const InternedString g_stParameter( "st" );
 const InternedString g_temperatureParameter( "temperature" );
 const InternedString g_textureColorParameter( "textureColor" );
 const InternedString g_textureFileParameter( "texture:file" );
 const InternedString g_textureFormatParameter( "texture:format" );
+const InternedString g_transformParameter( "transform" );
+const InternedString g_treatAsPointParameter( "treatAsPoint" );
+const InternedString g_treatAsLineParameter( "treatAsLine" );
 const InternedString g_typeParameter( "type" );
 const InternedString g_usdPrimvarReaderIntShaderName( "UsdPrimvarReader_int" );
 const InternedString g_usdPrimvarReaderFloatShaderName( "UsdPrimvarReader_float" );
+const InternedString g_usdUVTextureShaderName( "UsdUVTexture" );
 const InternedString g_varnameParameter( "varname" );
 const InternedString g_widthParameter( "width" );
 
 const std::string g_renderManLightNamespace( "ri:light:" );
 
 const InternedString g_lightAttributeName( "light" );
-const vector<InternedString> g_surfaceAttributeNames = { "ri:surface", "surface" };
+// Returns `names` followed by the same names with the `:full` suffix. USD material
+// bindings with the `full` purpose are loaded by IECoreUSD with that suffix (eg.
+// `mtlx:surface:full`), and are what a final render should use when there is no
+// all-purpose binding (Houdini often binds by purpose only). Plain names come first,
+// so that shaders assigned in Gaffer win over purpose bindings loaded from USD.
+std::vector<IECore::InternedString> withFullPurpose( std::initializer_list<IECore::InternedString> names )
+{
+	std::vector<IECore::InternedString> result( names );
+	for( const auto &name : names )
+	{
+		result.push_back( name.string() + ":full" );
+	}
+	return result;
+}
+
+const vector<InternedString> g_surfaceAttributeNames = withFullPurpose( { "ri:surface", "surface" } );
 
 const std::vector<InternedString> g_pxrSurfaceParameters = {
 	g_diffuseGainParameter,
@@ -1214,9 +1476,289 @@ void transferUSDShapingParameters( ShaderNetwork *network, InternedString shader
 	}
 }
 
+// standard_surface
+
+const InternedString g_emissionParameter( "emission" );
+const InternedString g_emissionValueParameter( "emission_value" );
+
+const InternedString g_subsurfaceParameter( "subsurface" );
+const InternedString g_subsurfaceValueParameter( "subsurface_value" );
+
+const InternedString g_diffuseRoughnessParameter( "diffuseRoughness" );
+const InternedString g_specularFresnelModeParameter( "specularFresnelMode" );
+const InternedString g_specularExtinctionCoeffParameter( "specularExtinctionCoeff" );
+const InternedString g_specularAnisotropyParameter( "specularAnisotropy" );
+const InternedString g_clearcoatModelTypeParameter( "clearcoatModelType" );
+const InternedString g_clearcoatAnisotropyParameter( "clearcoatAnisotropy" );
+const InternedString g_reflectionGainParameter( "reflectionGain" );
+const InternedString g_refractionColorParameter( "refractionColor" );
+const InternedString g_glassAnisotropyParameter( "glassAnisotropy" );
+const InternedString g_thinGlassParameter( "thinGlass" );
+const InternedString g_ssAlbedoParameter( "ssAlbedo" );
+const InternedString g_extinctionParameter( "extinction" );
+const InternedString g_g0Parameter( "g0" );
+const InternedString g_subsurfaceGainParameter( "subsurfaceGain" );
+const InternedString g_subsurfaceColorParameter( "subsurfaceColor" );
+const InternedString g_subsurfaceDmfpParameter( "subsurfaceDmfp" );
+const InternedString g_subsurfaceDmfpColorParameter( "subsurfaceDmfpColor" );
+const InternedString g_subsurfaceDirectionalityParameter( "subsurfaceDirectionality" );
+const InternedString g_diffuseTransmitGainParameter( "diffuseTransmitGain" );
+const InternedString g_diffuseTransmitColorParameter( "diffuseTransmitColor" );
+const InternedString g_fuzzGainParameter( "fuzzGain" );
+const InternedString g_fuzzColorParameter( "fuzzColor" );
+const InternedString g_fuzzConeAngleParameter( "fuzzConeAngle" );
+const InternedString g_iridescenceModeParameter( "iridescenceMode" );
+const InternedString g_iridescenceFaceGainParameter( "iridescenceFaceGain" );
+const InternedString g_iridescenceEdgeGainParameter( "iridescenceEdgeGain" );
+const InternedString g_iridescenceThicknessParameter( "iridescenceThickness" );
+const InternedString g_orientationParameter( "orientation" );
+
+const std::vector<InternedString> g_standardSurfaceParameters = {
+	g_diffuseGainParameter,
+	g_diffuseColorParameter,
+	g_diffuseRoughnessParameter,
+	g_specularFresnelModeParameter,
+	g_specularModelTypeParameter,
+	g_specularFaceColorParameter,
+	g_specularEdgeColorParameter,
+	g_specularRoughnessParameter,
+	g_specularIorParameter,
+	g_specularExtinctionCoeffParameter,
+	g_specularAnisotropyParameter,
+	g_clearcoatModelTypeParameter,
+	g_clearcoatFaceColorParameter,
+	g_clearcoatEdgeColorParameter,
+	g_clearcoatRoughnessParameter,
+	g_clearcoatAnisotropyParameter,
+	g_glowGainParameter,
+	g_glowColorParameter,
+	g_reflectionGainParameter,
+	g_refractionGainParameter,
+	g_refractionColorParameter,
+	g_glassIorParameter,
+	g_glassRoughnessParameter,
+	g_glassAnisotropyParameter,
+	g_thinGlassParameter,
+	g_ssAlbedoParameter,
+	g_extinctionParameter,
+	g_g0Parameter,
+	g_subsurfaceGainParameter,
+	g_subsurfaceColorParameter,
+	g_subsurfaceDmfpParameter,
+	g_subsurfaceDmfpColorParameter,
+	g_subsurfaceDirectionalityParameter,
+	g_diffuseTransmitGainParameter,
+	g_diffuseTransmitColorParameter,
+	g_diffuseDoubleSidedParameter,
+	g_fuzzGainParameter,
+	g_fuzzColorParameter,
+	g_fuzzConeAngleParameter,
+	g_iridescenceModeParameter,
+	g_iridescenceFaceGainParameter,
+	g_iridescenceEdgeGainParameter,
+	g_iridescenceThicknessParameter,
+	g_bumpNormalParameter,
+};
+
+// Lama
+
+// MaterialX's Lama node definitions use mostly the same parameter names as the
+// native Lama shaders, so most parameters are transferred as they are. The add and mix nodes
+// have BSDF and EDF variants, which both map to the same native shader, because
+// `LamaEmission` is a BxDF like the other Lama shaders.
+const std::unordered_map<std::string, std::string> g_lamaNameMap = {
+	{ "ND_lama_surface", "LamaSurface" },
+	{ "ND_lama_add_bsdf", "LamaAdd" },
+	{ "ND_lama_add_edf", "LamaAdd" },
+	{ "ND_lama_mix_bsdf", "LamaMix" },
+	{ "ND_lama_mix_edf", "LamaMix" },
+	{ "ND_lama_layer_bsdf", "LamaLayer" },
+	{ "ND_lama_conductor", "LamaConductor" },
+	{ "ND_lama_dielectric", "LamaDielectric" },
+	{ "ND_lama_diffuse", "LamaDiffuse" },
+	{ "ND_lama_emission", "LamaEmission" },
+	{ "ND_lama_generalized_schlick", "LamaGeneralizedSchlick" },
+	{ "ND_lama_iridescence", "LamaIridescence" },
+	{ "ND_lama_sheen", "LamaSheen" },
+	{ "ND_lama_sss", "LamaSSS" },
+	{ "ND_lama_translucent", "LamaTranslucent" },
+};
+
+// Except for these. RenderMan's Lama shaders list the MaterialX names as hidden
+// parameters, but ignore them : the native names must be used.
+const std::unordered_map<std::string, std::vector<std::pair<InternedString, InternedString>>> g_lamaParameterRenames = {
+	{ "LamaDiffuse", { { "color", "diffuseColor" }, { "normal", "diffuseNormal" } } },
+	{ "LamaConductor", { { "normal", "conductorNormal" } } },
+	{ "LamaDielectric", { { "normal", "dielectricNormal" }, { "direction", "anisotropyDirection" }, { "rotation", "anisotropyRotation" } } },
+	{ "LamaGeneralizedSchlick", { { "normal", "genSchlickNormal" } } },
+	{ "LamaEmission", { { "color", "emissionColor" } } },
+	{ "LamaSheen", { { "color", "sheenColor" }, { "normal", "sheenNormal" } } },
+	{ "LamaSSS", { { "color", "sssColor" }, { "normal", "sssNormal" } } },
+	{ "LamaTranslucent", { { "color", "translucentColor" }, { "normal", "translucentNormal" } } },
+};
+
+InternedString lamaParameterName( const std::string &lamaShader, InternedString mtlxName )
+{
+	auto it = g_lamaParameterRenames.find( lamaShader );
+	if( it != g_lamaParameterRenames.end() )
+	{
+		for( const auto &[from, to] : it->second )
+		{
+			if( from == mtlxName )
+			{
+				return to;
+			}
+		}
+	}
+	return mtlxName;
+}
+
+// image
+
+const InternedString g_mtlxImageFloatShader( "ND_image_float" );
+const InternedString g_mtlxImageColor3Shader( "ND_image_color3" );
+const InternedString g_mtlxImageColor4Shader( "ND_image_color4" );
+const InternedString g_mtlxImageVector2Shader( "ND_image_vector2" );
+const InternedString g_mtlxImageVector3Shader( "ND_image_vector3" );
+const InternedString g_mtlxImageVector4Shader( "ND_image_vector4" );
+
+const InternedString g_resultNGParameter( "resultNG" );
+
+const InternedString g_fileParameter( "file" );
+const InternedString g_filenameParameter( "filename" );
+const InternedString g_defaultParameter( "default" );
+const InternedString g_missingColorParameter( "missingColor" );
+const InternedString g_filterParameter( "filter" );
+const InternedString g_missingAlphaParameter( "missingAlpha" );
+const InternedString g_texcoordParameter( "texcoord" );
+const InternedString g_nameUvSetParameter( "name_uvSet" );
+
+const InternedString g_resultParameter( "result" );
+const InternedString g_resultNParameter( "resultN" );
+
+const InternedString g_inParameter( "in" );
+const InternedString g_inputRGBParameter( "inputRGB" );
+const InternedString g_scaleParameter( "scale" );
+const InternedString g_displacementParameter( "displacement" );
+const InternedString g_dispScalarParameter( "dispScalar" );
+const InternedString g_dispAmountParameter( "dispAmount" );
+const InternedString g_bumpScaleParameter( "bumpScale" );
+
+const InternedString g_tangentParameter( "tangent" );
+const InternedString g_bitangentParameter( "bitangent" );
+
+const std::vector<std::string> g_mtlxImageShaders = {
+	g_mtlxImageFloatShader.string(),
+	g_mtlxImageColor3Shader.string(),
+	g_mtlxImageColor4Shader.string(),
+	g_mtlxImageVector2Shader.string(),
+	g_mtlxImageVector3Shader.string(),
+	g_mtlxImageVector4Shader.string(),
+};
+
+// Texture colour spaces
+
+const InternedString g_fileColorspaceParameter( "file_colorspace" );
+const InternedString g_sourceColorSpaceParameter( "sourceColorSpace" );
+const InternedString g_linearizeParameter( "linearize" );
+
+// Lowercase names for sRGB-encoded textures, as authored by USD (`sourceColorSpace`),
+// MaterialX and the common OCIO configs.
+const std::unordered_set<std::string> g_srgbColorSpaces = {
+	"srgb",
+	"srgb_texture",
+	"srgb_tx",
+	"srgb - texture",
+	"utility - srgb - texture",
+	"input - generic - srgb - texture",
+	"srgb encoded rec.709 (srgb)",
+};
+
+// Lowercase names for textures that need no conversion. `auto` is included because
+// MaterialX's own conversion doesn't convert it either.
+const std::unordered_set<std::string> g_linearColorSpaces = {
+	"",
+	"auto",
+	"raw",
+	"data",
+	"non-color",
+	"utility - raw",
+	"lin_rec709",
+	"lin_srgb",
+	"linear",
+	"scene_linear",
+	"utility - linear - srgb",
+	"linear rec.709 (srgb)",
+};
+
+// `PxrTexture` returns texels as they are stored, and `IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes()`
+// can't add its colour transforms once a texture has been swapped for `PxrTexture`. So
+// we convert sRGB textures here, with `linearize`. Other colour spaces aren't converted.
+void convertTextureColorSpace( const InternedString &handle, const string &authored, Shader *pxrTexture )
+{
+	const string colorSpace = boost::algorithm::to_lower_copy( authored );
+	if( g_srgbColorSpaces.count( colorSpace ) )
+	{
+		pxrTexture->parameters()[g_linearizeParameter] = new IntData( 1 );
+	}
+	else if( !g_linearColorSpaces.count( colorSpace ) )
+	{
+		IECore::msg(
+			IECore::Msg::Warning, "convertUSDShaders",
+			fmt::format( "Unsupported colour space \"{}\" on shader \"{}\". The texture will not be converted.", authored, handle.string() )
+		);
+	}
+}
+
+const InternedString g_outParameter( "out" );
+
 const InternedString remapOutputParameterName( const InternedString name, const InternedString shaderName )
 {
-	if( boost::starts_with( shaderName.string(), "UsdPrimvarReader" ) )
+	if ( shaderName == g_usdUVTextureShaderName )
+	{
+		if( name == g_rParameterName )
+		{
+			return g_resultRParameter;
+		}
+		else if( name == g_gParameterName )
+		{
+			return g_resultGParameter;
+		}
+		else if( name == g_bParameterName )
+		{
+			return g_resultBParameter;
+		}
+		else if( name == g_aParameterName )
+		{
+			return g_resultAParameter;
+		}
+		else if( name == g_rgbParameterName )
+		{
+			return g_resultRGBParameter;
+		}
+	}
+	else if( shaderName == g_mtlxImageFloatShader )
+	{
+		// MaterialX reads the first channel for a float image.
+		return g_resultRParameter;
+	}
+	else if( shaderName == g_mtlxImageColor3Shader )
+	{
+		return g_resultRGBParameter;
+	}
+	else if( shaderName == g_mtlxImageColor4Shader )
+	{
+		return g_resultRGBParameter;
+	}
+	else if( shaderName == g_mtlxImageVector2Shader ||
+				shaderName == g_mtlxImageVector3Shader ||
+				shaderName == g_mtlxImageVector4Shader )
+	{
+		// There is resultNG but not suitable from my testing eg.
+		// PxrTexture -> PxrNormalMap is a better fit.
+		return g_resultRGBParameter;
+	}
+	else if( boost::starts_with( shaderName.string(), "UsdPrimvarReader" ) )
 	{
 		if( shaderName == g_usdPrimvarReaderFloatShaderName )
 		{
@@ -1230,6 +1772,19 @@ const InternedString remapOutputParameterName( const InternedString name, const 
 		{
 			return g_resultRGBParameter;
 		}
+	}
+	else if( boost::starts_with( shaderName.string(), "ND_texcoord" ) )
+	{
+		// Only `out` is renamed. Connections to texture manifolds are made
+		// from the `result.*` members directly.
+		if( name == g_outParameter )
+		{
+			return g_resultParameter;
+		}
+	}
+	else if( boost::starts_with( shaderName.string(), "ND_normalmap" ) )
+	{
+		return g_resultNParameter;
 	}
 
 	return name;
@@ -1302,14 +1857,1407 @@ std::pair<ShaderNetwork::Parameter, ShaderNetwork::Parameter> surfaceGlowParamet
 	return { glowColorParameter, glowColorInput };
 }
 
+void convertUSDToManifold( ShaderNetwork *network, InternedString textureHandle, ShaderNetwork::Parameter inputParameter )
+{
+	// Renderman's manifold inputs to PxrTexture is a little restrictive as to only support known
+	// UVs/primvars that PxrManifold2D/PxrManifold3D will use and apply any transforms. We allow 1
+	// level of recursion if a UsdTranaform2d is found and apply the transforms to the final
+	// manifold shader. The actual UV or primvar must come from either a UsdPrimvarReader_float2
+	// or UsdPrimvarReader_float3/point/vector to be considered.
+	const Shader *shader = network->getShader( inputParameter.shader );
+	if( auto input = network->input( inputParameter ) )
+	{
+		const Shader *inputShader = network->getShader( input.shader );
+		if( inputShader->getName() == "UsdPrimvarReader_float2" )
+		{
+			ShaderPtr manifoldShader = new Shader( "PxrManifold2D", "osl:shader" );
+			const string st = parameterValue( inputShader, g_varnameParameter, string() );
+			manifoldShader->parameters()[g_nameUvSetParameter] = new StringData( st == "st" ? "" : st );
+			if( shader->getName() == "UsdTransform2d" )
+			{
+				// Apply transforms (if any)
+				const float rotation = parameterValue( shader, g_rotationParameter, 0.0f );
+				manifoldShader->parameters()[g_angleParameter] = new IECore::FloatData( rotation );
+				const V2f scale = parameterValue( shader, g_scaleParameter, V2f( 1.0f ) );
+				manifoldShader->parameters()[g_scaleSParameter] = new IECore::FloatData( scale[0] );
+				manifoldShader->parameters()[g_scaleTParameter] = new IECore::FloatData( scale[1] );
+				const V2f transform = parameterValue( shader, g_transformParameter, V2f( 0.0f ) );
+				manifoldShader->parameters()[g_offsetSParameter] = new IECore::FloatData( transform[0] );
+				manifoldShader->parameters()[g_offsetTParameter] = new IECore::FloatData( transform[1] );
+			}
+			const InternedString manifoldHandle = network->addShader( textureHandle.string() + "PxrManifold2D", std::move( manifoldShader ) );
+			network->removeConnection( { input, { textureHandle, g_stParameter } } );
+			network->addConnection( { { manifoldHandle, g_resultQParameter }, { textureHandle, g_manifoldQParameter } } );
+			network->addConnection( { { manifoldHandle, g_resultQNParameter }, { textureHandle, g_manifoldQNParameter } } );
+			network->addConnection( { { manifoldHandle, g_resultQradiusParameter }, { textureHandle, g_manifoldQradiusParameter } } );
+			// TODO: Connections from UsdTransform2d to PxrMaifold2D?
+		}
+		else if(
+			inputShader->getName() == "UsdPrimvarReader_float3" ||
+			inputShader->getName() == "UsdPrimvarReader_point" ||
+			inputShader->getName() == "UsdPrimvarReader_vector" )
+		{
+			ShaderPtr manifoldShader = new Shader( "PxrManifold3D", "osl:shader" );
+			const string pref = parameterValue( inputShader, g_varnameParameter, string() );
+			manifoldShader->parameters()[g_prefParameter] = new StringData( pref );
+			if( shader->getName() == "UsdTransform2d" )
+			{
+				// Apply transforms (if any).
+				const float rotation = parameterValue( shader, g_rotationParameter, 0.0f );
+				manifoldShader->parameters()[g_rotateZParameter] = new IECore::FloatData( rotation );
+				const V2f scale = parameterValue( shader, g_scaleParameter, V2f( 1.0f ) );
+				manifoldShader->parameters()[g_scaleXParameter] = new IECore::FloatData( scale[0] );
+				manifoldShader->parameters()[g_scaleYParameter] = new IECore::FloatData( scale[1] );
+				const V2f transform = parameterValue( shader, g_transformParameter, V2f( 0.0f ) );
+				manifoldShader->parameters()[g_offsetXParameter] = new IECore::FloatData( transform[0] );
+				manifoldShader->parameters()[g_offsetYParameter] = new IECore::FloatData( transform[1] );
+			}
+			const InternedString manifoldHandle = network->addShader( textureHandle.string() + "PxrManifold3D", std::move( manifoldShader ) );
+			network->removeConnection( { input, { textureHandle, g_stParameter } } );
+			network->addConnection( { { manifoldHandle, g_resultQParameter }, { textureHandle, g_manifoldQParameter } } );
+			network->addConnection( { { manifoldHandle, g_resultQNParameter }, { textureHandle, g_manifoldQNParameter } } );
+			network->addConnection( { { manifoldHandle, g_resultQradiusParameter }, { textureHandle, g_manifoldQradiusParameter } } );
+			// TODO: Connections from UsdTransform2d to PxrMaifold3D?
+		}
+		else if( ( inputShader->getName() == "UsdTransform2d" ) && ( inputParameter.name == g_stParameter ) )
+		{
+			convertUSDToManifold( network, textureHandle, input );
+		}
+		else
+		{
+			IECore::msg(
+				IECore::Msg::Warning,
+				"convertUSDShaders",
+				fmt::format( "Unsupported \"st\" input for UsdUVTexture \"{}\" to PxrTexture \"manifold\" input.", textureHandle.string() )
+			);
+			network->removeConnection( { input, { textureHandle, g_stParameter } } );
+		}
+	}
+}
+
+void convertUSDUVTextures( ShaderNetwork *network )
+{
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( shader->getName() != "UsdUVTexture" )
+		{
+			continue;
+		}
+
+		ShaderPtr imageShader = new Shader( "PxrTexture", "osl:shader" );
+
+		transferUSDParameter( network, handle, shader.get(), g_fileParameter, imageShader.get(), g_filenameParameter, string() );
+		transferUSDParameter( network, handle, shader.get(), g_fallbackParameter, imageShader.get(), g_missingColorParameter, Color3f( 0 ) );
+		transferUSDParameter( network, handle, shader.get(), g_scaleParameter, imageShader.get(), g_colorScaleParameter, Color3f( 1 ) );
+		transferUSDParameter( network, handle, shader.get(), g_biasParameter, imageShader.get(), g_colorOffsetParameter, Color3f( 0 ) );
+
+		// `sourceColorSpace` takes precedence, unless it is `auto`, in which case we use
+		// the colour space that IECoreUSD reads from the `file` input's metadata.
+		string colorSpace = parameterValue( shader.get(), g_sourceColorSpaceParameter, string() );
+		if( colorSpace.empty() || boost::iequals( colorSpace, "auto" ) )
+		{
+			colorSpace = parameterValue( shader.get(), g_fileColorspaceParameter, string() );
+		}
+		convertTextureColorSpace( handle, colorSpace, imageShader.get() );
+
+		if( auto input = network->input( { handle, g_stParameter } ) )
+		{
+			const Shader *inputShader = nullptr;
+			const Shader *usdTransform2dShader = nullptr;
+			ShaderNetwork::Parameter inputParameter;
+			if( network->getShader( input.shader )->getName() == "UsdTransform2d" )
+			{
+				usdTransform2dShader = network->getShader( input.shader );
+				if( auto input2 = network->input( { input.shader, g_inParameter } ) )
+				{
+					inputShader = network->getShader( input2.shader );
+					inputParameter = input2;
+				}
+			}
+			else
+			{
+				inputShader = network->getShader( input.shader );
+				inputParameter = input;
+			}
+
+			if( inputShader->getName() == "UsdPrimvarReader_float2" )
+			{
+				ShaderPtr manifoldShader = new Shader( "PxrManifold2D", "osl:shader" );
+				const string st = parameterValue( inputShader, g_varnameParameter, string() );
+				manifoldShader->parameters()[g_nameUvSetParameter] = new StringData( st == "st" ? "" : st );
+				if( usdTransform2dShader )
+				{
+					// Apply transforms (if any)
+					const float rotation = parameterValue( usdTransform2dShader, g_rotationParameter, 0.0f );
+					manifoldShader->parameters()[g_angleParameter] = new IECore::FloatData( rotation );
+					const V2f scale = parameterValue( usdTransform2dShader, g_scaleParameter, V2f( 1.0f ) );
+					manifoldShader->parameters()[g_scaleSParameter] = new IECore::FloatData( scale[0] );
+					manifoldShader->parameters()[g_scaleTParameter] = new IECore::FloatData( scale[1] );
+					const V2f transform = parameterValue( usdTransform2dShader, g_transformParameter, V2f( 0.0f ) );
+					manifoldShader->parameters()[g_offsetSParameter] = new IECore::FloatData( transform[0] );
+					manifoldShader->parameters()[g_offsetTParameter] = new IECore::FloatData( transform[1] );
+				}
+				const InternedString manifoldHandle = network->addShader( handle.string() + "PxrManifold2D", std::move( manifoldShader ) );
+				network->removeConnection( { input, { handle, g_stParameter } } );
+				network->addConnection( { { manifoldHandle, g_resultQParameter }, { handle, g_manifoldQParameter } } );
+				network->addConnection( { { manifoldHandle, g_resultQNParameter }, { handle, g_manifoldQNParameter } } );
+				network->addConnection( { { manifoldHandle, g_resultQradiusParameter }, { handle, g_manifoldQradiusParameter } } );
+				// TODO: Connections from UsdTransform2d to PxrMaifold2D?
+			}
+			else if(
+				inputShader->getName() == "UsdPrimvarReader_float3" ||
+				inputShader->getName() == "UsdPrimvarReader_point" ||
+				inputShader->getName() == "UsdPrimvarReader_vector" )
+			{
+				ShaderPtr manifoldShader = new Shader( "PxrManifold3D", "osl:shader" );
+				const string pref = parameterValue( inputShader, g_varnameParameter, string() );
+				manifoldShader->parameters()[g_prefParameter] = new StringData( pref );
+				if( usdTransform2dShader )
+				{
+					// Apply transforms (if any).
+					const float rotation = parameterValue( usdTransform2dShader, g_rotationParameter, 0.0f );
+					manifoldShader->parameters()[g_rotateZParameter] = new IECore::FloatData( rotation );
+					const V2f scale = parameterValue( usdTransform2dShader, g_scaleParameter, V2f( 1.0f ) );
+					manifoldShader->parameters()[g_scaleXParameter] = new IECore::FloatData( scale[0] );
+					manifoldShader->parameters()[g_scaleYParameter] = new IECore::FloatData( scale[1] );
+					const V2f transform = parameterValue( usdTransform2dShader, g_transformParameter, V2f( 0.0f ) );
+					manifoldShader->parameters()[g_offsetXParameter] = new IECore::FloatData( transform[0] );
+					manifoldShader->parameters()[g_offsetYParameter] = new IECore::FloatData( transform[1] );
+				}
+				const InternedString manifoldHandle = network->addShader( handle.string() + "PxrManifold3D", std::move( manifoldShader ) );
+				network->removeConnection( { input, { handle, g_stParameter } } );
+				network->addConnection( { { manifoldHandle, g_resultQParameter }, { handle, g_manifoldQParameter } } );
+				network->addConnection( { { manifoldHandle, g_resultQNParameter }, { handle, g_manifoldQNParameter } } );
+				network->addConnection( { { manifoldHandle, g_resultQradiusParameter }, { handle, g_manifoldQradiusParameter } } );
+				// TODO: Connections from UsdTransform2d to PxrMaifold3D?
+			}
+		}
+
+		//convertUSDToManifold( network, handle, { handle, g_stParameter } );
+
+		replaceUSDShader( network, handle, std::move( imageShader ) );
+	}
+}
+
+// MaterialX volumes
+// =================
+//
+// RenderMan has no OSL closures, so MaterialX VDFs are converted to patterns
+// that pass their coefficients on, and the `volume` node to `PxrVolume`. See
+// `shaders/__renderman/__MaterialXVDF.osl`.
+
+const InternedString g_absorptionParameter( "absorption" );
+const InternedString g_absorptionOutParameter( "absorptionOut" );
+const InternedString g_amountParameter( "amount" );
+const InternedString g_anisotropyParameter( "anisotropy" );
+const InternedString g_anisotropyOutParameter( "anisotropyOut" );
+const InternedString g_bgParameter( "bg" );
+const InternedString g_densityFloatParameter( "densityFloat" );
+const InternedString g_edfParameter( "edf" );
+const InternedString g_fgParameter( "fg" );
+const InternedString g_in1Parameter( "in1" );
+const InternedString g_in2Parameter( "in2" );
+const InternedString g_mixParameter( "mix" );
+const InternedString g_modeParameter( "mode" );
+const InternedString g_multiScatterParameter( "multiScatter" );
+const InternedString g_scatteringParameter( "scattering" );
+const InternedString g_scatteringOutParameter( "scatteringOut" );
+const InternedString g_vdfParameter( "vdf" );
+const InternedString g_weightParameter( "weight" );
+const InternedString g_weightFParameter( "weightF" );
+
+const std::string g_mtlxVDFShader( "__renderman/__MaterialXVDF.oso" );
+const std::string g_mtlxVDFCombineShader( "__renderman/__MaterialXVDFCombine.oso" );
+
+const std::array<InternedString, 3> g_vdfCoefficients = { g_absorptionParameter, g_scatteringParameter, g_anisotropyParameter };
+const std::array<InternedString, 3> g_vdfCoefficientOutputs = { g_absorptionOutParameter, g_scatteringOutParameter, g_anisotropyOutParameter };
+
+InternedString convertMtlxVDF( ShaderNetwork *network, InternedString handle );
+
+// Converts the VDF connected to `input`, and connects its coefficients to the inputs
+// named `<prefix><Coefficient>` (or `<coefficient>` without a prefix) instead.
+void connectMtlxVDF( ShaderNetwork *network, const ShaderNetwork::Parameter &input, const std::string &prefix )
+{
+	const ShaderNetwork::Parameter source = network->input( input );
+	if( !source )
+	{
+		return;
+	}
+	network->removeConnection( { source, input } );
+
+	const InternedString vdf = convertMtlxVDF( network, source.shader );
+	if( vdf.string().empty() )
+	{
+		return;
+	}
+
+	for( size_t i = 0; i < g_vdfCoefficients.size(); ++i )
+	{
+		std::string name = g_vdfCoefficients[i].string();
+		if( !prefix.empty() )
+		{
+			name = prefix + char( toupper( name[0] ) ) + name.substr( 1 );
+		}
+		network->addConnection( { { vdf, g_vdfCoefficientOutputs[i] }, { input.shader, name } } );
+	}
+}
+
+// Replaces a MaterialX VDF node with a pattern that outputs its coefficients, returning
+// its handle, or an empty handle if the VDF isn't supported.
+InternedString convertMtlxVDF( ShaderNetwork *network, InternedString handle )
+{
+	ConstShaderPtr shader = network->getShader( handle );
+	if( shader->getName() == g_mtlxVDFShader || shader->getName() == g_mtlxVDFCombineShader )
+	{
+		// Already converted, for another output connection.
+		return handle;
+	}
+
+	ShaderPtr newShader;
+	if( shader->getName() == "ND_anisotropic_vdf" || shader->getName() == "ND_absorption_vdf" )
+	{
+		newShader = new Shader( g_mtlxVDFShader, "osl:shader" );
+		for( const auto &name : g_vdfCoefficients )
+		{
+			auto it = shader->parameters().find( name );
+			if( it == shader->parameters().end() )
+			{
+				continue;
+			}
+			newShader->parameters()[name] = it->second;
+		}
+		network->setShader( handle, std::move( newShader ) );
+		return handle;
+	}
+
+	std::array<InternedString, 2> inputs;
+	int mode = 0;
+	if( shader->getName() == "ND_mix_vdf" )
+	{
+		inputs = { g_fgParameter, g_bgParameter };
+	}
+	else if( shader->getName() == "ND_add_vdf" )
+	{
+		inputs = { g_in1Parameter, g_in2Parameter };
+		mode = 1;
+	}
+	else if( shader->getName() == "ND_multiply_vdfC" || shader->getName() == "ND_multiply_vdfF" )
+	{
+		inputs = { g_in1Parameter, InternedString() };
+		mode = 2;
+	}
+	else
+	{
+		IECore::msg(
+			IECore::Msg::Warning, "IECoreRenderMan",
+			fmt::format( "MaterialX VDF \"{}\" is not supported in a volume.", shader->getName() )
+		);
+		return InternedString();
+	}
+
+	newShader = new Shader( g_mtlxVDFCombineShader, "osl:shader" );
+	newShader->parameters()[g_modeParameter] = new IntData( mode );
+	if( mode == 0 )
+	{
+		transferUSDParameter( network, handle, shader.get(), g_mixParameter, newShader.get(), g_amountParameter, 0.0f );
+	}
+	else if( mode == 2 )
+	{
+		if( shader->getName() == "ND_multiply_vdfC" )
+		{
+			transferUSDParameter( network, handle, shader.get(), g_in2Parameter, newShader.get(), g_weightParameter, Color3f( 1.0f ) );
+		}
+		else
+		{
+			transferUSDParameter( network, handle, shader.get(), g_in2Parameter, newShader.get(), g_weightFParameter, 1.0f );
+		}
+	}
+	network->setShader( handle, std::move( newShader ) );
+
+	connectMtlxVDF( network, { handle, inputs[0] }, "a" );
+	if( !inputs[1].string().empty() )
+	{
+		connectMtlxVDF( network, { handle, inputs[1] }, "b" );
+	}
+
+	return handle;
+}
+
+// Converts a network whose output is a MaterialX `volume` node to `PxrVolume`.
+void convertMtlxVolume( ShaderNetwork *network )
+{
+	const InternedString handle = network->getOutput().shader;
+	ConstShaderPtr volume = network->outputShader();
+	if( !volume || volume->getName() != "ND_volume" )
+	{
+		return;
+	}
+
+	ShaderPtr parameters = new Shader( "__renderman/__MaterialXVolumeParameters.oso", "osl:shader" );
+	network->setShader( handle, std::move( parameters ) );
+
+	connectMtlxVDF( network, { handle, g_vdfParameter }, "" );
+
+	if( const ShaderNetwork::Parameter edfInput = network->input( { handle, g_edfParameter } ) )
+	{
+		network->removeConnection( { edfInput, { handle, g_edfParameter } } );
+		const Shader *edf = network->getShader( edfInput.shader );
+		if( edf->getName() == "ND_uniform_edf" )
+		{
+			// Transfers the value or connection of `color` to `emission`.
+			ShaderPtr updatedParameters = network->getShader( handle )->copy();
+			if( const ShaderNetwork::Parameter colorInput = network->input( { edfInput.shader, g_colorParameter } ) )
+			{
+				network->addConnection( { colorInput, { handle, g_emissionParameter } } );
+			}
+			else
+			{
+				updatedParameters->parameters()[g_emissionParameter] = new Color3fData( parameterValue( edf, g_colorParameter, Color3f( 1.0f ) ) );
+			}
+			network->setShader( handle, std::move( updatedParameters ) );
+		}
+		else
+		{
+			IECore::msg(
+				IECore::Msg::Warning, "IECoreRenderMan",
+				fmt::format( "MaterialX EDF \"{}\" is not supported in a volume. Only `uniform_edf` is.", edf->getName() )
+			);
+		}
+	}
+
+	ShaderPtr pxrVolume = new Shader( "PxrVolume", "ri:volume" );
+	pxrVolume->parameters()[g_densityFloatParameter] = new FloatData( 1.0f );
+	// MaterialX VDFs describe the medium, which scatters light any number of times.
+	pxrVolume->parameters()[g_multiScatterParameter] = new IntData( 1 );
+	const InternedString pxrVolumeHandle = network->addShader( handle.string() + "PxrVolume", std::move( pxrVolume ) );
+	for( const auto &name : { "densityColor", "diffuseColor", "anisotropy", "emitColor" } )
+	{
+		network->addConnection( { { handle, InternedString( std::string( name ) + "Out" ) }, { pxrVolumeHandle, name } } );
+	}
+	network->setOutput( { pxrVolumeHandle, "" } );
+}
+
+//////////////////////////////////////////////////////////////////////////
+// MaterialX BSDFs to Lama
+//////////////////////////////////////////////////////////////////////////
+
+// RenderMan has no OSL closures, so MaterialX's BSDF, EDF and `surface` nodes are
+// converted to the native Lama shaders. MaterialX defines the Lama nodes as graphs
+// of these same nodes (`libraries/bxdf/lama`), and the conversions below invert
+// those graphs. Constant values are converted here. Connected values are converted
+// by standard MaterialX nodes added to the network, which `convertToOSLNodes()`
+// then compiles like the others. This only happens in the network RenderMan
+// renders : the authored network stays pure MaterialX.
+
+namespace MtlxLama
+{
+
+// MaterialX parameters
+
+const InternedString g_anisotropy( "anisotropy" );
+const InternedString g_base( "base" );
+const InternedString g_bg( "bg" );
+const InternedString g_bsdf( "bsdf" );
+const InternedString g_color( "color" );
+const InternedString g_color0( "color0" );
+const InternedString g_color82( "color82" );
+const InternedString g_color90( "color90" );
+const InternedString g_edf( "edf" );
+const InternedString g_energyCompensation( "energy_compensation" );
+const InternedString g_exponent( "exponent" );
+const InternedString g_extinction( "extinction" );
+const InternedString g_fg( "fg" );
+const InternedString g_high( "high" );
+const InternedString g_in( "in" );
+const InternedString g_in1( "in1" );
+const InternedString g_in2( "in2" );
+const InternedString g_inHigh( "inhigh" );
+const InternedString g_inLow( "inlow" );
+const InternedString g_ior( "ior" );
+const InternedString g_low( "low" );
+const InternedString g_mix( "mix" );
+const InternedString g_normal( "normal" );
+const InternedString g_opacity( "opacity" );
+const InternedString g_out( "out" );
+const InternedString g_outHigh( "outhigh" );
+const InternedString g_outLow( "outlow" );
+const InternedString g_outx( "outx" );
+const InternedString g_radius( "radius" );
+const InternedString g_roughness( "roughness" );
+const InternedString g_scatterMode( "scatter_mode" );
+const InternedString g_thinfilmThickness( "thinfilm_thickness" );
+const InternedString g_thinWalled( "thin_walled" );
+const InternedString g_tint( "tint" );
+const InternedString g_top( "top" );
+const InternedString g_weight( "weight" );
+
+// Lama parameters
+
+const InternedString g_computePresence( "computePresence" );
+const InternedString g_conductorNormal( "conductorNormal" );
+const InternedString g_dielectricNormal( "dielectricNormal" );
+const InternedString g_diffuseColor( "diffuseColor" );
+const InternedString g_diffuseNormal( "diffuseNormal" );
+const InternedString g_emissionColor( "emissionColor" );
+const InternedString g_energyCompensationLama( "energyCompensation" );
+const InternedString g_fresnelMode( "fresnelMode" );
+const InternedString g_genSchlickNormal( "genSchlickNormal" );
+const InternedString g_iorLama( "IOR" );
+const InternedString g_layerMode( "layerMode" );
+const InternedString g_material1( "material1" );
+const InternedString g_material2( "material2" );
+const InternedString g_materialBase( "materialBase" );
+const InternedString g_materialFront( "materialFront" );
+const InternedString g_materialSides( "materialSides" );
+const InternedString g_materialTop( "materialTop" );
+const InternedString g_presence( "presence" );
+const InternedString g_reflectionTint( "reflectionTint" );
+const InternedString g_reflectivity( "reflectivity" );
+const InternedString g_reflectivity90( "reflectivity90" );
+const InternedString g_reflectivityProfile( "reflectivityProfile" );
+const InternedString g_sheenColor( "sheenColor" );
+const InternedString g_sheenNormal( "sheenNormal" );
+const InternedString g_sssAnisotropy( "sssAnisotropy" );
+const InternedString g_sssColor( "sssColor" );
+const InternedString g_sssNormal( "sssNormal" );
+const InternedString g_sssRadius( "sssRadius" );
+const InternedString g_sssUnitLength( "sssUnitLength" );
+const InternedString g_translucentColor( "translucentColor" );
+const InternedString g_translucentNormal( "translucentNormal" );
+const InternedString g_transmissionTint( "transmissionTint" );
+const InternedString g_weight1( "weight1" );
+const InternedString g_weight2( "weight2" );
+
+// `chiang_hair_bsdf` and `LamaHairChiang`.
+const InternedString g_absorptionCoefficient( "absorption_coefficient" );
+const InternedString g_azimuthal( "azimuthal" );
+const InternedString g_azRoughness( "azRoughness" );
+const InternedString g_colorR( "colorR" );
+const InternedString g_colorTT( "colorTT" );
+const InternedString g_colorTintTT( "colorTintTT" );
+const InternedString g_curveDirection( "curve_direction" );
+const InternedString g_cuticleAngle( "cuticle_angle" );
+const InternedString g_hairIOR( "IOR" );
+const InternedString g_longitudinal( "longitudinal" );
+const InternedString g_ltRoughnessR( "ltRoughnessR" );
+const InternedString g_ltRoughnessTT( "ltRoughnessTT" );
+const InternedString g_ltRoughnessTRT( "ltRoughnessTRT" );
+const InternedString g_offset( "offset" );
+const InternedString g_remapColorTT( "remapColorTT" );
+const InternedString g_scaleTT( "scale_TT" );
+const InternedString g_scaleTRT( "scale_TRT" );
+const InternedString g_textureNormal( "textureNormal" );
+const InternedString g_textureTangent( "textureTangent" );
+const InternedString g_tintR( "tint_R" );
+const InternedString g_tintTT( "tint_TT" );
+const InternedString g_tintTRT( "tint_TRT" );
+const InternedString g_hairRoughness[3] = { "roughness_R", "roughness_TT", "roughness_TRT" };
+const V2f g_hairRoughnessDefaults[3] = { V2f( 0.1f ), V2f( 0.05f ), V2f( 0.2f ) };
+
+// MaterialX's `chiang_hair_bsdf` takes, for each lobe, the longitudinal variance and the
+// azimuthal scale, which `chiang_hair_roughness` computes from the artist-facing
+// roughnesses with these functions (Chiang et al. 2016, equations 7 and 8). Lama takes
+// the artist-facing roughnesses.
+
+float hairLongitudinalVariance( float roughness )
+{
+	roughness = std::clamp( roughness, 0.001f, 1.0f );
+	const float x = 0.726f * roughness + 0.812f * roughness * roughness + 3.7f * std::pow( roughness, 20.0f );
+	return x * x;
+}
+
+float hairAzimuthalScale( float roughness )
+{
+	roughness = std::clamp( roughness, 0.001f, 1.0f );
+	return 0.265f * roughness + 1.194f * roughness * roughness + 5.372f * std::pow( roughness, 22.0f );
+}
+
+// Inverts one of the two functions above, which increase monotonically over [0.001, 1].
+template<typename F>
+float hairRoughnessFrom( F mapping, float value )
+{
+	float low = 0.001f;
+	float high = 1.0f;
+	if( value <= mapping( low ) )
+	{
+		return low;
+	}
+	if( value >= mapping( high ) )
+	{
+		return high;
+	}
+	for( int i = 0; i < 40; ++i )
+	{
+		const float middle = 0.5f * ( low + high );
+		( mapping( middle ) < value ? low : high ) = middle;
+	}
+	return 0.5f * ( low + high );
+}
+
+// The factor in `chiang_hair_absorption_from_color` (Chiang et al. 2016, equation 9),
+// which gives the absorption for a colour C as ( log( C ) / factor )².
+float hairColorFactor( float azimuthalRoughness )
+{
+	const float b = azimuthalRoughness;
+	const float b2 = b * b;
+	const float b4 = b2 * b2;
+	return 5.969f - 0.215f * b + 2.532f * b2 - 10.73f * b2 * b + 5.574f * b4 + 0.245f * b4 * b;
+}
+
+// The MaterialX nodes converted to Lama.
+const std::unordered_set<std::string> g_closureNodes = {
+	"ND_oren_nayar_diffuse_bsdf",
+	"ND_dielectric_bsdf",
+	"ND_conductor_bsdf",
+	"ND_sheen_bsdf",
+	"ND_generalized_schlick_bsdf",
+	"ND_subsurface_bsdf",
+	"ND_translucent_bsdf",
+	"ND_chiang_hair_bsdf",
+	"ND_uniform_edf",
+	"ND_layer_bsdf",
+	"ND_mix_bsdf",
+	"ND_mix_edf",
+	"ND_add_bsdf",
+	"ND_add_edf",
+	"ND_multiply_bsdfF",
+	"ND_multiply_bsdfC",
+	"ND_multiply_edfF",
+	"ND_multiply_edfC",
+	"ND_surface",
+};
+
+// The parameters of `g_closureNodes` that take a BSDF or EDF.
+const std::unordered_set<InternedString> g_closureParameters = {
+	g_bsdf, g_edf, g_top, g_base, g_fg, g_bg, g_in1, g_in2
+};
+
+bool isClosureNode( const Shader *shader )
+{
+	return g_closureNodes.count( shader->getName() );
+}
+
+// MaterialX `boolean` values arrive as BoolData, or IntData from USD.
+bool boolValue( const Shader *shader, InternedString name, bool defaultValue )
+{
+	const Data *data = shader->parametersData()->member<Data>( name );
+	if( !data )
+	{
+		return defaultValue;
+	}
+	switch( data->typeId() )
+	{
+		case BoolDataTypeId :
+			return static_cast<const BoolData *>( data )->readable();
+		case IntDataTypeId :
+			return static_cast<const IntData *>( data )->readable();
+		default :
+			return defaultValue;
+	}
+}
+
+std::string stringValue( const Shader *shader, InternedString name, const std::string &defaultValue )
+{
+	if( auto d = shader->parametersData()->member<StringData>( name ) )
+	{
+		return d->readable();
+	}
+	if( auto d = shader->parametersData()->member<InternedStringData>( name ) )
+	{
+		return d->readable().string();
+	}
+	return defaultValue;
+}
+
+// How a MaterialX value becomes a Lama one.
+enum class Conversion
+{
+	// Microfacet `vector2` roughness (alpha) to Lama roughness : alpha = roughness².
+	Microfacet,
+	// Oren-Nayar sigma to Lama roughness : sigma = roughness² / 2, clamped
+	// to Lama's maximum of 1.
+	OrenNayar,
+	// Sheen roughness to Lama roughness : sheen = ( 0.1 + 0.9 * roughness )².
+	Sheen,
+	// `generalized_schlick` exponent to Lama `reflectivityProfile`.
+	Reciprocal,
+};
+
+float convertValue( Conversion conversion, float value )
+{
+	switch( conversion )
+	{
+		case Conversion::Microfacet :
+			return std::sqrt( std::max( value, 0.0f ) );
+		case Conversion::OrenNayar :
+			return std::min( std::sqrt( std::max( 2.0f * value, 0.0f ) ), 1.0f );
+		case Conversion::Sheen :
+			return std::clamp( ( std::sqrt( std::max( value, 0.0f ) ) - 0.1f ) / 0.9f, 0.0f, 1.0f );
+		case Conversion::Reciprocal :
+			return value != 0.0f ? 1.0f / value : 0.0f;
+	}
+	return value;
+}
+
+// Adds a dielectric that passes all light through : the Lama equivalent of
+// nothing, in the top of a layer.
+ShaderNetwork::Parameter addClearDielectric( ShaderNetwork *network, InternedString handle )
+{
+	ShaderPtr clear = new Shader( "LamaDielectric", "ri:surface" );
+	clear->parameters()[g_fresnelMode] = new IntData( 1 );
+	clear->parameters()[g_iorLama] = new FloatData( 1.0f );
+	clear->parameters()[g_roughness] = new FloatData( 0.0f );
+	return { network->addShader( handle.string() + "Clear", std::move( clear ) ), g_out };
+}
+
+// Converts one MaterialX node to one Lama shader, at the same handle. Every input
+// connection is taken off the node first, and the converted ones are added back
+// under their Lama names, so no MaterialX-only connection is left behind.
+class Converter
+{
+
+	public :
+
+		Converter( ShaderNetwork *network, InternedString handle, const std::string &lamaName )
+			:	m_network( network ), m_handle( handle ), m_mtlx( network->getShader( handle ) ),
+				m_lama( new Shader( lamaName, "ri:surface" ) )
+		{
+			const ShaderNetwork::ConnectionRange range = network->inputConnections( handle );
+			const std::vector<ShaderNetwork::Connection> connections( range.begin(), range.end() );
+			for( const auto &c : connections )
+			{
+				m_inputs[c.destination.name] = c.source;
+				network->removeConnection( c );
+			}
+		}
+
+		const Shader *mtlx() const
+		{
+			return m_mtlx.get();
+		}
+
+		ShaderNetwork::Parameter input( InternedString mtlxName ) const
+		{
+			auto it = m_inputs.find( mtlxName );
+			return it != m_inputs.end() ? it->second : ShaderNetwork::Parameter();
+		}
+
+		template<typename T>
+		void value( InternedString lamaName, const T &v )
+		{
+			m_lama->parameters()[lamaName] = new typename DataTraits<T>::DataType( v );
+		}
+
+		// Connects the input of `mtlxName`, if there is one, to `lamaName`.
+		bool connect( InternedString mtlxName, InternedString lamaName )
+		{
+			if( const ShaderNetwork::Parameter source = input( mtlxName ) )
+			{
+				m_network->addConnection( { source, { m_handle, lamaName } } );
+				return true;
+			}
+			return false;
+		}
+
+		// As `connect()`, for BSDF and EDF inputs. A node with no Lama equivalent
+		// is left out with a warning, rather than failing the whole network.
+		bool connectClosure( InternedString mtlxName, InternedString lamaName )
+		{
+			const ShaderNetwork::Parameter source = input( mtlxName );
+			if( !source )
+			{
+				return false;
+			}
+			const Shader *sourceShader = m_network->getShader( source.shader );
+			if( !isClosureNode( sourceShader ) && !boost::starts_with( sourceShader->getName(), "Lama" ) )
+			{
+				IECore::msg(
+					IECore::Msg::Warning, "IECoreRenderMan",
+					fmt::format(
+						"MaterialX node `{}` ({}) has no Lama equivalent in RenderMan, and is left out of `{}`",
+						source.shader.string(), sourceShader->getName(), m_handle.string()
+					)
+				);
+				return false;
+			}
+			m_network->addConnection( { source, { m_handle, lamaName } } );
+			return true;
+		}
+
+		// Transfers a value or connection unchanged.
+		template<typename T>
+		void transfer( InternedString mtlxName, InternedString lamaName, const T &defaultValue )
+		{
+			value( lamaName, parameterValue( m_mtlx.get(), mtlxName, defaultValue ) );
+			connect( mtlxName, lamaName );
+		}
+
+		// Transfers a `float` value or connection, converting it.
+		void transfer( InternedString mtlxName, InternedString lamaName, float defaultValue, Conversion conversion )
+		{
+			value( lamaName, convertValue( conversion, parameterValue( m_mtlx.get(), mtlxName, defaultValue ) ) );
+			if( const ShaderNetwork::Parameter source = input( mtlxName ) )
+			{
+				m_network->addConnection( { convertedInput( source, conversion ), { m_handle, lamaName } } );
+			}
+		}
+
+		// Transfers a microfacet `vector2` roughness. Lama roughness is isotropic, and
+		// takes the roughness along the tangent.
+		void transferMicrofacetRoughness( InternedString lamaName )
+		{
+			const V2f alpha = parameterValue( m_mtlx.get(), g_roughness, V2f( 0.05f ) );
+			value( lamaName, convertValue( Conversion::Microfacet, alpha.x ) );
+			if( const ShaderNetwork::Parameter source = input( g_roughness ) )
+			{
+				const InternedString separate = addNode( "Separate", "ND_separate2_vector2" );
+				m_network->addConnection( { source, { separate, g_in } } );
+				m_network->addConnection( { convertedInput( { separate, g_outx }, Conversion::Microfacet ), { m_handle, lamaName } } );
+			}
+			else if( alpha.x != alpha.y )
+			{
+				IECore::msg(
+					IECore::Msg::Warning, "IECoreRenderMan",
+					fmt::format( "Anisotropic roughness of MaterialX node `{}` is not supported in RenderMan", m_handle.string() )
+				);
+			}
+		}
+
+		void transferNormal( InternedString lamaName )
+		{
+			// Unconnected, the MaterialX normal is the shading normal, which is
+			// also Lama's default.
+			connect( g_normal, lamaName );
+		}
+
+		// Sets the Lama reflection and transmission tints from MaterialX's
+		// `tint` and `scatter_mode`. A reflection-only node in the top of a
+		// layer passes the light it doesn't reflect on to the base, as
+		// MaterialX does. Elsewhere that light is lost.
+		void transferTints( bool inLayerTop )
+		{
+			const std::string scatterMode = stringValue( m_mtlx.get(), g_scatterMode, "R" );
+			const bool reflection = scatterMode.find( 'R' ) != std::string::npos;
+			const bool transmission = scatterMode.find( 'T' ) != std::string::npos;
+			const Color3f tint = parameterValue( m_mtlx.get(), g_tint, Color3f( 1.0f ) );
+
+			value( g_reflectionTint, reflection ? tint : Color3f( 0.0f ) );
+			if( reflection )
+			{
+				connect( g_tint, g_reflectionTint );
+			}
+
+			if( transmission )
+			{
+				value( g_transmissionTint, tint );
+				connect( g_tint, g_transmissionTint );
+			}
+			else
+			{
+				value( g_transmissionTint, Color3f( inLayerTop ? 1.0f : 0.0f ) );
+			}
+		}
+
+		// Converts `chiang_hair_bsdf` to `LamaHairChiang`, the same model (Chiang et al. 2016)
+		// with artist-facing parameters.
+		void transferHair()
+		{
+			// Lama takes a longitudinal roughness per lobe, and one azimuthal roughness.
+			const std::array<V2f, 3> roughness = hairRoughness();
+			const InternedString longitudinal[3] = { g_ltRoughnessR, g_ltRoughnessTT, g_ltRoughnessTRT };
+			for( int i = 0; i < 3; ++i )
+			{
+				value( longitudinal[i], hairRoughnessFrom( hairLongitudinalVariance, roughness[i].x ) );
+			}
+			const float azimuthal = hairRoughnessFrom( hairAzimuthalScale, roughness[0].y );
+			value( g_azRoughness, azimuthal );
+			if( !equalWithRelError( roughness[1].y, roughness[0].y, 1e-3f ) || !equalWithRelError( roughness[2].y, roughness[0].y, 1e-3f ) )
+			{
+				warning( "Separate azimuthal roughness for the TT and TRT lobes" );
+			}
+
+			// Lama has one tint for the TT, TRT and TRRT lobes, which MaterialX gives as
+			// `tint_TT` (TT) and `tint_TRT` (TRT and TRRT).
+			transfer( g_tintR, g_colorR, Color3f( 1.0f ) );
+			transfer( g_tintTT, g_colorTintTT, Color3f( 1.0f ) );
+			if(
+				input( g_tintTRT ) != input( g_tintTT ) ||
+				parameterValue( m_mtlx.get(), g_tintTRT, Color3f( 1.0f ) ) != parameterValue( m_mtlx.get(), g_tintTT, Color3f( 1.0f ) )
+			)
+			{
+				warning( "`tint_TRT` other than `tint_TT`" );
+			}
+
+			// Lama takes the hair colour instead of the absorption, and remaps it to the absorption
+			// as `chiang_hair_absorption_from_color` does. The colour giving an absorption is
+			// exp( -sqrt( absorption ) * factor ).
+			value( g_remapColorTT, 1 );
+			const float factor = hairColorFactor( azimuthal );
+			const V3f absorption = parameterValue( m_mtlx.get(), g_absorptionCoefficient, V3f( 0.0f ) );
+			Color3f color;
+			for( int i = 0; i < 3; ++i )
+			{
+				color[i] = std::exp( -std::sqrt( std::max( absorption[i], 0.0f ) ) * factor );
+			}
+			value( g_colorTT, color );
+			if( const ShaderNetwork::Parameter source = input( g_absorptionCoefficient ) )
+			{
+				const InternedString sqrt = addNode( "AbsorptionSqrt", "ND_sqrt_vector3" );
+				m_network->addConnection( { source, { sqrt, g_in } } );
+				const InternedString multiply = addNode( "AbsorptionMultiply", "ND_multiply_vector3FA", { { g_in2, new FloatData( -factor ) } } );
+				m_network->addConnection( { { sqrt, g_out }, { multiply, g_in1 } } );
+				const InternedString exp = addNode( "AbsorptionExp", "ND_exp_vector3" );
+				m_network->addConnection( { { multiply, g_out }, { exp, g_in } } );
+				const InternedString convert = addNode( "AbsorptionColor", "ND_convert_vector3_color3" );
+				m_network->addConnection( { { exp, g_out }, { convert, g_in } } );
+				m_network->addConnection( { { convert, g_out }, { m_handle, g_colorTT } } );
+			}
+
+			transfer( g_ior, g_hairIOR, 1.55f );
+
+			// MaterialX maps `cuticle_angle` from [0, 1] to a tilt of [-90, 90] degrees.
+			// Lama tilts the other way : its default of -3 degrees is the physical tilt
+			// that Cycles, following Chiang et al. as MaterialX does, gives as +2. Lama
+			// limits the tilt to 10 degrees either way.
+			const float offset = 90.0f - parameterValue( m_mtlx.get(), g_cuticleAngle, 0.5f ) * 180.0f;
+			value( g_offset, std::clamp( offset, -10.0f, 10.0f ) );
+			if( std::abs( offset ) > 10.0f )
+			{
+				warning( "A `cuticle_angle` outside [0.444, 0.556] (a tilt over 10 degrees)" );
+			}
+			if( input( g_cuticleAngle ) )
+			{
+				warning( "An input to `cuticle_angle`" );
+			}
+
+			connect( g_normal, g_textureNormal );
+			connect( g_curveDirection, g_textureTangent );
+		}
+
+		void warnUnsupported( InternedString mtlxName, float defaultValue )
+		{
+			if( input( mtlxName ) || parameterValue( m_mtlx.get(), mtlxName, defaultValue ) != defaultValue )
+			{
+				IECore::msg(
+					IECore::Msg::Warning, "IECoreRenderMan",
+					fmt::format( "`{}` of MaterialX node `{}` is not supported in RenderMan", mtlxName.string(), m_handle.string() )
+				);
+			}
+		}
+
+		// Replaces the MaterialX node with the Lama shader, and scales it by
+		// `weight` (MaterialX's BSDF and EDF weight) where that isn't 1.
+		//
+		// MaterialX passes what a layer's top doesn't reflect on to the base. Lama
+		// does too for a top scaled by a constant `LamaAdd` weight, but not for a
+		// connected one : RenderMan 27.3 then attenuates the base by the weight
+		// itself, as if the top were opaque, which turned NVIDIA's Lion almost
+		// black. In a layer top, the node is mixed with a clear dielectric (IOR 1)
+		// instead. That passes all light on, so the base receives
+		// 1 - weight * albedo, as in MaterialX, connected or not.
+		void finish( bool inLayerTop, bool hasWeight = true )
+		{
+			const ShaderNetwork::Parameter weightInput = hasWeight ? input( g_weight ) : ShaderNetwork::Parameter();
+			const float weight = hasWeight ? parameterValue( m_mtlx.get(), g_weight, 1.0f ) : 1.0f;
+
+			m_network->setShader( m_handle, std::move( m_lama ) );
+
+			if( !weightInput && weight == 1.0f )
+			{
+				return;
+			}
+
+			ShaderPtr weighted;
+			InternedString materialParameter;
+			InternedString weightParameter;
+			if( inLayerTop )
+			{
+				weighted = new Shader( "LamaMix", "ri:surface" );
+				weighted->parameters()[g_mix] = new FloatData( weight );
+				materialParameter = g_material2;
+				weightParameter = g_mix;
+			}
+			else
+			{
+				weighted = new Shader( "LamaAdd", "ri:surface" );
+				weighted->parameters()[g_weight1] = new FloatData( weight );
+				weighted->parameters()[g_weight2] = new FloatData( 0.0f );
+				materialParameter = g_material1;
+				weightParameter = g_weight1;
+			}
+			const InternedString weightedHandle = m_network->addShader( m_handle.string() + "Weight", std::move( weighted ) );
+
+			const ShaderNetwork::ConnectionRange range = m_network->outputConnections( m_handle );
+			const std::vector<ShaderNetwork::Connection> outputs( range.begin(), range.end() );
+			for( const auto &c : outputs )
+			{
+				m_network->removeConnection( c );
+				m_network->addConnection( { { weightedHandle, c.source.name }, c.destination } );
+			}
+			if( m_network->getOutput().shader == m_handle )
+			{
+				m_network->setOutput( { weightedHandle, InternedString() } );
+			}
+
+			m_network->addConnection( { { m_handle, g_out }, { weightedHandle, materialParameter } } );
+			if( weightInput )
+			{
+				m_network->addConnection( { weightInput, { weightedHandle, weightParameter } } );
+			}
+
+			if( inLayerTop )
+			{
+				m_network->addConnection( { addClearDielectric( m_network, m_handle ), { weightedHandle, g_material1 } } );
+			}
+		}
+
+	private :
+
+		void warning( const std::string &what ) const
+		{
+			IECore::msg(
+				IECore::Msg::Warning, "IECoreRenderMan",
+				fmt::format( "{} of MaterialX node `{}` is not supported in RenderMan", what, m_handle.string() )
+			);
+		}
+
+		// Returns the ( variance, scale ) roughness of each lobe of a `chiang_hair_bsdf`. An
+		// input is supported from a `chiang_hair_roughness` with constant inputs, which is
+		// evaluated here. Other inputs are left out with a warning.
+		std::array<V2f, 3> hairRoughness() const
+		{
+			std::array<V2f, 3> result;
+			for( int i = 0; i < 3; ++i )
+			{
+				result[i] = parameterValue( m_mtlx.get(), g_hairRoughness[i], g_hairRoughnessDefaults[i] );
+				const ShaderNetwork::Parameter source = input( g_hairRoughness[i] );
+				if( !source )
+				{
+					continue;
+				}
+
+				const Shader *sourceShader = m_network->getShader( source.shader );
+				const ShaderNetwork::ConnectionRange sourceInputs = m_network->inputConnections( source.shader );
+				if( sourceShader->getName() != "ND_chiang_hair_roughness" || sourceInputs.begin() != sourceInputs.end() )
+				{
+					warning( fmt::format( "An input to `{}` other than `chiang_hair_roughness` with constant inputs", g_hairRoughness[i].string() ) );
+					continue;
+				}
+
+				float scale = 1.0f;
+				if( source.name == g_hairRoughness[1] )
+				{
+					scale = parameterValue( sourceShader, g_scaleTT, 0.5f );
+				}
+				else if( source.name == g_hairRoughness[2] )
+				{
+					scale = parameterValue( sourceShader, g_scaleTRT, 2.0f );
+				}
+				result[i] = V2f(
+					hairLongitudinalVariance( parameterValue( sourceShader, g_longitudinal, 0.1f ) ) * scale * scale,
+					hairAzimuthalScale( parameterValue( sourceShader, g_azimuthal, 0.2f ) )
+				);
+			}
+			return result;
+		}
+
+		InternedString addNode( const std::string &suffix, const std::string &name, const CompoundDataMap &parameters = {} )
+		{
+			return m_network->addShader( m_handle.string() + suffix, new Shader( name, "osl:shader", parameters ) );
+		}
+
+		// Returns an output giving `source` converted by `conversion`, made from
+		// standard MaterialX nodes.
+		ShaderNetwork::Parameter convertedInput( const ShaderNetwork::Parameter &source, Conversion conversion )
+		{
+			switch( conversion )
+			{
+				case Conversion::Microfacet :
+				{
+					const InternedString sqrt = addNode( "Sqrt", "ND_sqrt_float" );
+					m_network->addConnection( { source, { sqrt, g_in } } );
+					return { sqrt, g_out };
+				}
+				case Conversion::OrenNayar :
+				{
+					const InternedString multiply = addNode( "Multiply", "ND_multiply_float", { { g_in2, new FloatData( 2.0f ) } } );
+					m_network->addConnection( { source, { multiply, g_in1 } } );
+					const InternedString sqrt = addNode( "Sqrt", "ND_sqrt_float" );
+					m_network->addConnection( { { multiply, g_out }, { sqrt, g_in } } );
+					const InternedString clamp = addNode( "Clamp", "ND_clamp_float", { { g_low, new FloatData( 0.0f ) }, { g_high, new FloatData( 1.0f ) } } );
+					m_network->addConnection( { { sqrt, g_out }, { clamp, g_in } } );
+					return { clamp, g_out };
+				}
+				case Conversion::Sheen :
+				{
+					const InternedString sqrt = addNode( "Sqrt", "ND_sqrt_float" );
+					m_network->addConnection( { source, { sqrt, g_in } } );
+					const InternedString remap = addNode(
+						"Remap", "ND_remap_float",
+						{
+							{ g_inLow, new FloatData( 0.1f ) }, { g_inHigh, new FloatData( 1.0f ) },
+							{ g_outLow, new FloatData( 0.0f ) }, { g_outHigh, new FloatData( 1.0f ) }
+						}
+					);
+					m_network->addConnection( { { sqrt, g_out }, { remap, g_in } } );
+					const InternedString clamp = addNode( "Clamp", "ND_clamp_float", { { g_low, new FloatData( 0.0f ) }, { g_high, new FloatData( 1.0f ) } } );
+					m_network->addConnection( { { remap, g_out }, { clamp, g_in } } );
+					return { clamp, g_out };
+				}
+				case Conversion::Reciprocal :
+				{
+					const InternedString divide = addNode( "Divide", "ND_divide_float", { { g_in1, new FloatData( 1.0f ) } } );
+					m_network->addConnection( { source, { divide, g_in2 } } );
+					return { divide, g_out };
+				}
+			}
+			return source;
+		}
+
+		ShaderNetwork *m_network;
+		const InternedString m_handle;
+		const ConstShaderPtr m_mtlx;
+		ShaderPtr m_lama;
+		std::unordered_map<InternedString, ShaderNetwork::Parameter> m_inputs;
+
+};
+
+void convertClosure( ShaderNetwork *network, InternedString handle, bool inLayerTop )
+{
+	const std::string &name = network->getShader( handle )->getName();
+
+	if( name == "ND_oren_nayar_diffuse_bsdf" )
+	{
+		Converter c( network, handle, "LamaDiffuse" );
+		c.transfer( g_color, g_diffuseColor, Color3f( 0.18f ) );
+		c.transfer( g_roughness, g_roughness, 0.0f, Conversion::OrenNayar );
+		c.transferNormal( g_diffuseNormal );
+		c.value( g_energyCompensationLama, boolValue( c.mtlx(), g_energyCompensation, false ) ? 1.0f : 0.0f );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_dielectric_bsdf" )
+	{
+		Converter c( network, handle, "LamaDielectric" );
+		c.value( g_fresnelMode, 1 );
+		c.transfer( g_ior, g_iorLama, 1.5f );
+		c.transferMicrofacetRoughness( g_roughness );
+		c.transferNormal( g_dielectricNormal );
+		c.transferTints( inLayerTop );
+		c.warnUnsupported( g_thinfilmThickness, 0.0f );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_conductor_bsdf" )
+	{
+		Converter c( network, handle, "LamaConductor" );
+		c.value( g_fresnelMode, 1 );
+		c.transfer( g_ior, g_iorLama, Color3f( 0.183f, 0.421f, 1.373f ) );
+		c.transfer( g_extinction, g_extinction, Color3f( 3.424f, 2.346f, 1.770f ) );
+		c.transferMicrofacetRoughness( g_roughness );
+		c.transferNormal( g_conductorNormal );
+		c.warnUnsupported( g_thinfilmThickness, 0.0f );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_sheen_bsdf" )
+	{
+		Converter c( network, handle, "LamaSheen" );
+		c.transfer( g_color, g_sheenColor, Color3f( 1.0f ) );
+		c.transfer( g_roughness, g_roughness, 0.3f, Conversion::Sheen );
+		c.transferNormal( g_sheenNormal );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_generalized_schlick_bsdf" )
+	{
+		Converter c( network, handle, "LamaGeneralizedSchlick" );
+		c.value( g_fresnelMode, 0 );
+		c.transfer( g_color0, g_reflectivity, Color3f( 1.0f ) );
+		c.transfer( g_color90, g_reflectivity90, Color3f( 1.0f ) );
+		c.transfer( g_exponent, g_reflectivityProfile, 5.0f, Conversion::Reciprocal );
+		c.transferMicrofacetRoughness( g_roughness );
+		c.transferNormal( g_genSchlickNormal );
+		c.transferTints( inLayerTop );
+		if( c.input( g_color82 ) || parameterValue( c.mtlx(), g_color82, Color3f( 1.0f ) ) != Color3f( 1.0f ) )
+		{
+			IECore::msg(
+				IECore::Msg::Warning, "IECoreRenderMan",
+				fmt::format( "`color82` of MaterialX node `{}` is not supported in RenderMan", handle.string() )
+			);
+		}
+		c.warnUnsupported( g_thinfilmThickness, 0.0f );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_subsurface_bsdf" )
+	{
+		Converter c( network, handle, "LamaSSS" );
+		c.transfer( g_color, g_sssColor, Color3f( 0.18f ) );
+		// MaterialX gives the radius in scene units. Lama gives it in millimetres,
+		// converted to scene units by `sssUnitLength`.
+		c.transfer( g_radius, g_sssRadius, Color3f( 1.0f ) );
+		c.value( g_sssUnitLength, 1.0f );
+		c.transfer( g_anisotropy, g_sssAnisotropy, 0.0f );
+		c.transferNormal( g_sssNormal );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_translucent_bsdf" )
+	{
+		Converter c( network, handle, "LamaTranslucent" );
+		c.transfer( g_color, g_translucentColor, Color3f( 1.0f ) );
+		c.transferNormal( g_translucentNormal );
+		c.finish( inLayerTop );
+	}
+	else if( name == "ND_chiang_hair_bsdf" )
+	{
+		Converter c( network, handle, "LamaHairChiang" );
+		c.transferHair();
+		c.finish( inLayerTop, /* hasWeight = */ false );
+	}
+	else if( name == "ND_uniform_edf" )
+	{
+		Converter c( network, handle, "LamaEmission" );
+		c.transfer( g_color, g_emissionColor, Color3f( 1.0f ) );
+		c.finish( inLayerTop, /* hasWeight = */ false );
+	}
+	else if( name == "ND_layer_bsdf" )
+	{
+		Converter c( network, handle, "LamaLayer" );
+		c.connectClosure( g_top, g_materialTop );
+		c.connectClosure( g_base, g_materialBase );
+		// "Fresnel Blend" : the base is attenuated by what the top transmits,
+		// as in MaterialX.
+		c.value( g_layerMode, 3 );
+		c.finish( inLayerTop, false );
+	}
+	else if( name == "ND_mix_bsdf" || name == "ND_mix_edf" )
+	{
+		Converter c( network, handle, "LamaMix" );
+		c.connectClosure( g_bg, g_material1 );
+		c.connectClosure( g_fg, g_material2 );
+		c.transfer( g_mix, g_mix, 0.0f );
+		c.finish( inLayerTop, false );
+	}
+	else if( name == "ND_add_bsdf" || name == "ND_add_edf" )
+	{
+		Converter c( network, handle, "LamaAdd" );
+		c.connectClosure( g_in1, g_material1 );
+		c.connectClosure( g_in2, g_material2 );
+		c.value( g_weight1, 1.0f );
+		c.value( g_weight2, 1.0f );
+		c.finish( inLayerTop, false );
+	}
+	else if( name == "ND_multiply_bsdfF" || name == "ND_multiply_edfF" )
+	{
+		// A weight, converted as in `Converter::finish()`.
+		if( inLayerTop )
+		{
+			Converter c( network, handle, "LamaMix" );
+			c.connectClosure( g_in1, g_material2 );
+			c.transfer( g_in2, g_mix, 1.0f );
+			network->addConnection( { addClearDielectric( network, handle ), { handle, g_material1 } } );
+			c.finish( inLayerTop, false );
+		}
+		else
+		{
+			Converter c( network, handle, "LamaAdd" );
+			c.connectClosure( g_in1, g_material1 );
+			c.transfer( g_in2, g_weight1, 1.0f );
+			c.value( g_weight2, 0.0f );
+			c.finish( inLayerTop, false );
+		}
+	}
+	else if( name == "ND_multiply_bsdfC" || name == "ND_multiply_edfC" )
+	{
+		// Lama weights are floats, so a colour weight is reduced to its average.
+		Converter c( network, handle, "LamaAdd" );
+		c.connectClosure( g_in1, g_material1 );
+		const Color3f weight = parameterValue( c.mtlx(), g_in2, Color3f( 1.0f ) );
+		c.value( g_weight1, ( weight[0] + weight[1] + weight[2] ) / 3.0f );
+		c.value( g_weight2, 0.0f );
+		IECore::msg(
+			IECore::Msg::Warning, "IECoreRenderMan",
+			fmt::format(
+				"Colour weight of MaterialX node `{}` is not supported in RenderMan, and is {}",
+				handle.string(), c.input( g_in2 ) ? "ignored" : "averaged"
+			)
+		);
+		c.finish( inLayerTop, false );
+	}
+	else if( name == "ND_surface" )
+	{
+		Converter c( network, handle, "LamaSurface" );
+		if( c.input( g_bsdf ) && c.input( g_edf ) )
+		{
+			// Lama emission is a BxDF like the others, added to the surface.
+			ShaderPtr add = new Shader( "LamaAdd", "ri:surface" );
+			add->parameters()[g_weight1] = new FloatData( 1.0f );
+			add->parameters()[g_weight2] = new FloatData( 1.0f );
+			const InternedString addHandle = network->addShader( handle.string() + "Emission", std::move( add ) );
+			network->addConnection( { c.input( g_bsdf ), { addHandle, g_material1 } } );
+			network->addConnection( { c.input( g_edf ), { addHandle, g_material2 } } );
+			network->addConnection( { { addHandle, g_out }, { handle, g_materialFront } } );
+		}
+		else if( !c.connectClosure( g_bsdf, g_materialFront ) )
+		{
+			c.connectClosure( g_edf, g_materialFront );
+		}
+
+		c.transfer( g_opacity, g_presence, 1.0f );
+		c.value( g_computePresence, c.input( g_opacity ) || parameterValue( c.mtlx(), g_opacity, 1.0f ) != 1.0f ? 1 : 0 );
+		if( boolValue( c.mtlx(), g_thinWalled, false ) )
+		{
+			c.value( g_materialSides, 2 );
+		}
+		c.finish( inLayerTop, false );
+	}
+}
+
+void collectClosures( const ShaderNetwork *network, InternedString handle, bool inLayerTop, std::unordered_map<InternedString, bool> &closures )
+{
+	auto [it, inserted] = closures.insert( { handle, inLayerTop } );
+	if( !inserted )
+	{
+		if( it->second || !inLayerTop )
+		{
+			return;
+		}
+		it->second = true;
+	}
+
+	const bool isLayer = network->getShader( handle )->getName() == "ND_layer_bsdf";
+	for( const auto &c : network->inputConnections( handle ) )
+	{
+		if( g_closureParameters.count( c.destination.name ) && isClosureNode( network->getShader( c.source.shader ) ) )
+		{
+			collectClosures( network, c.source.shader, inLayerTop || ( isLayer && c.destination.name == g_top ), closures );
+		}
+	}
+}
+
+} // namespace MtlxLama
+
+void convertMtlxClosures( ShaderNetwork *network )
+{
+	const ShaderNetwork::Parameter output = network->getOutput();
+	if( !output || !MtlxLama::isClosureNode( network->getShader( output.shader ) ) )
+	{
+		return;
+	}
+
+	std::unordered_map<InternedString, bool> closures;
+	MtlxLama::collectClosures( network, output.shader, false, closures );
+	for( const auto &[handle, inLayerTop] : closures )
+	{
+		MtlxLama::convertClosure( network, handle, inLayerTop );
+	}
+}
+
+// `open_pbr_surface`
+// ==================
+//
+// RenderMan has no OpenPBR shader, and the MaterialX implementation is a
+// graph of closures, which RenderMan's OSL can't run. MaterialX's own
+// translation node, `open_pbr_surface_to_standard_surface`, computes the
+// Standard Surface inputs from the OpenPBR ones, so the surface is rendered
+// as a `standard_surface`, which `convertUSDShaders()` converts to `PxrSurface`.
+// The translation node takes the OpenPBR inputs and connections, and is
+// compiled to OSL like any other MaterialX node.
+
+const InternedString g_openPBRSurfaceShader( "ND_open_pbr_surface_surfaceshader" );
+const InternedString g_openPBRToStandardSurfaceShader( "ND_open_pbr_surface_to_standard_surface" );
+const InternedString g_mtlxStandardSurfaceShader( "ND_standard_surface_surfaceshader" );
+
+// The Standard Surface inputs computed by the translation node, from outputs
+// named with an `_out` suffix. All of them except `transmission_dispersion`,
+// which the `standard_surface` conversion doesn't support.
+const std::array<const char *, 34> g_openPBRTranslatedInputs = {
+	"base", "base_color", "diffuse_roughness", "metalness",
+	"specular", "specular_color", "specular_roughness", "specular_IOR", "specular_anisotropy",
+	"transmission", "transmission_color", "transmission_depth", "transmission_scatter",
+	"transmission_scatter_anisotropy",
+	"subsurface", "subsurface_color", "subsurface_radius", "subsurface_scale", "subsurface_anisotropy",
+	"sheen", "sheen_color", "sheen_roughness",
+	"coat", "coat_color", "coat_roughness", "coat_anisotropy", "coat_IOR", "coat_affect_roughness",
+	"thin_film_thickness", "thin_film_IOR",
+	"emission", "emission_color", "opacity", "thin_walled"
+};
+
+// OpenPBR inputs that the translation node doesn't take. The geometry inputs
+// go to the Standard Surface inputs named here, the others are dropped, as
+// Standard Surface has nothing for them.
+const std::unordered_map<InternedString, InternedString> g_openPBRUntranslatedInputs = {
+	{ "geometry_normal", "normal" },
+	{ "geometry_coat_normal", "coat_normal" },
+	{ "geometry_tangent", "tangent" },
+	{ "geometry_coat_tangent", InternedString() },
+	{ "transmission_dispersion_abbe_number", InternedString() }
+};
+
+void convertMtlxOpenPBR( ShaderNetwork *network )
+{
+	vector<InternedString> handles;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( shader->getName() == g_openPBRSurfaceShader.string() )
+		{
+			handles.push_back( handle );
+		}
+	}
+
+	for( const InternedString &handle : handles )
+	{
+		const Shader *openPBR = network->getShader( handle );
+		ShaderPtr translation = new Shader( g_openPBRToStandardSurfaceShader, openPBR->getType() );
+		ShaderPtr standardSurface = new Shader( g_mtlxStandardSurfaceShader, openPBR->getType() );
+		for( const auto &[name, value] : openPBR->parameters() )
+		{
+			const auto it = g_openPBRUntranslatedInputs.find( name );
+			if( it == g_openPBRUntranslatedInputs.end() )
+			{
+				translation->parameters()[name] = value;
+			}
+			else if( !it->second.string().empty() )
+			{
+				standardSurface->parameters()[it->second] = value;
+			}
+		}
+
+		const InternedString translationHandle = network->addShader( handle.string() + "ToStandardSurface", std::move( translation ) );
+
+		const ShaderNetwork::ConnectionRange range = network->inputConnections( handle );
+		const vector<ShaderNetwork::Connection> inputs( range.begin(), range.end() );
+		for( const auto &c : inputs )
+		{
+			network->removeConnection( c );
+			const auto it = g_openPBRUntranslatedInputs.find( c.destination.name );
+			if( it == g_openPBRUntranslatedInputs.end() )
+			{
+				network->addConnection( { c.source, { translationHandle, c.destination.name } } );
+			}
+			else if( !it->second.string().empty() )
+			{
+				network->addConnection( { c.source, { handle, it->second } } );
+			}
+		}
+
+		network->setShader( handle, std::move( standardSurface ) );
+		for( const char *input : g_openPBRTranslatedInputs )
+		{
+			network->addConnection( { { translationHandle, InternedString( string( input ) + "_out" ) }, { handle, input } } );
+		}
+	}
+}
+
 } // namespace
 
 void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNetwork )
 {
+	convertUSDUVTextures( shaderNetwork );
+	convertMtlxVolume( shaderNetwork );
+	convertMtlxClosures( shaderNetwork );
+	convertMtlxOpenPBR( shaderNetwork );
+
 	for( const auto &[handle, shader] : shaderNetwork->shaders() )
 	{
 		ShaderPtr newShader;
-		if( shader->getName() == "UsdPreviewSurface" )
+		if( shader->getName() == "UsdPreviewSurface" || shader->getName() == "ND_UsdPreviewSurface_surfaceshader" )
 		{
 			newShader = new Shader( "__usd/__UsdPreviewSurfaceParameters", "osl:shader" );
 
@@ -1333,6 +3281,13 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 			{
 				shaderNetwork->addConnection( ShaderNetwork::Connection( { handle, InternedString( p.string() + "Out" ) }, { pxrSurfaceHandle, p } ) );
 			}
+
+			// ALab doesn't look right, need to figure out...
+			if( auto input = shaderNetwork->input( { handle, g_normalParameter } ) )
+			{
+				shaderNetwork->removeConnection( { input, { handle, g_normalParameter } } );
+			}
+			//transferUSDParameter( shaderNetwork, handle, shader.get(), g_normalParameter, newShader.get(), g_normalInParameter, V3f( 0.0, 0.0, 1.0 ) );
 
 			shaderNetwork->setOutput( { pxrSurfaceHandle, "" } );
 		}
@@ -1372,6 +3327,24 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 
 			const float angle = parameterValue( shader.get(), g_angleParameter, 0.53f );
 			newShader->parameters()[g_angleExtentParameter] = new FloatData( angle );
+
+			if( parameterValue( shader.get(), g_normalizeParameter, false ) )
+			{
+				// PxrDistantLight's `areaNormalize` keeps the illuminance of an unnormalised
+				// 0.53 degree light, whatever the angle. UsdLux's normalised light has an
+				// illuminance of `intensity` : divide by UsdLux's size factor instead.
+				const float thetaMax = std::clamp( angle * float( M_PI ) / 360.0f, 0.0f, float( M_PI ) );
+				const float sinThetaMax = std::sin( thetaMax );
+				const float sizeFactor =
+					thetaMax == 0.0f ? 1.0f :
+					thetaMax <= float( M_PI_2 ) ? sinThetaMax * sinThetaMax * float( M_PI ) :
+					( 2.0f - sinThetaMax * sinThetaMax ) * float( M_PI )
+				;
+				newShader->parameters()[g_areaNormalizeParameter] = new BoolData( false );
+				newShader->parameters()[g_intensityParameter] = new FloatData(
+					parameterValue( shader.get(), g_intensityParameter, 50000.0f ) / sizeFactor
+				);
+			}
 		}
 		else if( shader->getName() == "DomeLight" )
 		{
@@ -1417,6 +3390,166 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 				},
 				defaultValue
 			);
+		}
+
+		if( shader->getName() == "standard_surface" || shader->getName() == "ND_standard_surface_surfaceshader" )
+		{
+			newShader = new Shader( "__renderman/__StandardSurfaceParameters.oso", "osl:shader" );
+
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_normalParameter, newShader.get(), g_normalInParameter, V3f( 0.0 ) );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_emissionParameter, newShader.get(), g_emissionValueParameter, 0.0f );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_subsurfaceParameter, newShader.get(), g_subsurfaceValueParameter, 0.0f );
+
+			for( const auto &[name, value] : shader->parameters() )
+			{
+				if( name == g_normalParameter ||
+					name == g_emissionParameter ||
+					name == g_subsurfaceParameter
+				)
+				{
+					continue;
+				}
+
+				newShader->parameters()[name] = value;
+			}
+
+			ShaderPtr pxrSurfaceShader = new Shader( "PxrSurface", "ri:surface" );
+			// Use GGX instead of Beckman specular model.
+			pxrSurfaceShader->parameters()[g_specularModelTypeParameter] = new IECore::IntData( 1 );
+			pxrSurfaceShader->parameters()[g_diffuseDoubleSidedParameter] = new IECore::IntData( 1 );
+			pxrSurfaceShader->parameters()[g_specularDoubleSidedParameter] = new IECore::IntData( 1 );
+			pxrSurfaceShader->parameters()[g_roughSpecularDoubleSidedParameter] = new IECore::IntData( 1 );
+			pxrSurfaceShader->parameters()[g_clearcoatDoubleSidedParameter] = new IECore::IntData( 1 );
+
+			const InternedString pxrSurfaceHandle = shaderNetwork->addShader( handle.string() + "PxrSurface", std::move( pxrSurfaceShader ) );
+
+			for( const auto &p : g_standardSurfaceParameters )
+			{
+				shaderNetwork->addConnection( ShaderNetwork::Connection( { handle, InternedString( p.string() + "Out" ) }, { pxrSurfaceHandle, p } ) );
+			}
+
+			shaderNetwork->setOutput( { pxrSurfaceHandle, "" } );
+		}
+
+		const auto lamaIt = g_lamaNameMap.find( shader->getName() );
+		if( lamaIt != g_lamaNameMap.end() )
+		{
+			newShader = new Shader( lamaIt->second, "ri:surface" );
+			for( const auto &[name, value] : shader->parameters() )
+			{
+				newShader->parameters()[lamaParameterName( lamaIt->second, name )] = value;
+			}
+
+			const ShaderNetwork::ConnectionRange range = shaderNetwork->inputConnections( handle );
+			const std::vector<ShaderNetwork::Connection> inputs( range.begin(), range.end() );
+			for( const auto &c : inputs )
+			{
+				const InternedString name = lamaParameterName( lamaIt->second, c.destination.name );
+				if( name != c.destination.name )
+				{
+					shaderNetwork->removeConnection( c );
+					shaderNetwork->addConnection( { c.source, { handle, name } } );
+				}
+			}
+		}
+
+		// Currently `file_colorspace` MaterialX GenOSL will error out, so we just swap
+		// them with native PxrTexture. Possible future solution:
+		// https://github.com/AcademySoftwareFoundation/MaterialX/pull/2263
+		for( const std::string &imageShaderName : g_mtlxImageShaders )
+		{
+			if( shader->getName() == imageShaderName )
+			{
+				newShader = new Shader( "PxrTexture", "osl:shader" );
+
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_fileParameter, newShader.get(), g_filenameParameter, std::string() );
+				//transferUSDParameterRGBA( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingColorParameter, g_missingAlphaParameter, Color4f( 0.0f, 0.0f, 0.0f, 1.0f ) );
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingColorParameter, Color3f( 0.0f ) );
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_filterTypeParameter, newShader.get(), g_filterParameter, 2 );
+
+				// MaterialX only applies `file_colorspace` to colour images.
+				if( shader->getName() == g_mtlxImageColor3Shader.string() || shader->getName() == g_mtlxImageColor4Shader.string() )
+				{
+					convertTextureColorSpace( handle, parameterValue( shader.get(), g_fileColorspaceParameter, string() ), newShader.get() );
+				}
+
+				// `PxrTexture` has a `manifold` input rather than `texcoord`. Connect
+				// texture coordinates from `ND_texcoord` (converted to `PxrManifold2D`
+				// below) to it. Other `texcoord` inputs can't be converted, and are left
+				// for `convertConnection()` to warn about.
+				if( const ShaderNetwork::Parameter texcoordInput = shaderNetwork->input( { handle, g_texcoordParameter } ) )
+				{
+					const Shader *texcoordShader = shaderNetwork->getShader( texcoordInput.shader );
+					if( boost::starts_with( texcoordShader->getName(), "ND_texcoord" ) || texcoordShader->getName() == "PxrManifold2D" )
+					{
+						shaderNetwork->removeConnection( { texcoordInput, { handle, g_texcoordParameter } } );
+						shaderNetwork->addConnection( { { texcoordInput.shader, g_resultQParameter }, { handle, g_manifoldQParameter } } );
+						shaderNetwork->addConnection( { { texcoordInput.shader, g_resultQNParameter }, { handle, g_manifoldQNParameter } } );
+						shaderNetwork->addConnection( { { texcoordInput.shader, g_resultQradiusParameter }, { handle, g_manifoldQradiusParameter } } );
+					}
+				}
+				//transferUSDParameter( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingAlphaParameter, 1.0f );
+				//transferUSDParameter( shaderNetwork, handle, shader.get(), g_texcoordParameter, newShader.get(), g_manifoldParameter, V3f( 0.0f ) );
+			}
+		}
+
+		if( shader->getName() == "ND_displacement_float" )
+		{
+			// MaterialX displaces along the normal by `displacement * scale`,
+			// as `PxrDisplace` does by `dispScalar * dispAmount`.
+			newShader = new Shader( "PxrDisplace", "ri:displacement" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_displacementParameter, newShader.get(), g_dispScalarParameter, 0.0f );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_dispAmountParameter, 1.0f );
+		}
+
+		if( boost::starts_with( shader->getName(), "ND_texcoord" ) )
+		{
+			newShader = new Shader( "PxrManifold2D", "osl:shader" );
+			newShader->parameters()[g_nameUvSetParameter] = new StringData( "st" );
+		}
+
+		if( boost::starts_with( shader->getName(), "ND_normalmap" ) )
+		{
+			newShader = new Shader( "PxrNormalMap", "osl:shader" );
+
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_inParameter, newShader.get(), g_inputRGBParameter, V3f( 0.5f, 0.5f, 1.0f ) );
+			// `in` is a `vector3`, but `inputRGB` is a `color`, which RenderMan
+			// won't take a vector value for.
+			const V3f in = static_cast<const V3fData *>( newShader->parameters()[g_inputRGBParameter].get() )->readable();
+			newShader->parameters()[g_inputRGBParameter] = new Color3fData( Color3f( in.x, in.y, in.z ) );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_bumpScaleParameter, 1.0f );
+			// MaterialX normal maps follow the OpenGL convention : +Y is along
+			// increasing V. The default `Custom` orientation inverts both X
+			// and Y with respect to that, even with `flipY` set.
+			newShader->parameters()[g_orientationParameter] = new IntData( 0 );
+
+			if( const ShaderNetwork::Parameter tangentInput = shaderNetwork->input( { handle, g_tangentParameter } ) )
+			{
+				const Shader *inShader = shaderNetwork->getShader( tangentInput.shader );
+				if( boost::starts_with( inShader->getName(), "ND_tangent" ) )
+				{
+					IECore::msg(
+						IECore::Msg::Warning,
+						"IECoreRenderMan",
+						fmt::format( "MaterialX node `{}` is not supported in a name-based renderer.",
+						inShader->getName() ) );
+				}
+				shaderNetwork->removeConnection( { tangentInput, { handle, g_tangentParameter } } );
+			}
+
+			if( const ShaderNetwork::Parameter bitangentInput = shaderNetwork->input( { handle, g_bitangentParameter } ) )
+			{
+				const Shader *inShader = shaderNetwork->getShader( bitangentInput.shader );
+				if( boost::starts_with( inShader->getName(), "ND_bitangent" ) )
+				{
+					IECore::msg(
+						IECore::Msg::Warning,
+						"IECoreRenderMan",
+						fmt::format( "MaterialX node `{}` is not supported in a name-based renderer.",
+						inShader->getName() ) );
+				}
+				shaderNetwork->removeConnection( { bitangentInput, { handle, g_bitangentParameter } } );
+			}
 		}
 
 		if( newShader )

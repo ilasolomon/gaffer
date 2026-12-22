@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+  Distributed under the same BSD-style licence as Gaffer (see LICENSE).
+-->
+<html><head><meta charset="utf-8"><title>MaterialX Writer</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p class="nav"><a href="index.html">MaterialX look-dev</a> · <a href="MaterialXLibrary.html">MaterialX Library</a> · <a href="MaterialXContainer.html">MaterialX Container</a> · <a href="MaterialXAssign.html">Assign Material</a> · <a href="EditMaterial.html">Edit Material</a> · <a href="EditMaterials.html">Edit Materials</a> · <a href="ResolveMaterialBindings.html">Resolve Material Bindings</a> · <a href="MaterialXWriter.html">MaterialX Writer</a></p>
+<h1>MaterialX Writer</h1>
+
+<p>Writes the MaterialX materials of the scene to <code>.mtlx</code> files, to share a library
+with other applications or keep it outside USD. It is a task node, like the SceneWriter : run it
+with <i>Execute</i> in its Node Editor or from a dispatcher.</p>
+
+<h2>Settings</h2>
+<table>
+<tr><th>Plug</th><th>What it does</th></tr>
+<tr><td>In</td><td>The scene holding the materials, such as a MaterialX Library&apos;s output.</td></tr>
+<tr><td>Filter</td><td>The Material locations to write. Unconnected, every location of type Material is written.</td></tr>
+<tr><td>File Name</td><td>The <code>.mtlx</code> file. All materials go in one file, unless the name contains <code>${material}</code> : <code>/looks/${material}.mtlx</code> writes <code>/looks/gold.mtlx</code>, <code>/looks/rock.mtlx</code> and so on.</td></tr>
+<tr><td>Textures</td><td><b>Relative</b> (default) writes image paths relative to the <code>.mtlx</code> file, so the two can move together. <b>Absolute</b> writes full paths.</td></tr>
+<tr><td>Include Looks</td><td>Off by default. On, also writes a <code>look</code> named <code>default</code>, assigning each written material to the locations bound to it (<code>materialassign</code> with the location path as <code>geom</code>).</td></tr>
+</table>
+
+<h2>What is written</h2>
+<ul>
+<li>A <code>surfacematerial</code> per material, named after its location (<code>/Teapot/mtl/gold</code> &rarr; <code>gold</code>). Two materials with the same name in one file are renamed, with a warning.</li>
+<li>The surface, displacement and volume shaders at the top of the document, named <code>&lt;material&gt;_&lt;node&gt;</code>, such as <code>gold_Surface</code>.</li>
+<li>The nodes that feed them (textures, maths, ...) in a <code>nodegraph</code> named <code>NG_&lt;material&gt;</code>, with an output for each connection to a shader.</li>
+<li>Only inputs that differ from the node definition&apos;s default, as in the USD the USD Layer Writer writes. Inputs filled in from the geometry (<code>texcoord</code>, <code>normal</code>) are left to the geometry. Colour spaces on inputs are kept.</li>
+<li>The document colour space is <code>lin_rec709</code>. Gaffer-only data, such as node colours, is not written.</li>
+</ul>
+
+<h2>Checks</h2>
+<ul>
+<li>Materials whose shaders aren&apos;t MaterialX, such as an asset&apos;s UsdPreviewSurfaces or renderer shaders, are skipped with a warning in the Messages : MaterialX files stay pure MaterialX.</li>
+<li>Each document is checked with MaterialX&apos;s own validation; problems are reported in the Messages, not fixed.</li>
+<li>The files read back with a SceneReader : their materials appear under <code>/MaterialX/Materials</code>.</li>
+</ul>
+
+</body></html>

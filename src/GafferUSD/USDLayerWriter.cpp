@@ -36,6 +36,8 @@
 
 #include "GafferUSD/USDLayerWriter.h"
 
+#include "GafferUSD/ResolveMaterialBindings.h"
+
 #include "GafferScene/DeleteAttributes.h"
 #include "GafferScene/DeleteObject.h"
 #include "GafferScene/PathFilter.h"
@@ -52,9 +54,15 @@ IECORE_PUSH_DEFAULT_VISIBILITY
 #include "pxr/usd/sdf/attributeSpec.h"
 #include "pxr/usd/sdf/layer.h"
 #include "pxr/usd/sdf/primSpec.h"
+#include "pxr/usd/sdf/relationshipSpec.h"
 IECORE_POP_DEFAULT_VISIBILITY
 
+#include "IECore/MessageHandler.h"
+
+#include "boost/algorithm/string/join.hpp"
 #include "boost/filesystem.hpp"
+
+#include "fmt/format.h"
 
 #include "tbb/parallel_reduce.h"
 
@@ -103,6 +111,51 @@ struct Filters
 
 };
 
+const IECore::InternedString g_schemaTypeAttributeName( "usd:schemaType" );
+
+bool isMaterial( const GafferScene::ScenePlug *scene )
+{
+	IECore::ConstCompoundObjectPtr attributes = scene->attributesPlug()->getValue();
+	const auto *schemaType = attributes->member<IECore::StringData>( g_schemaTypeAttributeName );
+	return schemaType && schemaType->readable() == "Material";
+}
+
+// Warns about material bindings in `scene` that point at locations that
+// don't exist : USD would bind no material to them. This happens when
+// materials are moved or renamed after being assigned.
+void warnAboutMissingMaterials( const GafferScene::ScenePlug *scene, const std::string &nodeName )
+{
+	IECore::ConstCompoundDataPtr missingMaterials = ResolveMaterialBindings::missingMaterials( scene );
+	if( missingMaterials->readable().empty() )
+	{
+		return;
+	}
+
+	std::vector<std::string> missing;
+	for( const auto &[material, data] : missingMaterials->readable() )
+	{
+		const auto &locations = static_cast<const IECore::StringVectorData *>( data.get() )->readable();
+		missing.push_back(
+			fmt::format(
+				"\"{}\" (bound at \"{}\"{})", material.string(), locations.front(),
+				locations.size() > 1 ? fmt::format( " and {} more", locations.size() - 1 ) : ""
+			)
+		);
+	}
+
+	const size_t n = missing.size();
+	IECore::msg(
+		IECore::Msg::Warning, nodeName,
+		fmt::format(
+			"{} material{} bound in the `layer` scene {} not there, so {} will bind nothing unless another "
+			"layer provides {} : {}. If the materials were moved or renamed, use ResolveMaterialBindings to update "
+			"the bindings.",
+			n, n > 1 ? "s" : "", n > 1 ? "are" : "is", n > 1 ? "they" : "it", n > 1 ? "them" : "it",
+			boost::algorithm::join( missing, ", " )
+		)
+	);
+}
+
 // Recursively builds the PathMatchers held in a Filters struct, such that :
 //
 // - Objects with identical hashes will be included in `Filter::deleteObject`.
@@ -122,7 +175,12 @@ Filters buildFilters( const GafferScene::ScenePlug *baseScene, const GafferScene
 		{
 			bool attributesMatch = true;
 			bool objectsMatch = true;
-			bool canPrune = true;
+			// Materials are never pruned, and keep their attributes even when
+			// unchanged, because Cortex needs them to write bindings to the
+			// material from locations that did change. They are removed from
+			// the layer by `createDiff()` when identical.
+			const bool material = isMaterial( scene );
+			bool canPrune = !material;
 
 			Context::EditableScope scope( Context::current() );
 			for( auto frame : frames )
@@ -166,7 +224,7 @@ Filters buildFilters( const GafferScene::ScenePlug *baseScene, const GafferScene
 			}
 
 			result.fullyPruned = canPrune;
-			if( attributesMatch )
+			if( attributesMatch && !material )
 			{
 				result.deleteAttributes.addPath( result.localPath );
 			}
@@ -278,6 +336,23 @@ bool createDiff( const SdfPrimSpecHandle &prim, SdfLayer &layer, const SdfPrimSp
 				baseAttribute->GetVariability(), baseAttribute->IsCustom()
 			);
 			attribute->SetDefaultValue( VtValue( SdfValueBlock() ) );
+			keepThisPrim = true;
+		}
+	}
+
+	// Author an empty target list for any relationships which exist in the
+	// base prim but not on this prim, such as a material binding that was
+	// removed. Like the blocking value of an attribute, this stops the base's
+	// targets composing through.
+
+	for( const auto &baseRelationship : basePrim->GetRelationships() )
+	{
+		if( !prim->GetRelationshipAtPath( SdfPath::ReflexiveRelativePath().AppendProperty( baseRelationship->GetNameToken() ) ) )
+		{
+			SdfRelationshipSpecHandle relationship = SdfRelationshipSpec::New(
+				prim, baseRelationship->GetName(), baseRelationship->IsCustom(), baseRelationship->GetVariability()
+			);
+			relationship->GetTargetPathList().ClearEditsAndMakeExplicit();
 			keepThisPrim = true;
 		}
 	}
@@ -414,7 +489,12 @@ USDLayerWriter::USDLayerWriter( const std::string &name )
 	DeleteAttributesPtr deleteAttributes = new DeleteAttributes( "__deleteAttributes" );
 	deleteAttributes->inPlug()->setInput( deleteObject->outPlug() );
 	deleteAttributes->filterPlug()->setInput( deleteAttributesFilter->outPlug() );
-	deleteAttributes->namesPlug()->setValue( "*" );
+	// Keep `usd:schemaType`, because the type of a prim affects how its
+	// descendants are written : Cortex only writes the networks of a location
+	// as a Material if its parent is a Scope. A type identical to the base is
+	// removed by `createDiff()` anyway, since it is stored as metadata.
+	deleteAttributes->namesPlug()->setValue( "usd:schemaType" );
+	deleteAttributes->invertNamesPlug()->setValue( true );
 	addChild( deleteAttributes );
 
 	sceneWriter->inPlug()->setInput( deleteAttributes->outPlug() );
@@ -514,6 +594,12 @@ void USDLayerWriter::executeSequence( const std::vector<float> &frames ) const
 	if( outputFileName.empty() )
 	{
 		return;
+	}
+
+	{
+		Context::EditableScope frameScope( Context::current() );
+		frameScope.setFrame( frames.empty() ? Context::current()->getFrame() : frames.front() );
+		warnAboutMissingMaterials( layerPlug(), fullName() );
 	}
 
 	// Figure out the filters for our Prune, DeleteObject and DeleteAttribute

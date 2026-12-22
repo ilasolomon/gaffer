@@ -41,3 +41,8 @@ from .USDShaderTest import USDShaderTest
 from .USDLightTest import USDLightTest
 from .USDMeshLightTest import USDMeshLightTest
 from .PromotePointInstancesTest import PromotePointInstancesTest
+from .MaterialXAssignTest import MaterialXAssignTest
+from .EditMaterialTest import EditMaterialTest
+from .EditMaterialsTest import EditMaterialsTest
+from .ResolveMaterialBindingsTest import ResolveMaterialBindingsTest
+from .MaterialXWriterTest import MaterialXWriterTest

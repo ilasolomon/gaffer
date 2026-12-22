@@ -166,7 +166,50 @@ IECore::InternedString g_oslSurfaceShaderAttributeName( "osl:surface" );
 IECore::InternedString g_oslShaderAttributeName( "osl:shader" );
 IECore::InternedString g_cyclesVolumeShaderAttributeName( "cycles:volume" );
 IECore::InternedString g_surfaceShaderAttributeName( "surface" );
+IECore::InternedString g_mtlxSurfaceShaderAttributeName( "mtlx:surface" );
+IECore::InternedString g_mtlxDisplacementShaderAttributeName( "mtlx:displacement" );
+IECore::InternedString g_mtlxVolumeShaderAttributeName( "mtlx:volume" );
 IECore::InternedString g_cyclesDisplacementShaderAttributeName( "cycles:displacement" );
+
+// Shader attribute names in the order they are searched, followed by the same names with
+// the `:full` suffix. USD material bindings with the `full` purpose are loaded with that
+// suffix (eg. `mtlx:surface:full`), and are what a final render should use when there is
+// no all-purpose binding. Plain names come first, so that shaders assigned in Gaffer win
+// over purpose bindings loaded from USD.
+struct ShaderAttributeNames
+{
+	ShaderAttributeNames( std::initializer_list<IECore::InternedString> plainNames )
+		:	names( plainNames )
+	{
+		for( const auto &name : plainNames )
+		{
+			names.push_back( name.string() + ":full" );
+		}
+	}
+	std::vector<IECore::InternedString> names;
+};
+
+const ShaderAttributeNames g_surfaceShaderAttributeNames = {
+	g_cyclesSurfaceShaderAttributeName,
+	g_mtlxSurfaceShaderAttributeName,
+	g_oslSurfaceShaderAttributeName,
+	g_oslShaderAttributeName,
+	g_surfaceShaderAttributeName
+};
+
+// MaterialX volume nodes are converted to Cycles' own volume nodes by
+// `ShaderNetworkAlgo::convertMtlxShaders()`.
+const ShaderAttributeNames g_volumeShaderAttributeNames = {
+	g_cyclesVolumeShaderAttributeName,
+	g_mtlxVolumeShaderAttributeName
+};
+// MaterialX displacement nodes are converted to Cycles' own displacement nodes
+// by `ShaderNetworkAlgo::convertMtlxShaders()`.
+const ShaderAttributeNames g_displacementShaderAttributeNames = {
+	g_cyclesDisplacementShaderAttributeName,
+	g_mtlxDisplacementShaderAttributeName
+};
+const std::string g_geomSubsetAttributeInfix( ":geomSubset:" );
 // Ray visibility
 IECore::InternedString g_cameraVisibilityAttributeName( "cycles:visibility:camera" );
 IECore::InternedString g_diffuseVisibilityAttributeName( "cycles:visibility:diffuse" );
@@ -272,6 +315,18 @@ IECoreScene::ConstShaderNetworkPtr g_facingRatio = []() {
 
 } ();
 
+const IECoreScene::ShaderNetwork *shaderAttribute( const ShaderAttributeNames &names, const IECore::CompoundObject *attributes )
+{
+	for( const auto &name : names.names )
+	{
+		if( auto shaderNetwork = attribute<IECoreScene::ShaderNetwork>( name, attributes ) )
+		{
+			return shaderNetwork;
+		}
+	}
+	return nullptr;
+}
+
 } // namespace
 
 
@@ -370,8 +425,13 @@ ShaderPtr ShaderCache::get(
 		// Only look up the displacement shader attribute when we have a displacement shader,
 		// so that differences in the attribute don't needlessly change our hash when they're
 		// not relevant to the final shader.
+		// Cycles defaults to bump mapping, but MaterialX displacement moves the
+		// geometry, as it does by default in Arnold and RenderMan. So MaterialX
+		// `displacement` nodes default to true displacement.
+		const IECoreScene::Shader *displacementOutput = displacementShader->outputShader();
+		const bool mtlxDisplacement = displacementOutput && boost::starts_with( displacementOutput->getName(), "ND_displacement_" );
 		displacementMethod = displacementMethodFromString(
-			attributeValue<string>( g_shaderDisplacementMethodAttributeName, attributes, "bump" )
+			attributeValue<string>( g_shaderDisplacementMethodAttributeName, attributes, mtlxDisplacement ? "true" : "bump" )
 		);
 		h.append( displacementMethod );
 	}
@@ -595,18 +655,72 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, ShaderCache *s
 	m_automaticInstancing = attributeValue<bool>( g_automaticInstancingAttributeName, attributes, true );
 
 	// Surface shader
-	const IECoreScene::ShaderNetwork *volumeShaderAttribute = attribute<IECoreScene::ShaderNetwork>( g_cyclesVolumeShaderAttributeName, attributes );
-	const IECoreScene::ShaderNetwork *surfaceShaderAttribute = attribute<IECoreScene::ShaderNetwork>( g_cyclesSurfaceShaderAttributeName, attributes );
-	surfaceShaderAttribute = surfaceShaderAttribute ? surfaceShaderAttribute : attribute<IECoreScene::ShaderNetwork>( g_oslSurfaceShaderAttributeName, attributes );
-	surfaceShaderAttribute = surfaceShaderAttribute ? surfaceShaderAttribute : attribute<IECoreScene::ShaderNetwork>( g_oslShaderAttributeName, attributes );
-	surfaceShaderAttribute = surfaceShaderAttribute ? surfaceShaderAttribute : attribute<IECoreScene::ShaderNetwork>( g_surfaceShaderAttributeName, attributes );
+	const IECoreScene::ShaderNetwork *volumeShaderAttribute = shaderAttribute( g_volumeShaderAttributeNames, attributes );
+	const IECoreScene::ShaderNetwork *surfaceShaderAttribute = shaderAttribute( g_surfaceShaderAttributeNames, attributes );
 	if( !surfaceShaderAttribute && !volumeShaderAttribute )
 	{
 		surfaceShaderAttribute = g_facingRatio.get();
 	}
-	const IECoreScene::ShaderNetwork *displacementShaderAttribute = attribute<IECoreScene::ShaderNetwork>( g_cyclesDisplacementShaderAttributeName, attributes );
+	const IECoreScene::ShaderNetwork *displacementShaderAttribute = shaderAttribute( g_displacementShaderAttributeNames, attributes );
 
 	m_shader = shaderCache->get( surfaceShaderAttribute, displacementShaderAttribute, volumeShaderAttribute, attributes );
+
+	// Face set shaders, loaded from USD GeomSubset material bindings
+	// as `<surfaceAttribute>:geomSubset:<faceSetName>` and
+	// `<displacementAttribute>:geomSubset:<faceSetName>`. As for the main
+	// shader, the first matching name in `g_surfaceShaderAttributeNames`
+	// and `g_displacementShaderAttributeNames` wins.
+
+	std::map<std::string, std::pair<size_t, const IECoreScene::ShaderNetwork *>> faceSetSurfaces;
+	std::map<std::string, std::pair<size_t, const IECoreScene::ShaderNetwork *>> faceSetDisplacements;
+	for( const auto &[name, value] : attributes->members() )
+	{
+		const std::string &nameString = name.string();
+		const size_t pos = nameString.find( g_geomSubsetAttributeInfix );
+		if( pos == std::string::npos )
+		{
+			continue;
+		}
+		const auto shaderNetwork = IECore::runTimeCast<const IECoreScene::ShaderNetwork>( value.get() );
+		if( !shaderNetwork )
+		{
+			continue;
+		}
+		const IECore::InternedString shaderName( nameString.substr( 0, pos ) );
+		const std::string faceSetName = nameString.substr( pos + g_geomSubsetAttributeInfix.size() );
+		for( auto &[names, shaders] : {
+			std::make_pair( &g_surfaceShaderAttributeNames.names, &faceSetSurfaces ),
+			std::make_pair( &g_displacementShaderAttributeNames.names, &faceSetDisplacements )
+		} )
+		{
+			const size_t priority = std::find( names->begin(), names->end(), shaderName ) - names->begin();
+			if( priority == names->size() )
+			{
+				continue;
+			}
+			auto [it, inserted] = shaders->try_emplace( faceSetName, priority, shaderNetwork );
+			if( !inserted && priority < it->second.first )
+			{
+				it->second = { priority, shaderNetwork };
+			}
+		}
+	}
+
+	// A face set without a displacement of its own uses the object's.
+	for( const auto &[faceSetName, displacement] : faceSetDisplacements )
+	{
+		faceSetSurfaces.try_emplace( faceSetName, g_surfaceShaderAttributeNames.names.size(), surfaceShaderAttribute );
+	}
+
+	for( const auto &[faceSetName, surface] : faceSetSurfaces )
+	{
+		auto displacementIt = faceSetDisplacements.find( faceSetName );
+		m_faceSetShaders[faceSetName] = shaderCache->get(
+			surface.second,
+			displacementIt != faceSetDisplacements.end() ? displacementIt->second.second : displacementShaderAttribute,
+			volumeShaderAttribute, attributes
+		);
+	}
 
 	// Light shader
 
@@ -777,20 +891,46 @@ void Attributes::applyGeometry( ccl::Geometry *geometry, ccl::Scene *scene ) con
 void Attributes::hashShader( IECore::MurmurHash &h ) const
 {
 	m_shader->hash( h );
+	for( const auto &[faceSetName, shader] : m_faceSetShaders )
+	{
+		h.append( faceSetName );
+		shader->hash( h );
+	}
 }
 
-void Attributes::applyShader( ccl::Geometry *geometry, ccl::Scene *scene ) const
+void Attributes::applyShader( ccl::Geometry *geometry, ccl::Scene *scene, const std::vector<std::string> &faceSetNames ) const
 {
+	// Shader 0 is the main shader, and shader `1 + i` is for
+	// `faceSetNames[i]`, matching the indices made by `MeshAlgo`.
+	std::vector<const Shader *> newShaders = { m_shader.get() };
+	for( const auto &faceSetName : faceSetNames )
+	{
+		auto it = m_faceSetShaders.find( faceSetName );
+		newShaders.push_back( it != m_faceSetShaders.end() ? it->second.get() : m_shader.get() );
+	}
+
 	const ccl::array<ccl::Node *> oldShaders = geometry->get_used_shaders();
-	if( !oldShaders.size() || oldShaders[0] != m_shader->shader() )
+	bool changed = oldShaders.size() != newShaders.size();
+	for( size_t i = 0; !changed && i < newShaders.size(); ++i )
+	{
+		changed = oldShaders[i] != newShaders[i]->shader();
+	}
+
+	if( changed )
 	{
 		ccl::array<ccl::Node *> shaders;
-		shaders.push_back_slow( m_shader->shader() );
+		for( const auto &shader : newShaders )
+		{
+			shaders.push_back_slow( shader->shader() );
+		}
 		{
 			// We need the scene lock because `tag_used()` will modify the
 			// scene.
 			std::scoped_lock sceneLock( scene->mutex );
-			m_shader->shader()->tag_used( scene );
+			for( const auto &shader : newShaders )
+			{
+				shader->shader()->tag_used( scene );
+			}
 			// But we also use the lock for `set_used_shaders()`, to protect
 			// the non-atomic increment made in `ccl::Node::reference()`.
 			// > Note : because we instance geometry, two objects

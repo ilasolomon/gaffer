@@ -1,5 +1,446 @@
 ![Gaffer Logo](resources/GafferLogo.svg)
 
+![The MaterialX Teapot and Lion rendered in Cycles](resources/readme/teapotlion_cycles.jpg)
+![The MaterialX Teapot and Lion rendered in RenderMan](resources/readme/teapotlion_renderman.jpg)
+![The MaterialX Teapot and Lion rendered in Arnold](resources/readme/teapotlion_arnold.jpg)
+
+<sub>
+The MaterialX Teapot and Lion, rendered from top to bottom in Cycles 5.1, RenderMan 27.3 and Arnold 7.5 through
+this branch. Every surface is shaded by the standard MaterialX shading graphs that come with the assets,
+read from their USD files as they are : no renderer-specific materials and no changes to the graphs. Lit by
+Gaffer's studio HDRI only (`resources/hdri/studio.exr`, also the background), 1280×640, on an Intel i9-14900HX
+(32 threads). The sampling of each renderer is set so that the three images have about the same noise on the
+assets (measured from two renders with different seeds, on the sRGB image) : Cycles 192 samples and RenderMan 180
+samples, both without adaptive sampling, and Arnold AA 8 with its other samples at their defaults. The render times in
+each image are the wall time of Gaffer's render task, from scene translation to the written image, with each renderer's
+texture cache already made (RenderMan's `txmake` textures, Arnold's `.tx` files). About 10 s of that is start-up in
+Cycles and RenderMan, 20 s in Arnold (a render at 1 sample). Arnold renders
+with a watermark because it has no licence here. The background is the low-resolution HDRI
+(1000×500) seen directly: Cycles and Arnold smooth it, RenderMan shows it as blocks (so does OpenMoonRay).
+<br><br>
+MaterialX Teapot and Lion Copyright 2026 NVIDIA Corporation. All rights reserved. From the
+<a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">Digital Production Example Library</a>,
+under the ASWF Digital Assets License v1.1. The Teapot was authored by Davide Di Giannantonio Potente and Andrea Weidlich,
+the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies no endorsement by NVIDIA.
+</sub>
+
+> [!NOTE]
+> **This is a personal project and highly experimental, use at your own risk.**
+> It is the `materialx-1.7.8.0` branch of a personal fork, not an official Gaffer release.
+> It is a step towards a MaterialX-centric look-dev tool built on Gaffer : Gaffer 1.7.8.0 plus
+> MaterialX shading, rendered with Cycles, RenderMan and Arnold. A MoonRay backend is developed on the
+> [`gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/gaffer_moonray) branch.
+> See [About this branch](#about-this-branch) below.
+
+## About this branch ##
+
+Based on upstream Gaffer tag `1.7.8.0`. The work started on `1.7.6.0` (kept as the tag
+`archive/materialx-1.7.6.0`) and was rebased onto 1.7.8.0, which uses the same dependencies (Cycles 5.1.0).
+
+### Credit ###
+
+The MaterialX integration is the work of **Alex Fuller ([boberfly](https://github.com/boberfly))**,
+from the "MaterialX WIP" commit on
+[boberfly/gaffer `wip/cycles52_materialx`](https://github.com/boberfly/gaffer/tree/wip/cycles52_materialx)
+(`cf0892356`). It was rebased onto 1.7.6.0 here (the first commit on this branch, which lists the
+conflict resolutions), and the later commits build on it.
+
+### What differs from Gaffer 1.7.8.0 ###
+
+**MaterialX (from boberfly's commit)**
+
+- New `IECoreMaterialX` library and `GafferMaterialX` module. MaterialX nodes are converted to OSL
+  shaders using MaterialX's OSL code generator, which runs at build time for the node definitions
+  Gaffer supports, and on demand for any others.
+- A *MaterialX* menu at the root of the node menu : the material tools (MaterialX Library, Assign Material,
+  Edit Material, Shader Tweaks), then the MaterialX shaders by category, created as `USDShader` nodes.
+  Shader Tweaks is the standard ShaderTweaks node with its shader set to `mtlx:surface`.
+- The MaterialX menu offers the pbrlib nodes (BSDFs, EDFs and VDFs in PBR > BSDF, EDF, VDF and Hair),
+  `surface_unlit`, `disney_principled`, `gltf_pbr`, `layer`, `displacement`, `volume`, `separate2/3/4`,
+  the logical nodes, `fract`, `fractal2d`, `ramp`, `triplanarprojection`, `latlongimage`, the glTF
+  textures, the NPR nodes and `dot`, with their OSL built at build time. The node type menu of a
+  MaterialX shader also switches signatures that contain "_" (the glTF nodes).
+- MaterialX shaders are assigned as `mtlx:surface`, `mtlx:displacement` and `mtlx:volume`
+  attributes, alongside each renderer's own attributes.
+- Cycles renders MaterialX surfaces. Volume assignments are supported too, but have not been
+  render-checked on this branch.
+- Arnold and RenderMan conversion code is included, but was **not tested** in that commit (the later
+  commits below test and extend it).
+
+**Later commits on this branch**
+
+- `USDShader` gives MaterialX nodes `mtlx:` shader types, so the `mtlx:*` attributes above are used.
+- Cycles reads MaterialX texture coordinates and primitive variables with Cycles' own nodes. OSL
+  `getattribute()` can't see mesh UVs or Gaffer's `user:` attributes in Cycles.
+- `UsdPrimvarReader` shaders are left to Cycles' own conversion.
+- UDIM textures in MaterialX `image` nodes read the right tiles, backporting the upstream MaterialX
+  fix (see [materialX/gaffer/genosl/README.md](materialX/gaffer/genosl/README.md)).
+- USD material bindings with the `full` purpose (as authored by Houdini) are used when there is no
+  plain binding, in Cycles, Arnold and RenderMan. Bindings without a purpose take precedence.
+- MaterialX `translucent_bsdf` (used by `standard_surface` for `thin_walled` subsurface) is
+  implemented with Cycles' `translucent` closure. Before, it rendered black.
+- OpenPBR and glTF glass render in Cycles. Both put an `anisotropic_vdf` medium under the
+  transmission, a closure Cycles doesn't provide, so the surface rendered nothing. Gaffer's
+  `anisotropic_vdf` leaves the medium out for Cycles (Arnold keeps it), and Cycles warns when
+  `transmission_depth` or `thickness` asks for one.
+- Arnold : MaterialX OpenPBR emission matches the other renderers. Arnold's native
+  `openpbr_surface` takes 1000 nits as 1 where MaterialX takes 1 nit, so emission was 1000 times
+  too dark. MaterialX `boolean` inputs on OSL shaders (eg. `thin_walled` on `surface`) are no
+  longer dropped with an "Unsupported value type BoolData" warning.
+- MaterialX `subsurface_bsdf` in Cycles backports Cycles 5.2's fix to the OSL `subsurface_bssrdf`
+  closure: the albedo is part of the weight (it rendered near-white), and `radius` is the mean free
+  path, without Cycles 5.1's legacy 1/(4π) scaling. It now matches Cycles' native random walk
+  subsurface (with its `subsurface_scale` at 4π times the radius). Remove the override
+  (`materialX/gaffer/genosl/mx_subsurface_bsdf.osl`) with Cycles 5.2 or later.
+- On-demand compiled MaterialX shaders are cached under a name that includes a hash of their code
+  (`<node>_<hash>.oso`), so changed implementations are recompiled. A stale shader compiled before
+  a change used to be reused.
+- MaterialX `viewdirection` is computed from the camera, as the spec defines it (a unit vector from
+  the camera to the shading point, the same for secondary rays), in Cycles, RenderMan and Arnold.
+  MaterialX implements it with OSL's `I`, which isn't normalized in RenderMan (NVIDIA's Teapot
+  rendered 9% darker than in Cycles) and points the other way in Cycles. Orthographic cameras use
+  the viewing axis.
+- Cycles viewport : the Full lighting mode now uses the scene's own caustics settings (they were
+  always off, which made milk inside glass black), and a new Max Bounces setting overrides the
+  scene's bounces for Full. Direct and One Bounce are unchanged.
+- RenderMan only reads `.tex` textures made by `txmake`. Other images (EXR, PNG, ...), as USD
+  and MaterialX files usually reference, are converted with `txmake` into a cache and reused until
+  the source changes, including `<UDIM>` tiles and dome light maps. The cache is
+  `$GAFFERRENDERMAN_TEXTURE_CACHE`, or `gafferRenderManTextures` in the temporary directory; set the
+  variable to an empty string to turn the conversion off.
+- `UsdPreviewSurface` `opacityMode` defaults to `presence`.
+- `surfaceshader` struct inputs (eg. `mix_surfaceshader`) are connected.
+- Fixed OSL code generation signatures for MaterialX 1.39, and dropped Cycles 5.2-only sockets
+  when building against Cycles 5.1.
+- MaterialX normal maps and bump follow the UVs in Cycles. MaterialX's OSL defaults for tangents
+  (`dPdu`/`dPdv`) and for the texture coordinates inside `bump` (`u`/`v`) follow each triangle in
+  Cycles, not the UVs. At render time, unconnected `Tworld`/`Bworld` inputs are connected to
+  MikkTSpace tangents that Cycles computes from the FaceVarying `uv` (or `uv.tangent` and
+  `uv.tangent_sign` if the mesh has them), and `bump` is expanded into its `heighttonormal` and
+  `normalmap` nodes so it gets the UVs too. Surface shaders only get tangents when a specular or coat
+  anisotropy is used. MaterialX `tangent` and `bitangent` nodes output the same UV tangent frame
+  (in their `space`; `index` other than 0 uses the default UVs with a warning). Meshes without
+  FaceVarying `uv` get no tangent.
+- Regression test for `user:` and `render:` attributes of a type Cycles doesn't support (eg.
+  strings, such as Houdini's `render:visualizer`). Gaffer 1.7.8.0 fixed them being passed to Cycles
+  unnamed (#6315), which in OSL mode could make lookups of geometry attributes like `uv` fail,
+  leaving MaterialX textures untextured.
+- Texture colour spaces are applied : the `colorSpace` authored on a texture's file (read by Cortex
+  as `file_colorspace`, see below) and `UsdUVTexture`'s `sourceColorSpace`. With OSL, MaterialX's own
+  colour transform nodes convert `image`, `tiledimage` and `UsdUVTexture` colours to `lin_rec709`.
+  With Cycles' own `image_texture` (SVM), the name is looked up in the OCIO config, and USD's `sRGB`
+  token is mapped to `srgb_texture`. RenderMan swaps `image` and `UsdUVTexture` for `PxrTexture`, and
+  turns on its `linearize` for sRGB colour spaces (eg. `srgb_texture`, USD's `sRGB`, OCIO's
+  `sRGB - Texture`); it warns about other non-linear colour spaces and doesn't convert them.
+- RenderMan converts MaterialX's `lama_add`, `lama_mix` (BSDF and EDF) and `lama_layer` nodes to the
+  native `LamaAdd`, `LamaMix` and `LamaLayer`, like the other Lama nodes. MaterialX's `color` and `normal`
+  inputs of the Lama nodes are passed as the native names (`diffuseColor`, `diffuseNormal`, ...), and
+  the dielectric's `direction` and `rotation` as `anisotropyDirection` and `anisotropyRotation` :
+  RenderMan 27.3 lists the MaterialX names as hidden parameters, but ignores them.
+- RenderMan renders `open_pbr_surface`, which used to render grey : at render time, MaterialX's own
+  `open_pbr_surface_to_standard_surface` translation node computes Standard Surface inputs from the
+  OpenPBR ones, and the result renders as `standard_surface` (`PxrSurface`). It is an approximation : see
+  [OpenPBR by renderer](#openpbr-by-renderer) below.
+- RenderMan renders MaterialX's standard BSDF and EDF nodes, by converting them to native Lama shaders
+  at render time (RenderMan has no OSL closures, so they couldn't render, and materials made from them
+  rendered grey). `oren_nayar_diffuse_bsdf`, `dielectric_bsdf`, `conductor_bsdf`, `sheen_bsdf`,
+  `generalized_schlick_bsdf`, `subsurface_bsdf`, `translucent_bsdf`, `uniform_edf`, `layer`, `mix`,
+  `add`, `multiply` and `surface` are converted. The conversions invert MaterialX's own definitions of
+  the Lama nodes (`libraries/bxdf/lama`), eg. roughness, which MaterialX gives as alpha, Oren-Nayar sigma
+  or sheen roughness. Connected values are converted by standard MaterialX nodes added to the rendered
+  network; the authored network is unchanged. Layers use Lama's "Fresnel Blend" mode, MaterialX's model.
+  A weighted node in the top of a layer is mixed with a clear dielectric rather than scaled with
+  `LamaAdd`, which with a connected weight attenuates the base by the weight itself, as if the top were
+  opaque. A diffuse (or other opaque BSDF) in a layer top hides the base by its weight, as the MaterialX
+  specification defines. NVIDIA's Lion renders like Cycles (object mean within 2%; its gold alone is
+  about 13% darker). Differences : Lama's sheen model differs from both of MaterialX's; anisotropic roughness and `thinfilm_thickness` are ignored with
+  a warning; constant colour weights (`multiply` by a `color3`) are averaged, connected ones ignored. Other BSDFs
+  (`burley_diffuse_bsdf`, ...) are left out with a warning.
+- `mtlx:displacement` is used as displacement in Cycles and Arnold. It was a surface shader fallback in
+  Cycles and ignored in Arnold. `displacement` nodes are converted to each renderer's own : Cycles'
+  `displacement` (float, along the normal) and `vector_displacement` (vector3, in tangent space, with
+  Y and Z swapped to Cycles' order), which also work with SVM; Arnold's `disp_map`, through Gaffer's
+  `MultiplyFloat` OSL shader (float) or `vector_map` (vector3, checked along the normal only). Per-face-set displacements
+  from USD GeomSubsets are used in Cycles. In Cycles, MaterialX displacement moves the geometry by
+  default, as in Arnold and RenderMan : when `cycles:shader:displacement_method` isn't set it is `true`
+  for MaterialX `displacement` nodes (Cycles' own displacement keeps Cycles' `bump` default). Arnold's
+  `disp_height`, `disp_padding` and subdivision attributes apply as usual. RenderMan already converted float `displacement` to
+  `PxrDisplace`; vector3 isn't supported there.
+- MaterialX volumes render in Cycles. `mtlx:volume` is used as the volume shader (it was a surface
+  shader fallback), and the MaterialX volume nodes are converted to Cycles' own : `anisotropic_vdf` and
+  `absorption_vdf` to `volume_coefficients`, `volume` and `add_vdf` to `add_closure`, `mix_vdf` to
+  `mix_closure`. MaterialX 1.39.4 has no OSL implementation of `volume` and `absorption_vdf`, and
+  implements `anisotropic_vdf` with an OSL closure Cycles doesn't provide. EDFs such as `uniform_edf`
+  stay MaterialX OSL shaders and emit in volumes. `multiply_vdf` isn't supported.
+- MaterialX hair (`chiang_hair_bsdf`) renders in Cycles and RenderMan, converted at render time to the
+  same model in each : Cycles' `principled_hair_bsdf` (Chiang, absorption coefficient) and Lama's
+  `LamaHairChiang`. It rendered black in Cycles (whose OSL lacks the `chiang_hair_bsdf` closure) and was
+  left out in RenderMan. MaterialX gives each lobe's roughness as the variance and scale that
+  `chiang_hair_roughness` computes; both renderers take the roughness itself, so the mapping is inverted.
+  Lama takes the hair colour instead of the absorption (converted with the inverse of
+  `chiang_hair_absorption_from_color`, by MaterialX nodes when connected), tilts the cuticle the other way
+  and limits it to 10 degrees. Not supported, with a warning : lobe tints and TT/TRT roughness other than
+  `chiang_hair_roughness`'s default scales in Cycles, a `tint_TRT` other than `tint_TT` in RenderMan, and
+  roughness inputs other than a `chiang_hair_roughness` with constant inputs in both. Rendered with Cycles,
+  the MaterialX network matches the equivalent native `principled_hair_bsdf`.
+- The MaterialX hair helpers `deon_hair_absorption_from_melanin`, `chiang_hair_absorption_from_color` and
+  `chiang_hair_roughness` work in OSL (every renderer). MaterialX 1.39.4's OSL versions are stubs returning
+  a constant or zeros; Gaffer's (`materialX/gaffer/genosl`) port the GLSL ones.
+- MaterialX volumes render in Arnold, and MaterialX `uniform_edf` emission works there. Arnold doesn't
+  provide the `anisotropic_vdf()` and `uniform_edf()` OSL closures that the MaterialX OSL shaders call
+  (its own `stdosl.h` defines them as functions), and OSL's `getattribute()` doesn't see volume grids.
+  At render time : `anisotropic_vdf` and `absorption_vdf` use Gaffer's `__arnold/MaterialXVDF` OSL
+  shader (Arnold's `volume_henyey_greenstein()` closure), `uniform_edf` uses `__arnold/MaterialXUniformEDF`
+  (`volume_emission()` in volumes, `emission()` on surfaces), `volume`, `mix_vdf`, `add_vdf` and
+  `multiply_vdf` use the MaterialX `add_bsdf`, `mix_bsdf` and `multiply_bsdf` shaders (the same OSL for
+  any closure), and `geompropvalue` (float, color3, vector3) in a volume network becomes Arnold's
+  `volume_sample_float` or `volume_sample_rgb`.
+- MaterialX BSDF, EDF and surface nodes render in Arnold (`oren_nayar_diffuse_bsdf`, `dielectric_bsdf`,
+  `conductor_bsdf`, `layer`, `mix`, `open_pbr_surface`...). Arnold's OSL doesn't provide the MaterialX
+  closures as builtins : its own `stdosl.h` defines them as functions of Arnold's closures. So for Arnold,
+  MaterialX shaders with closure outputs are generated again and compiled against
+  `$ARNOLD_ROOT/osl/include` into the on-demand shader cache (names end in `_arnold_<hash>`).
+  Two calls are adapted for Arnold : `subsurface_bssrdf()` (MaterialX 1.39 uses the OSL 1.14 form) and
+  `conductor_bsdf()`, which Arnold ignores `ior` and `extinction` for, so it uses Arnold's `metal()`
+  closure as Arnold's own MaterialX implementation does (thin film ignored).
+  `sheen_bsdf` renders MaterialX's default Conty-Kulla model in Arnold, but the Zeltner model in Cycles (the
+  generated OSL ignores `mode`, and neither renderer has the other model), so cloth sheen is much darker in Cycles.
+- MaterialX volumes render in RenderMan. RenderMan has no OSL closures, so at render time the VDFs become
+  OSL patterns that pass their coefficients on (`__renderman/__MaterialXVDF`, and
+  `__renderman/__MaterialXVDFCombine` for `mix_vdf`, `add_vdf` and `multiply_vdf`), and `volume` becomes
+  `PxrVolume`, fed by `__renderman/__MaterialXVolumeParameters` : density = absorption + scattering,
+  albedo = scattering / density, and `uniform_edf` emission divided by the density (`PxrVolume`
+  multiplies it back). `mtlx:volume` is read as a volume shader. `volume:dsominmax` defaults to off for
+  MaterialX volumes : RenderMan bounds a VDB's density with its grids' min and max, which is too low
+  when the shader raises the density (eg. a `power` or a constant), and renders far too bright.
+- RenderMan : MaterialX `vector2` connections (OSL struct members such as `roughness.x`) no longer throw
+  "No value found for parameter". RenderMan's component-adapter pass took them for colour components; it now
+  leaves connections to and from struct members alone.
+- RenderMan : `vector3` values with no interpretation (as MaterialX gives) are passed with the type of
+  the shader parameter (`vector`, `point` or `normal`). Passed as three floats, RenderMan silently drops
+  the node.
+- MaterialX documents read through USD's MaterialX file format plugin (eg. a `.mtlx` file referenced
+  from a USD stage) render. The plugin names shader outputs after their type (`surface`), where the
+  generated OSL uses `out` : at render time, an output the OSL shader doesn't have is mapped to its
+  only output. Before, these materials rendered black in Cycles. The mapping runs in a pass of its own
+  before any shader is converted, so it doesn't depend on the order of the shader names. (In the
+  first version it ran during conversion, and a shader whose name sorted before the node it fed, eg.
+  `a_std` into `z_mix`, made Cycles and RenderMan fail with "Connection ... not in network".)
+- MaterialX > MaterialX Library creates an editable Box for a USD-style material library : a Scope location
+  (the Box's `name`, under its `parent`) with a Material location per material built inside it. Each
+  material is a MaterialXContainer connected to the `Library` node (one is included to start from).
+  Written to USD they are `Scope` and `Material` prims. The Box is loaded from
+  `startup/gui/materialXLibrary.gfr`, which can be edited in Gaffer. The Scope and Material typing and
+  the Location are done inside the `Library` Box.
+  Its `parent` plug (label Location, "Asset Root" before 2026-12-14) is created when the input doesn't have it, so the library can sit
+  inside an asset's root prim (eg. `/model_high_root`) and travel with the asset when it is referenced.
+  "Add Files..." loads `.mtlx` files (or USD material libraries), from any folder, each listed as a row
+  with an on/off switch, its path, Reload and Remove buttons, and a warning when the file changed on
+  disk since it was loaded. Each file's materials are a Box inside the library, with a Box per material
+  holding the rebuilt shader nodes (laid out as EditMaterial does). Materials stay flat under the
+  library's Scope : one named like another in the library gets its file's name as a suffix, with a
+  warning. Files are read as they are on disk, even if a SceneReader holds them open. The material
+  assignments of a file's looks aren't loaded (a warning says so). MaterialX > Import MaterialX
+  Files... asks for files and makes a library of just their materials. "Export Materials..." writes the
+  library's own materials to `.mtlx` with the MaterialX Writer's code (one file, or one per material with
+  `${material}`, textures relative to the file).
+- MaterialX > MaterialX Container creates a Box for one material : a location named by its Material Name
+  plug, a `standard_surface` assigned as `mtlx:surface`, and an `ND_displacement_float` assigned as
+  `mtlx:displacement` by an assignment that is off until enabled. Turned off (its `enabled` plug, or D
+  in the Graph Editor), it outputs nothing, so the material leaves the library and keeps its settings.
+  It is loaded from `startup/gui/materialXContainer.gfr`.
+- The library's Merge keeps the library's attributes over the input's, so a library named like a
+  location already in the asset (eg. its own `Looks` Xform) is still a Scope, and its Material prims
+  are written with their shaders.
+- MaterialX > Resolve Material Bindings (`GafferUSD::ResolveMaterialBindings`, C++) updates the
+  `usd:material:binding*` attributes after materials were moved or renamed (Rename, SubTree, a changed
+  Location ...), from rows of From -> To path prefixes matched by whole names, first match wins.
+  Its Node Editor lists the bound materials missing from its output and can add remaps for them,
+  found by name elsewhere in the scene. USDLayerWriter warns about bindings to materials that aren't in
+  its `layer` scene. It was named RemapMaterialBindings at first : `GafferUSD.RemapMaterialBindings`
+  is kept as an alias, so scripts saved with it load.
+- MaterialX > MaterialX Writer (`GafferUSD.MaterialXWriter`, a Python TaskNode) writes the MaterialX
+  materials of a scene to `.mtlx` files, with the MaterialX Python API : a `surfacematerial` per
+  Material location, its shaders at the top of the document and the nodes feeding them in a
+  `NG_<material>` nodegraph, writing only inputs that differ from the node definitions (as the USD
+  export does). One file by default, or one per material with `${material}` in the file name. Texture
+  paths relative to the file (default) or absolute. Optionally a `default` look with a
+  `materialassign` per bound location. Materials with other shaders are skipped with a warning, and
+  each document is checked with MaterialX's validation.
+- MaterialX nodes look and read as MaterialX in the UI (GafferUSDUI/MaterialXUI.py) : the Boxes made by
+  the library and container, EditMaterial(s) and MaterialXAssign are a dark MaterialX blue, the Boxes
+  show the MaterialX logo's emblem as their icon (`python/GafferUSDUI/images/materialXNode.png`, from
+  the MaterialX repository's `documents/Images/MaterialXLogo.png`, Apache-2.0; the logo is a mark of
+  the MaterialX project), and the Node Editor names them (eg. "MaterialX Library" rather than "Box").
+  Their info button opens instruction pages installed in `python/GafferUSDUI/help`, also in
+  Help > MaterialX Look-Dev. MaterialX shader nodes are the same blue, describe their MaterialX node
+  and group, and link to their section of the MaterialX 1.39.4 specification.
+- GafferUI NodeEditor and NodeGadget : a node's `typeLabel` metadata, when set, replaces its type name in the
+  Node Editor header and info tooltip, and in the Graph Editor tooltip.
+- MaterialX shader nodes show only their main inputs in the GraphEditor, like Gaffer's other
+  shaders, with + to show the rest : a curated set for the large surface shaders (eg. 9 of
+  `standard_surface`'s 42), and the inputs MaterialX doesn't mark `uniform` or `uiadvanced` for other
+  nodes. Connected inputs stay visible.
+- SceneReader opens `.mtlx` files directly (needs the Cortex fix on `mtlx-usd-prs`), through USD's MaterialX
+  file format plugin : their materials are material locations under `/MaterialX/Materials`, the same
+  networks as when the file is referenced from a USD layer, ready for MaterialXAssign or EditMaterial.
+  Read only.
+- New `GafferUSD.MaterialXAssign` node (MaterialX > Assign Material) : assigns a material to the filtered
+  locations from a material location in the scene, such as a USD Material prim read by SceneReader,
+  for all purposes, `full` or `preview`, and updates `usd:material:binding` to match. All purposes
+  also removes existing purpose-specific shaders and bindings, which USD would otherwise prefer.
+- New `GafferUSD.EditMaterial` node (MaterialX > Edit Material), like Solaris' or Katana's
+  edit material nodes : "Load from Upstream" rebuilds the MaterialX networks of a material location
+  (such as a USD Material prim read by SceneReader) as USDShader nodes inside it, which can be edited
+  freely : values, connections, new nodes. The result is assigned back to the material location and
+  copied to the locations bound to it, with the purpose of their binding. It is a snapshot : upstream
+  changes are ignored until the next load, which discards the edits. Node graphs are flattened, and
+  texture colour spaces are kept as `<input>_colorspace` plugs.
+  The rebuilt nodes are laid out in columns spaced by their labels, with each node graph in rows of
+  its own framed by a Backdrop titled with its name. Names that mostly share a suffix (the material
+  name that DCCs append, eg. `_teapot_ceramic`) are shown without it, through a new `nodeGadget:label`
+  node metadata that the GraphEditor shows instead of the name ; the names, and so the exported shader
+  names, are kept.
+  The node remembers what it loaded : when the material changes upstream (or goes away), the Node
+  Editor shows "Changed upstream since loaded", and `upstreamChanged()` returns True. Edits inside
+  don't count. EditMaterials lists its materials that changed.
+  It can be disabled (Ctrl+D, or the node's Disable menu item) : an internal Switch driven by its `enabled`
+  plug then passes the input scene through, like a BoxOut pass-through. Nodes loaded before this change
+  get the bypass at their next load.
+- New `GafferUSD.EditMaterials` node (MaterialX > Edit Materials) : edits several materials, with one
+  EditMaterial per material inside, chained in order, each loaded, disabled or deleted on its own. In the
+  Hierarchy View, the right-click menu's "Edit Materials" adds the selected material locations to a new
+  node inserted after the viewed one (or "Add to Edit Materials" when the viewed node is one). Its
+  "Add Selected Materials" button does the same, and "Reload All" reloads every material, after asking.
+- USDShader's UI no longer raises for parameter plugs that aren't Sdr properties.
+- USDLayerWriter keeps material bindings : material locations are never pruned and keep their attributes,
+  and `usd:schemaType` is always kept, so Cortex still writes bindings to the original materials instead of
+  generating new ones. Needs the Cortex binding fixes on `mtlx-usd-prs`.
+  A binding removed in the layer scene is written as an empty target list (`rel material:binding = None`),
+  so the base's binding no longer composes through, as removed attributes are blocked.
+- MaterialX `distribution` inputs (dielectric, conductor, generalized_schlick BSDFs) showed `Invalid` instead of
+  `ggx` : USD gives a lone enum option an empty value, which the UI only replaced with the name for two or more.
+- color4 and vector4 inputs keep their connections from any source. Cycles and RenderMan split them
+  into components, which needs the source's output type; it was guessed from the nodedef name ending
+  in `color4`/`vector4`, so sources such as `multiply_color4FA`, `ifgreater_color4I` or
+  `combine2_vector4VF` were disconnected and rendered black. The type now comes from the nodedef.
+- `ND_image`'s `filtertype` is used in Cycles SVM and RenderMan (it was read as `filterType`).
+- The MaterialX menu has a `surface` node, to make a surface shader from BSDFs and EDFs, and `ln`
+  (listed as `in` before). Some menu labels were misspelt.
+- MaterialX `layer` nodes whose top is a `mix` containing a BSDF that isn't layerable (eg. a diffuse
+  applied through a mask over a zero-weight dielectric) render in Cycles. Cycles' `layer()` hides
+  the whole base when such a closure is in the top, so at render time the layer is distributed over
+  the mix, `mix( layer( fg, base ), layer( bg, base ), m )`, which is exact as MaterialX layering is
+  linear in the top. NVIDIA's MaterialX Teapot ceramic rendered nearly black before.
+- MaterialX `layer` nodes whose top is itself a `layer` attenuate the base in Cycles. Cycles doesn't
+  support a layer in the top of another (it asserts against it, in debug builds only), and in release
+  builds the base showed at full strength. At render time `layer( layer( a, b ), c )` is re-associated
+  as `layer( a, layer( b, c ) )`, which is the same under MaterialX's layering. NVIDIA's Lion has this
+  for its dust (a sheen layered over a masked diffuse); its dust mask is small, so it changes little there.
+- RenderMan renders MaterialX `tiledimage` (and other image nodes that stay OSL shaders rather than
+  becoming a `PxrTexture`). Their files are now converted with `txmake` too: RenderMan's OSL `texture()`
+  returned black for other images, without an error. Their unconnected `texcoord` reads the `st` primvar
+  (Gaffer's `uv`), as Cycles reads `uv`; the OSL default rendered black too. NVIDIA's Lion has a tiled
+  cracks normal map, which made its gold about 30% darker than in Cycles.
+- Cycles converts the textures of MaterialX image nodes to tiled, MIP-mapped `.tx` copies at render
+  time (OSL mode only), with OpenImageIO's `make_texture()`, as RenderMan does with `txmake`. OSL reads
+  plain images (PNG, scanline EXR...) in emulated tiles, decoding much of the file again each time :
+  NVIDIA's Lion took 274 s to its first sample, and takes 8 s once converted. The copies are cached in
+  `$GAFFERCYCLES_TEXTURE_CACHE` (default `gafferCyclesTextures` in the temporary directory; an empty
+  value turns conversion off) and reused until the source's modification time changes, even to an older
+  one. `<UDIM>` tiles are all converted,
+  and images that are already tiled and MIP-mapped are used as they are. Authored data is unchanged.
+- Tools > Cycles > Cache :
+  - Reload Textures : running Cycles renders reread their textures (the `cycles:reloadTextures` renderer command), so
+    edits made on disk show without restarting the render. Converted textures whose source changed are
+    converted again first. Native Cycles image nodes aren't reloaded : Cycles' ImageManager can't reload a
+    single image. New renders always read textures afresh.
+  - Purge Converted Textures... : deletes the texture copies in `GAFFERCYCLES_TEXTURE_CACHE`, after confirmation
+    (showing the folder and size), and only while no render is running. Only `.tx` files in the cache's
+    hash-named folders are deleted.
+- Texture colour spaces are applied once in Arnold. Gaffer converts colour textures with MaterialX's colour
+  transform nodes, because Cycles ignores the colour space that MaterialX 1.39's OSL image shaders also pass
+  to `texture()`. Arnold applies it, so sRGB textures were decoded twice and rendered far too dark (the Lion's
+  brown base rendered near-black, 3.7x darker than Cycles). Once a transform node is inserted, the image's
+  `file_colorspace` is now removed (`sourceColorSpace` set to `raw` on `UsdUVTexture`).
+- RenderMan : normalised USD distant lights follow UsdLux. `PxrDistantLight`'s `areaNormalize` keeps the
+  illuminance of a 0.53 degree light whatever the angle, so a normalised DistantLight with intensity 1 and
+  angle 2 rendered almost black. The radiance is now divided by UsdLux's size factor and the light left
+  unnormalised, matching Cycles and Arnold.
+- RenderMan : `standard_surface` uses the 1.0.1 defaults (`base = 1`, `base_color = 0.8`), so shaders that
+  set only `base_color` (as Houdini writes them) no longer render 20% darker. `USDShader` looks Sdr shaders
+  up by identifier before name, so `ND_standard_surface_surfaceshader` loads version 1.0.1 rather than the
+  1.0.0 definition that shares its name.
+- RenderMan : MaterialX normal maps are oriented as MaterialX (OpenGL) defines them (bumps rendered as
+  dents), and `texcoord` connections into converted `ND_image` nodes go to `PxrTexture`'s `manifold`.
+- Cycles : a MaterialX `layer` over an empty base (eg. `standard_surface` with `base` 0) no longer crashes :
+  Gaffer's `mx_layer_bsdf.osl` returns the top alone. Arnold : creating objects with null attributes
+  (cameras) no longer crashes with GCC 13.
+- ShaderTweaks and ShaderQuery have MaterialX shader presets : `mtlx:surface`, `mtlx:displacement`,
+  `mtlx:volume`, and their `:full` and `:preview` variants.
+- MaterialXAssign's material browser, with "Show only materials" on, lists a MaterialX Library's materials
+  as well as USD Material prims read by SceneReader.
+- MaterialX shader nodes keep their MaterialX colour when duplicated or pasted (they stayed grey until the
+  script was reloaded).
+- The Boxes made by the MaterialX tools hide their plug creators : the four `+` in the Graph Editor and
+  the Node Editor's `+`. They can be turned back on per node in the UI Editor.
+- Windows fixes, from a Windows build of this branch : `IECoreMaterialX` imports without `MATERIALX_ROOT`;
+  MaterialX Library and MaterialX Writer paths use `/` separators (backslashes were taken as escapes);
+  Cycles' Reload Textures closes textures before replacing them (Windows refuses to replace an open file);
+  the file browser treats `C:` as the drive root and ignores trailing separators; File > Open keeps the
+  window's position and its maximized or full-screen state.
+- Tests for the `full` purpose fallback, UDIM tiles, unsupported custom attribute types and
+  texture colour spaces (`GafferCyclesTest` `RendererTest`), and for the colour transforms
+  (`IECoreMaterialXTest`).
+
+### OpenPBR by renderer ###
+
+`open_pbr_surface` (OpenPBR 1.1, from MaterialX 1.39.4) renders in all three renderers, by three
+different routes. Checked on 2026-12-20 by rendering 45 spheres, most changing one input, in each
+renderer and comparing them with Cycles.
+
+- **Cycles** renders MaterialX's own OpenPBR shading graph, so it is the reference. Not supported :
+  the transmission medium (`transmission_depth`, `transmission_scatter`, which Cycles drops with a
+  warning), dispersion, and thin film on dielectrics (Cycles 5.1's dielectric Fresnel ignores it; metals
+  work; Cycles 5.3 adds it). **Known bug** : MaterialX glass (OpenPBR, `standard_surface`,
+  `dielectric_bsdf`) refracts wrongly where rays leave the object, as a weak lens : Cycles' OSL
+  `dielectric_bsdf` doesn't invert the IOR on back faces, as its own glass shader does before the closure.
+  Blender fixed it upstream (commit 0c293e8), after Cycles 5.1.
+- **Arnold** renders its native `openpbr_surface`, with all 41 inputs. The most complete : the only one
+  that renders the transmission medium, dispersion and thin-walled glass. Small differences : a partial
+  coat, emission under a coat, and subsurface.
+- **RenderMan** (RIS and XPU) renders the translation to `standard_surface` (`PxrSurface`). Lost or
+  changed : `geometry_opacity` (renders opaque), the coat normal, tangents, dispersion, the transmission
+  medium and thin-walled glass; thin film is all or nothing and takes over the specular IOR; fuzz is
+  darker. **Known bug** : a partial `base_metalness` (0.5) renders 0.6 times too dark (0 and 1 are fine).
+  RenderMan 27.3 XPU evaluates MaterialX OpenPBR natively only through Hydra, which Gaffer doesn't use.
+
+### Requirements and limitations ###
+
+- **MaterialX only renders with Cycles' OSL shading system** (CPU, or OptiX). With SVM, MaterialX
+  surfaces are ignored.
+- **USD export needs a patched Cortex** : [ilasolomon/cortex `mtlx-shader-ids`](https://github.com/ilasolomon/cortex/tree/mtlx-shader-ids).
+  Without it, exported MaterialX shaders get `mtlx:ND_*` ids that other applications can't find.
+  With it, exports have standard `ND_*` ids and render in Houdini (Karma).
+  [ilasolomon/cortex `mtlx-usd-prs`](https://github.com/ilasolomon/cortex/tree/mtlx-usd-prs) adds
+  ImageEngine/cortex#1453 (texture colour spaces), #1521 (Material prims and bindings) and #1530
+  (GeomSubsets) on top. Texture colour spaces from USD files need it, and so do per-face-set
+  materials (GeomSubsets in the `materialBind` family), which render in Cycles, Arnold and RenderMan.
+  It also writes only the MaterialX inputs that differ from their node definition's defaults (from
+  USD's Sdr registry) and aren't connected, so an exported EditMaterial holds what was changed rather
+  than every input. Inputs MaterialX fills from the geometry (`texcoord`, `normal`, `tangent`), which
+  have no default, are no longer written as zero constants.
+- Build with `MATERIALX_ROOT` set, running SCons with a Python that has MaterialX's Python bindings
+  (eg. the dependency bundle's), because `SConstruct` generates the OSL shaders.
+- Built and tested on Linux, with the Cortex 10.7.4.0 `linux-platform25` dependency bundle (Cycles 5.1.0,
+  MaterialX 1.39.4) and gcc 13, with RenderMan 27.3 and Arnold 7.5. The Windows fixes above come from a
+  Windows build of this branch.
+- Known gaps : `lama_surface` has no OSL shader, so only RenderMan (native `LamaSurface`) renders it. MaterialX 1.39.4 has no OSL implementation
+  for `hextiledimage`, `hextilednormalmap`, the `*_vdf` nodes, `mix_displacementshader` or
+  `mix_volumeshader`. Cycles' SVM mode is untested. A `mix` of two surface shaders inside a `.mtlx`
+  file referenced from USD still renders black : USD's MaterialX reader (USD 26.05) drops the `fg`
+  and `bg` connections ("Shader not found"), so they never reach Gaffer.
+
 # Gaffer #
 
 Gaffer is a VFX application that enables look developers, lighters, and compositors to easily build, tweak, iterate, and render scenes. Gaffer supports in-application scripting in Python and [OSL](https://github.com/AcademySoftwareFoundation/OpenShadingLanguage), so VFX artists and technical directors can design shaders, automate processes, and build production workflows.

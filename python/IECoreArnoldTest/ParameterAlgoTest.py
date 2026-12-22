@@ -101,6 +101,39 @@ class ParameterAlgoTest( unittest.TestCase ) :
 			self.assertEqual( arnold.AiArrayGetUInt( a, 0 ), 12 )
 			self.assertEqual( arnold.AiArrayGetUInt( a, 1 ), 2147483649 )
 
+	def testBoolFromIntData( self ) :
+
+		# Houdini authors MaterialX booleans such as `thin_walled` as `int` in USD.
+
+		with IECoreArnold.UniverseBlock( writable = True ) as universe :
+
+			n = arnold.AiNode( universe, "standard_surface" )
+
+			with IECore.CapturingMessageHandler() as mh :
+				IECoreArnold.ParameterAlgo.setParameter( n, "thin_walled", IECore.IntData( 1 ) )
+			self.assertEqual( mh.messages, [] )
+			self.assertTrue( arnold.AiNodeGetBool( n, "thin_walled" ) )
+
+			IECoreArnold.ParameterAlgo.setParameter( n, "thin_walled", IECore.IntData( 0 ) )
+			self.assertFalse( arnold.AiNodeGetBool( n, "thin_walled" ) )
+
+	def testIntFromBoolData( self ) :
+
+		# OSL has no boolean type, so MaterialX `boolean` inputs are `int` parameters
+		# on OSL shaders, while Gaffer gives them `BoolData`.
+
+		with IECoreArnold.UniverseBlock( writable = True ) as universe :
+
+			n = arnold.AiUniverseGetOptions( universe )
+
+			with IECore.CapturingMessageHandler() as mh :
+				IECoreArnold.ParameterAlgo.setParameter( n, "AA_samples", IECore.BoolData( True ) )
+			self.assertEqual( mh.messages, [] )
+			self.assertEqual( arnold.AiNodeGetInt( n, "AA_samples" ), 1 )
+
+			IECoreArnold.ParameterAlgo.setParameter( n, "AA_samples", IECore.BoolData( False ) )
+			self.assertEqual( arnold.AiNodeGetInt( n, "AA_samples" ), 0 )
+
 	def testVectorFromScalarData( self ) :
 
 		with IECoreArnold.UniverseBlock( writable = True ) as universe :

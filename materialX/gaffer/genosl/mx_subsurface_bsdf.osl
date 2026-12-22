@@ -1,0 +1,18 @@
+// Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+// Based on MaterialX 1.39.4 `libraries/pbrlib/genosl/mx_subsurface_bsdf.osl` (Apache License 2.0).
+//
+// Gaffer implementation of the MaterialX `subsurface_bsdf` node for Cycles 5.1. It backports
+// Cycles 5.2's fix to its OSL `subsurface_bssrdf` closure (blender/cycles 4f1067b3) :
+//
+// - Cycles' random walk divides its throughput by the albedo, expecting the closure weight
+//   to include it, as the native Principled BSDF's does. Cycles 5.1's `subsurface_bssrdf`
+//   leaves the albedo out of the weight, so MaterialX subsurface rendered near-white.
+// - Cycles 5.1 scales the random walk radius by 1/(4pi), a legacy adjustment that Cycles 5.2
+//   drops for this closure "to match MaterialX". We multiply by 4pi to cancel it.
+//
+// Remove this file when moving to Cycles 5.2 or later, which does both itself.
+
+void mx_subsurface_bsdf( float weight, color albedo, color radius, float anisotropy, normal N, output BSDF bsdf )
+{
+    bsdf = weight * albedo * subsurface_bssrdf( N, albedo, radius * ( 4.0 * M_PI ), anisotropy );
+}

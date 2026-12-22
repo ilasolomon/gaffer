@@ -36,6 +36,7 @@
 
 #include "boost/python.hpp"
 
+#include "GafferUSD/ResolveMaterialBindings.h"
 #include "GafferUSD/USDAttributes.h"
 #include "GafferUSD/USDLayerWriter.h"
 #include "GafferUSD/USDLight.h"
@@ -44,8 +45,36 @@
 
 #include "GafferDispatchBindings/TaskNodeBinding.h"
 
+#include "IECorePython/ScopedGILRelease.h"
+
 using namespace boost::python;
 using namespace GafferUSD;
+
+namespace
+{
+
+std::string remapWrapper( const std::string &path, boost::python::object pythonRemaps )
+{
+	std::vector<std::pair<std::string, std::string>> remaps;
+	for( boost::python::ssize_t i = 0, n = boost::python::len( pythonRemaps ); i < n; ++i )
+	{
+		boost::python::object r = pythonRemaps[i];
+		remaps.push_back( {
+			boost::python::extract<std::string>( r[0] ),
+			boost::python::extract<std::string>( r[1] )
+		} );
+	}
+	return ResolveMaterialBindings::remap( path, remaps );
+}
+
+IECore::CompoundDataPtr missingMaterialsWrapper( const GafferScene::ScenePlug &scene )
+{
+	// The scene may be computed by Python, such as by an Expression.
+	IECorePython::ScopedGILRelease gilRelease;
+	return ResolveMaterialBindings::missingMaterials( &scene );
+}
+
+} // namespace
 
 BOOST_PYTHON_MODULE( _GafferUSD )
 {
@@ -55,5 +84,11 @@ BOOST_PYTHON_MODULE( _GafferUSD )
 	GafferDispatchBindings::TaskNodeClass<USDLayerWriter>();
 	GafferBindings::DependencyNodeClass<USDLight>();
 	GafferBindings::DependencyNodeClass<USDMeshLight>();
+	GafferBindings::DependencyNodeClass<ResolveMaterialBindings>()
+		.def( "remap", &remapWrapper )
+		.staticmethod( "remap" )
+		.def( "missingMaterials", &missingMaterialsWrapper )
+		.staticmethod( "missingMaterials" )
+	;
 
 }

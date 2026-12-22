@@ -42,6 +42,8 @@
 #include "GafferCycles/IECoreCyclesPreview/ShaderNetworkAlgo.h"
 #include "GafferCycles/IECoreCyclesPreview/SocketAlgo.h"
 
+#include "TextureAlgo.h"
+
 #include "Attributes.h"
 #include "IEDisplayOutputDriver.h"
 #include "NodeDeleter.h"
@@ -368,6 +370,24 @@ namespace
 
 using SharedGeometryPtr = std::shared_ptr<const ccl::Geometry>;
 
+// Returns the names of the material binding face sets that the faces
+// of a mesh belong to, in the order used for shader indices by `MeshAlgo`.
+std::vector<std::string> faceSetNames( const IECore::Object *object )
+{
+	if( auto mesh = IECore::runTimeCast<const IECoreScene::MeshPrimitive>( object ) )
+	{
+		auto it = mesh->variables.find( "geomSubset:materialBind" );
+		if( it != mesh->variables.end() && it->second.interpolation == IECoreScene::PrimitiveVariable::Uniform && it->second.indices )
+		{
+			if( auto names = IECore::runTimeCast<const IECore::StringVectorData>( it->second.data.get() ) )
+			{
+				return names->readable();
+			}
+		}
+	}
+	return {};
+}
+
 class GeometryCache
 {
 
@@ -456,7 +476,7 @@ class GeometryCache
 			if( geometry )
 			{
 				geometry->name = ccl::ustring( nodeName.c_str() );
-				attributes->applyShader( geometry.get(), m_scene );
+				attributes->applyShader( geometry.get(), m_scene, faceSetNames( samples.front().get() ) );
 				attributes->applyGeometry( geometry.get(), m_scene );
 			}
 
@@ -545,10 +565,10 @@ class CyclesObject : public IECoreScenePreview::Renderer::ObjectInterface
 
 	public :
 
-		CyclesObject( ccl::Scene *scene, const SharedGeometryPtr &geometry, const std::string &name, LightLinker *lightLinker, NodeDeleter *nodeDeleter )
+		CyclesObject( ccl::Scene *scene, const SharedGeometryPtr &geometry, const std::string &name, LightLinker *lightLinker, NodeDeleter *nodeDeleter, const std::vector<std::string> &faceSetNames = {} )
 			:	m_scene( scene ),
 				m_object( SceneAlgo::createNodeWithLock<ccl::Object>( scene ), NodeDeleter::ObjectDeleter( nodeDeleter ) ),
-				m_geometry( geometry ), m_attributes( nullptr ), m_lightLinker( lightLinker )
+				m_geometry( geometry ), m_faceSetNames( faceSetNames ), m_attributes( nullptr ), m_lightLinker( lightLinker )
 		{
 			assert( m_geometry );
 			m_object->name = ccl::ustring( name.c_str() );
@@ -686,7 +706,7 @@ class CyclesObject : public IECoreScenePreview::Renderer::ObjectInterface
 			// risk changing the shading on other objects. But currently we prefer that
 			// to the alternative of failing the edit and issuing all-new geometry.
 			// Ideally Cycles would assign shaders to `ccl::Object` instead.
-			cyclesAttributes->applyShader( const_cast<ccl::Geometry *>( m_geometry.get() ), m_scene );
+			cyclesAttributes->applyShader( const_cast<ccl::Geometry *>( m_geometry.get() ), m_scene, m_faceSetNames );
 			m_attributes = cyclesAttributes;
 
 			return true;
@@ -708,6 +728,7 @@ class CyclesObject : public IECoreScenePreview::Renderer::ObjectInterface
 		using UniqueObjectPtr = std::unique_ptr<ccl::Object, NodeDeleter::ObjectDeleter>;
 		UniqueObjectPtr m_object;
 		SharedGeometryPtr m_geometry;
+		const std::vector<std::string> m_faceSetNames;
 		ConstAttributesPtr m_attributes;
 		LightLinker *m_lightLinker;
 		IECoreScenePreview::Renderer::ConstObjectSetPtr m_linkedLights;
@@ -1395,7 +1416,7 @@ class CyclesRenderer final : public IECoreScenePreview::Renderer
 				{
 					return nullptr;
 				}
-				result = new CyclesObject( m_scene, geometry, name, &m_lightLinker, m_nodeDeleter.get() );
+				result = new CyclesObject( m_scene, geometry, name, &m_lightLinker, m_nodeDeleter.get(), faceSetNames( samples.front().get() ) );
 			}
 			else
 			{
@@ -1427,7 +1448,7 @@ class CyclesRenderer final : public IECoreScenePreview::Renderer
 				return nullptr;
 			}
 
-			ObjectInterfacePtr result = new CyclesObject( m_scene, geometry, name, &m_lightLinker, m_nodeDeleter.get() );
+			ObjectInterfacePtr result = new CyclesObject( m_scene, geometry, name, &m_lightLinker, m_nodeDeleter.get(), faceSetNames( samples.front().get() ) );
 			result->attributes( attributes );
 			return result;
 		}
@@ -1581,6 +1602,12 @@ class CyclesRenderer final : public IECoreScenePreview::Renderer
 				updateOptions();
 				return sessionParamsAsData( m_session->params );
 			}
+			else if( name == "cycles:reloadTextures" )
+			{
+				acquireSession();
+				reloadTextures();
+				return new IECore::BoolData( true );
+			}
 			else if( boost::starts_with( name.string(), "cycles:" ) || name.string().find( ":" ) == string::npos )
 			{
 				IECore::msg( IECore::Msg::Warning, "CyclesRenderer::command", fmt::format( "Unknown command \"{}\"", name.c_str() ) );
@@ -1658,6 +1685,54 @@ class CyclesRenderer final : public IECoreScenePreview::Renderer
 			params.texture_limit = optionValue<int>( g_textureLimitOptionName, params.texture_limit, modified );
 			params.shadingsystem = nameToShadingSystemEnum( optionValue<string>( g_shadingsystemOptionName, "OSL", modified ) );
 			return params;
+		}
+
+		// Rereads the textures used by OSL shaders, including MaterialX's, so that
+		// edits made to them on disk show in a running render. Textures converted
+		// by `TextureAlgo` are converted again first if their source has changed.
+		/// \todo Native Cycles image nodes are loaded by Cycles' `ImageManager`,
+		/// which has no way to reload a single image : they aren't reloaded.
+		void reloadTextures()
+		{
+			// Pause, so the render doesn't open the textures again while they are
+			// replaced. Windows can't replace a file that is open : the texture
+			// system must close the converted textures before `refreshTextures()`
+			// renames the new conversions over them.
+			const bool resume = m_rendering && m_renderType == Interactive;
+			if( resume )
+			{
+				pause();
+			}
+
+			invalidateTextures();
+			TextureAlgo::refreshTextures();
+			invalidateTextures();
+
+			if( resume )
+			{
+				// Restart sampling, so the whole image uses the new textures.
+				m_session->reset( m_session->params, m_bufferParams );
+				m_session->set_pause( false );
+			}
+			else if( m_rendering )
+			{
+				m_session->reset( m_session->params, m_bufferParams );
+			}
+		}
+
+		// Closes the textures the OSL texture system has open, and rereads them
+		// when they are next used.
+		void invalidateTextures()
+		{
+#ifdef WITH_OSL
+			if( m_scene->shader_manager->use_osl() )
+			{
+				if( OSL::TextureSystem *textureSystem = m_scene->osl_manager->get_texture_system() )
+				{
+					textureSystem->invalidate_all( /* force = */ true );
+				}
+			}
+#endif
 		}
 
 		void acquireSession()

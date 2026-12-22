@@ -45,12 +45,19 @@ using namespace IECore;
 using namespace IECoreScene;
 using namespace IECoreRenderMan;
 
+namespace
+{
+
+const RtUString g_shadeFaceSet( "shade:faceset" );
+
+} // namespace
+
 GeometryPrototypeCache::GeometryPrototypeCache( Session *session )
 	:	m_session( session )
 {
 }
 
-GeometryPrototypePtr GeometryPrototypeCache::get( const IECoreScenePreview::Renderer::ObjectSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &sampleTimes, const Attributes *attributes, const std::string &messageContext )
+GeometryPrototypePtr GeometryPrototypeCache::get( const IECoreScenePreview::Renderer::ObjectSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &sampleTimes, const Attributes *attributes, const std::string &messageContext, const std::vector<int> *faceSet )
 {
 	auto converter = [&] ( const IECoreScenePreview::Renderer::ObjectSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &sampleTimes, const Attributes *attributes, Session *session, GeometryPrototypePtr &result ) {
 
@@ -66,6 +73,10 @@ GeometryPrototypePtr GeometryPrototypeCache::get( const IECoreScenePreview::Rend
 		if( !type.Empty() )
 		{
 			primVars.RtParamList::Inherit( attributes->prototypeAttributes() );
+			if( faceSet )
+			{
+				primVars.SetIntegerArray( g_shadeFaceSet, faceSet->data(), faceSet->size() );
+			}
 			result = new GeometryPrototype(
 				session->riley->CreateGeometryPrototype( riley::UserId(), type, displacement, primVars ),
 				session
@@ -88,6 +99,10 @@ GeometryPrototypePtr GeometryPrototypeCache::get( const IECoreScenePreview::Rend
 	{
 		samples[i]->hash( h );
 		h.append( sampleTimes[i] );
+	}
+	if( faceSet )
+	{
+		h.append( faceSet->data(), faceSet->size() );
 	}
 
 	auto [it, inserted] = m_cache.emplace(

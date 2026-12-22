@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+  Distributed under the same BSD-style licence as Gaffer (see LICENSE).
+-->
+<html><head><meta charset="utf-8"><title>Edit Materials</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p class="nav"><a href="index.html">MaterialX look-dev</a> · <a href="MaterialXLibrary.html">MaterialX Library</a> · <a href="MaterialXContainer.html">MaterialX Container</a> · <a href="MaterialXAssign.html">Assign Material</a> · <a href="EditMaterial.html">Edit Material</a> · <a href="EditMaterials.html">Edit Materials</a> · <a href="ResolveMaterialBindings.html">Resolve Material Bindings</a> · <a href="MaterialXWriter.html">MaterialX Writer</a></p>
+<h1>Edit Materials</h1>
+
+<p>Edits several upstream materials at once : one <a href="EditMaterial.html">Edit Material</a>
+per material inside, chained in order.</p>
+
+<h2>Adding materials</h2>
+<ul>
+<li>Select material locations in the Hierarchy View, right-click and choose <i>Edit Materials</i> to make the node, or <i>Add to Edit Materials</i> when one is already selected.</li>
+<li>Or press <b>Add Selected Materials</b> on the node. Materials already in it, and locations that aren&apos;t materials, are skipped.</li>
+</ul>
+
+<h2>Settings</h2>
+<table>
+<tr><th>Plug</th><th>What it does</th></tr>
+<tr><td>Add Selected Materials</td><td>Adds an Edit Material for each selected material location, and loads it.</td></tr>
+<tr><td>Reload All</td><td>Loads every material from upstream again, discarding the edits (Undo brings them back). It asks first.</td></tr>
+</table>
+
+<h2>Editing</h2>
+<p>Enter the node to see the Edit Materials, one per material, and enter one of them to edit its
+shader nodes. Each can be reloaded, disabled or deleted on its own. The Node Editor lists the
+materials that <i>changed upstream since loaded</i>.</p>
+
+</body></html>

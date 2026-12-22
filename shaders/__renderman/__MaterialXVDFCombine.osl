@@ -1,0 +1,78 @@
+//////////////////////////////////////////////////////////////////////////
+//
+//  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+//
+//  Redistribution and use in source and binary forms, with or without
+//  modification, are permitted provided that the following conditions are
+//  met:
+//
+//      * Redistributions of source code must retain the above
+//        copyright notice, this list of conditions and the following
+//        disclaimer.
+//
+//      * Redistributions in binary form must reproduce the above
+//        copyright notice, this list of conditions and the following
+//        disclaimer in the documentation and/or other materials provided with
+//        the distribution.
+//
+//      * Neither the name of John Haddon nor the names of
+//        any other contributors to this software may be used to endorse or
+//        promote products derived from this software without specific prior
+//        written permission.
+//
+//  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+//  IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+//  THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+//  PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+//  CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+//  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+//  PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+//  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+//  LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+//  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+//  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+//////////////////////////////////////////////////////////////////////////
+
+// RenderMan implementation of the MaterialX `mix`, `add` and `multiply` VDF nodes,
+// on the coefficients output by `__MaterialXVDF` (see there). `a` is `fg` or `in1`,
+// `b` is `bg` or `in2`. Mode 0 mixes `b` towards `a` by `amount` (the `mix` input),
+// 1 adds them, and 2 scales `a` by `weight * weightF`.
+
+shader __MaterialXVDFCombine
+(
+	color aAbsorption = 0,
+	color aScattering = 0,
+	color aAnisotropy = 0,
+	color bAbsorption = 0,
+	color bScattering = 0,
+	color bAnisotropy = 0,
+	int mode = 0,
+	float amount = 0,
+	color weight = 1,
+	float weightF = 1,
+	output color absorptionOut = 0,
+	output color scatteringOut = 0,
+	output color anisotropyOut = 0
+)
+{
+	if( mode == 0 )
+	{
+		absorptionOut = mix( bAbsorption, aAbsorption, amount );
+		scatteringOut = mix( bScattering, aScattering, amount );
+		anisotropyOut = mix( bAnisotropy, aAnisotropy, amount );
+	}
+	else if( mode == 1 )
+	{
+		absorptionOut = aAbsorption + bAbsorption;
+		scatteringOut = aScattering + bScattering;
+		anisotropyOut = aAnisotropy + bAnisotropy;
+	}
+	else
+	{
+		color w = weight * weightF;
+		absorptionOut = aAbsorption * w;
+		scatteringOut = aScattering * w;
+		anisotropyOut = aAnisotropy * w;
+	}
+}

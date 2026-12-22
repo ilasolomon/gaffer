@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+  Distributed under the same BSD-style licence as Gaffer (see LICENSE).
+-->
+<html><head><meta charset="utf-8"><title>Edit Material</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p class="nav"><a href="index.html">MaterialX look-dev</a> · <a href="MaterialXLibrary.html">MaterialX Library</a> · <a href="MaterialXContainer.html">MaterialX Container</a> · <a href="MaterialXAssign.html">Assign Material</a> · <a href="EditMaterial.html">Edit Material</a> · <a href="EditMaterials.html">Edit Materials</a> · <a href="ResolveMaterialBindings.html">Resolve Material Bindings</a> · <a href="MaterialXWriter.html">MaterialX Writer</a></p>
+<h1>Edit Material</h1>
+
+<p>Changes a material that already exists upstream, such as a USD <code>Material</code> prim of a
+referenced asset. It rebuilds the material&apos;s MaterialX network inside itself as shader nodes,
+which you edit like any others; the result is assigned back to the material and to the locations
+bound to it.</p>
+
+<h2>Settings</h2>
+<table>
+<tr><th>Plug</th><th>What it does</th></tr>
+<tr><td>Location</td><td>The material to edit. It must be a <code>Material</code> with MaterialX shaders.</td></tr>
+<tr><td>Load from Upstream</td><td>Rebuilds the network inside from the material upstream. Edits made since the last load are lost (Undo brings them back).</td></tr>
+</table>
+
+<h2>Steps</h2>
+<ol>
+<li>Select the material in the Hierarchy View, right-click and choose <i>Edit Materials</i> (this makes an <a href="EditMaterials.html">Edit Materials</a> node), or add Edit Material, set <i>Location</i> and press <i>Load from Upstream</i>.</li>
+<li>Enter the node to see the network : one column per step, each node graph framed by a backdrop.</li>
+<li>Change values, connections, add or delete nodes.</li>
+</ol>
+
+<div class="note">The network is a <b>snapshot</b>. When the material changes upstream after loading,
+the Node Editor shows <i>Changed upstream since loaded</i> : load again to pick up the change
+(edits are lost), or keep your version.</div>
+
+<p>Exported with a USD Layer Writer, only the values that differ from the asset are written, and
+MaterialX inputs at their default are left out.</p>
+
+</body></html>

@@ -104,6 +104,19 @@ if os.environ.get( "GAFFERRENDERMAN_HIDE_UI", "" ) != "1" :
 
 		] )
 
+# MaterialX networks. USD material bindings with a purpose are read with
+# the purpose as a suffix, so those are listed too.
+__registerShaderPresets( [
+
+		( "MaterialX/Surface", "mtlx:surface" ),
+		( "MaterialX/Surface (Full Purpose)", "mtlx:surface:full" ),
+		( "MaterialX/Surface (Preview Purpose)", "mtlx:surface:preview" ),
+		( "MaterialX/Displacement", "mtlx:displacement" ),
+		( "MaterialX/Displacement (Full Purpose)", "mtlx:displacement:full" ),
+		( "MaterialX/Volume", "mtlx:volume" ),
+
+	] )
+
 __registerShaderPresets( [
 
 		( "OpenGL/Surface", "gl:surface" ),

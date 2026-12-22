@@ -226,6 +226,8 @@ if os.environ.get( "CYCLES_ROOT" ) and moduleSearchPath.find( "GafferCycles" ) :
 			nodeMenu.append( "/Cycles/Attributes", GafferCycles.CyclesAttributes, searchText = "CyclesAttributes" )
 			nodeMenu.append( "/Cycles/Shader Ball", GafferCycles.CyclesShaderBall, searchText = "CyclesShaderBall" )
 
+			GafferCyclesUI.CacheMenu.appendDefinitions( scriptWindowMenu, "/Tools/Cycles" )
+
 	except Exception as m :
 
 		stacktrace = traceback.format_exc()
@@ -565,6 +567,40 @@ if os.environ.get( "GAFFERUSD_HIDE_LIGHT_UI", "" ) != "1" :
 
 nodeMenu.append( "/USD/Attributes", GafferUSD.USDAttributes, searchText = "USDAttributes" )
 nodeMenu.append( "/USD/Layer Writer", GafferUSD.USDLayerWriter, searchText = "USDLayerWriter" )
+
+# MaterialX nodes : the material tools, then the shaders by category.
+
+nodeMenu.append( "/MaterialX/MaterialX Library", GafferUSDUI.MaterialXLibrary.create, searchText = "MaterialXLibrary" )
+nodeMenu.append( "/MaterialX/MaterialX Container", GafferUSDUI.MaterialXLibrary.createContainer, searchText = "MaterialXContainer" )
+nodeMenu.append(
+	"/MaterialX/Import MaterialX Files...",
+	lambda menu : GafferUSDUI.MaterialXLibrary.importFiles( parentWindow = menu.ancestor( GafferUI.Window ) ),
+	searchText = "ImportMaterialX"
+)
+nodeMenu.append( "/MaterialX/Assign Material", GafferUSD.MaterialXAssign, searchText = "MaterialXAssign" )
+scriptWindowMenu.append(
+	"/Help/MaterialX Look-Dev",
+	{
+		"command" : functools.partial( GafferUI.showURL, GafferUSDUI.MaterialXUI.helpURL( "index" ) ),
+		"active" : bool( GafferUSDUI.MaterialXUI.helpURL( "index" ) ),
+	}
+)
+nodeMenu.append( "/MaterialX/Edit Material", GafferUSD.EditMaterial, searchText = "EditMaterial" )
+nodeMenu.append( "/MaterialX/Edit Materials", GafferUSD.EditMaterials, searchText = "EditMaterials" )
+nodeMenu.append( "/MaterialX/Resolve Material Bindings", GafferUSD.ResolveMaterialBindings, searchText = "ResolveMaterialBindings" )
+nodeMenu.append( "/MaterialX/MaterialX Writer", GafferUSD.MaterialXWriter, searchText = "MaterialXWriter" )
+
+def __mtlxShaderTweaks() :
+
+	# The standard ShaderTweaks node, set up for MaterialX shaders.
+	node = GafferScene.ShaderTweaks()
+	node["shader"].setValue( "mtlx:surface" )
+	return node
+
+nodeMenu.append( "/MaterialX/Shader Tweaks", __mtlxShaderTweaks, searchText = "ShaderTweaks" )
+nodeMenu.definition().append( "/MaterialX/ShadersDivider", { "divider" : True } )
+
+GafferUSDUI.MaterialXShaderMenu.appendShaders( nodeMenu.definition(), prefix = "/MaterialX" )
 
 # Dispatch nodes
 

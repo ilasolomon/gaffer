@@ -37,7 +37,15 @@
 __import__( "GafferScene" )
 
 from ._GafferUSD import *
+# The name ResolveMaterialBindings had before 2026-12-14, so that scripts saved
+# with it still load (they are saved with the new name).
+RemapMaterialBindings = ResolveMaterialBindings
 ## \todo Remove for Gaffer 1.9, in favour of GafferScene.PromotePointInstances.
 from .PromotePointInstances import PromotePointInstances
+from .MaterialXAssign import MaterialXAssign
+from . import USDShaderAlgo
+from .EditMaterial import EditMaterial
+from .EditMaterials import EditMaterials
+from .MaterialXWriter import MaterialXWriter
 
 __import__( "IECore" ).loadConfig( "GAFFER_STARTUP_PATHS", subdirectory = "GafferUSD" )

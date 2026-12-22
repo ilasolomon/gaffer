@@ -36,6 +36,7 @@
 
 import math
 import os
+import pathlib
 import time
 import unittest
 import random
@@ -639,6 +640,676 @@ class RendererTest( GafferTest.TestCase ) :
 
 				image = OpenImageIO.ImageBuf( fileName )
 				self.assertEqual( image.getpixel( 320, 240, 0 ), ( 1.0, 0.5, 0.25, 1.0 ) )
+
+	def testMaterialXVolume( self ) :
+
+		# `mtlx:volume` is converted to `PxrVolume`, with the MaterialX VDFs passed as
+		# their coefficients. A unit box with no lights : alpha is `1 - exp( -absorption )`,
+		# and emission adds `edf / absorption * alpha`.
+
+		def volume( vdfs, connections, edf = None ) :
+
+			shaders = { "volume" : IECoreScene.Shader( "ND_volume", "mtlx:volume" ) }
+			shaders.update( vdfs )
+			connections = connections + [ ( ( "vdf", "out" ), ( "volume", "vdf" ) ) ]
+			if edf is not None :
+				shaders["edf"] = IECoreScene.Shader( "ND_uniform_edf", "mtlx:shader", { "color" : edf } )
+				connections.append( ( ( "edf", "out" ), ( "volume", "edf" ) ) )
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = ( "volume", "out" ) )
+
+		absorbed = 1 - math.exp( -1 )
+		anisotropic = IECoreScene.Shader( "ND_anisotropic_vdf", "mtlx:shader", { "absorption" : imath.V3f( 1 ), "scattering" : imath.V3f( 0 ) } )
+		for name, network, expected in [
+			( "anisotropic_vdf", volume( { "vdf" : anisotropic }, [] ), imath.Color4f( 0, 0, 0, absorbed ) ),
+			(
+				# The `vector3` value of `multiply_vector3FA` has no interpretation, which
+				# RenderMan doesn't accept for a `vector` parameter unless it is converted.
+				"absorption_vdf",
+				volume(
+					{
+						"vdf" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader" ),
+						"multiply" : IECoreScene.Shader( "ND_multiply_vector3FA", "mtlx:shader", { "in1" : imath.V3f( 2 ), "in2" : 0.5 } ),
+					},
+					[ ( ( "multiply", "out" ), ( "vdf", "absorption" ) ) ]
+				),
+				imath.Color4f( 0, 0, 0, absorbed )
+			),
+			(
+				"mix_vdf",
+				volume(
+					{
+						"vdf" : IECoreScene.Shader( "ND_mix_vdf", "mtlx:shader", { "mix" : 0.25 } ),
+						"fg" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 4 ) } ),
+						"bg" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 0 ) } ),
+					},
+					[ ( ( "fg", "out" ), ( "vdf", "fg" ) ), ( ( "bg", "out" ), ( "vdf", "bg" ) ) ]
+				),
+				imath.Color4f( 0, 0, 0, absorbed )
+			),
+			(
+				"edf",
+				volume( { "vdf" : anisotropic }, [], edf = imath.Color3f( 1, 0.5, 0 ) ),
+				imath.Color4f( absorbed, absorbed * 0.5, 0, absorbed )
+			),
+		] :
+			with self.subTest( name = name ) :
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = str( self.temporaryDirectory() / "test.exr" )
+				renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+				renderer.object(
+					"box",
+					IECoreScene.MeshPrimitive.createBox( imath.Box3f( imath.V3f( -0.5 ), imath.V3f( 0.5 ) ) ),
+					renderer.attributes( IECore.CompoundObject( { "mtlx:volume" : network } ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				color = OpenImageIO.ImageBuf( fileName ).getpixel( 320, 240 )
+				for i in range( 4 ) :
+					self.assertAlmostEqual( color[i], expected[i], delta = 0.02 )
+
+	def testMaterialXBSDFs( self ) :
+
+		# MaterialX BSDFs and EDFs are rendered with Lama shaders.
+
+		for name, network, expected in [
+			(
+				# MaterialX `mix` takes `fg` over `bg`.
+				"mixEDF",
+				IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface" : IECoreScene.Shader( "ND_surface", "mtlx:surface" ),
+						"mix" : IECoreScene.Shader( "ND_mix_edf", "mtlx:shader", { "mix" : 0.25 } ),
+						"fg" : IECoreScene.Shader( "ND_uniform_edf", "mtlx:shader", { "color" : imath.Color3f( 1, 2, 3 ) } ),
+						"bg" : IECoreScene.Shader( "ND_uniform_edf", "mtlx:shader", { "color" : imath.Color3f( 0 ) } ),
+					},
+					connections = [
+						( ( "fg", "out" ), ( "mix", "fg" ) ),
+						( ( "bg", "out" ), ( "mix", "bg" ) ),
+						( ( "mix", "out" ), ( "surface", "edf" ) ),
+					],
+					output = ( "surface", "out" ),
+				),
+				( 0.25, 0.5, 0.75 ),
+			),
+			(
+				# A layer's base receives what the top doesn't reflect : nearly
+				# everything, for a sheen at half weight. A connected weight scaled
+				# with `LamaAdd` would halve the base instead.
+				"layerTopWeight",
+				IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface" : IECoreScene.Shader( "ND_surface", "mtlx:surface" ),
+						"layer" : IECoreScene.Shader( "ND_layer_bsdf", "mtlx:shader" ),
+						"top" : IECoreScene.Shader( "ND_sheen_bsdf", "mtlx:shader", { "color" : imath.Color3f( 1 ) } ),
+						"weight" : IECoreScene.Shader( "ND_constant_float", "mtlx:shader", { "value" : 0.5 } ),
+						"base" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "mtlx:shader", { "color" : imath.Color3f( 1 ) } ),
+					},
+					connections = [
+						( ( "weight", "out" ), ( "top", "weight" ) ),
+						( ( "top", "out" ), ( "layer", "top" ) ),
+						( ( "base", "out" ), ( "layer", "base" ) ),
+						( ( "layer", "out" ), ( "surface", "bsdf" ) ),
+					],
+					output = ( "surface", "out" ),
+				),
+				( 1.0, 1.0, 1.0 ),
+			),
+		] :
+			with self.subTest( name = name ) :
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = str( self.temporaryDirectory() / f"{name}.exr" )
+				renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+				renderer.light(
+					"dome",
+					None,
+					renderer.attributes( IECore.CompoundObject( {
+						"ri:light" : IECoreScene.ShaderNetwork(
+							shaders = { "output" : IECoreScene.Shader( "PxrDomeLight", "ri:light" ) },
+							output = "output",
+						),
+						"ri:visibility:camera" : IECore.BoolData( False ),
+					} ) )
+				)
+
+				renderer.object(
+					"sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : network } ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				color = OpenImageIO.ImageBuf( fileName ).getpixel( 320, 240 )
+				for i in range( 3 ) :
+					self.assertAlmostEqual( color[i], expected[i], delta = 0.03 )
+
+	def testMaterialXOpenPBR( self ) :
+
+		# `open_pbr_surface` renders through its translation to `standard_surface`.
+		# A diffuse sphere under a uniform white dome shows its base colour.
+
+		for name, network in [
+			(
+				"constant",
+				IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface" : IECoreScene.Shader(
+							"ND_open_pbr_surface_surfaceshader", "mtlx:surface",
+							{ "base_color" : imath.Color3f( 0.5, 0.25, 0.125 ), "specular_weight" : 0.0 }
+						),
+					},
+					output = ( "surface", "out" ),
+				),
+			),
+			(
+				"connected",
+				IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "mtlx:surface", { "specular_weight" : 0.0 } ),
+						"color" : IECoreScene.Shader( "ND_constant_color3", "mtlx:shader", { "value" : imath.Color3f( 0.5, 0.25, 0.125 ) } ),
+					},
+					connections = [
+						( ( "color", "out" ), ( "surface", "base_color" ) ),
+					],
+					output = ( "surface", "out" ),
+				),
+			),
+		] :
+			with self.subTest( name = name ) :
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = str( self.temporaryDirectory() / f"{name}.exr" )
+				renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+				renderer.light(
+					"dome",
+					None,
+					renderer.attributes( IECore.CompoundObject( {
+						"ri:light" : IECoreScene.ShaderNetwork(
+							shaders = { "output" : IECoreScene.Shader( "PxrDomeLight", "ri:light" ) },
+							output = "output",
+						),
+						"ri:visibility:camera" : IECore.BoolData( False ),
+					} ) )
+				)
+
+				renderer.object(
+					"sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : network } ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				color = OpenImageIO.ImageBuf( fileName ).getpixel( 320, 240 )
+				for i, expected in enumerate( ( 0.5, 0.25, 0.125 ) ) :
+					self.assertAlmostEqual( color[i], expected, delta = 0.03 )
+
+	def testMaterialXVector2Connections( self ) :
+
+		# MaterialX `vector2` inputs and outputs are OSL structs, connected through
+		# their members (`in.x`, `in.y`). They must not be mistaken for component
+		# connections, which threw "No value found for parameter".
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"combine2" : IECoreScene.Shader( "ND_combine2_vector2", "mtlx:shader", { "in1" : 1.25, "in2" : 0.75 } ),
+				"fract" : IECoreScene.Shader( "ND_fract_vector2", "mtlx:shader" ),
+				"separate2" : IECoreScene.Shader( "ND_separate2_vector2", "mtlx:shader" ),
+				"combine3" : IECoreScene.Shader( "ND_combine3_color3", "mtlx:shader", { "in3" : 0.0 } ),
+				"surface" : IECoreScene.Shader(
+					"ND_standard_surface_surfaceshader", "mtlx:surface",
+					{ "base" : 0.0, "specular" : 0.0, "emission" : 1.0 }
+				),
+			},
+			connections = [
+				( ( "combine2", "out" ), ( "fract", "in" ) ),
+				( ( "fract", "out" ), ( "separate2", "in" ) ),
+				( ( "separate2", "outx" ), ( "combine3", "in1" ) ),
+				( ( "separate2", "outy" ), ( "combine3", "in2" ) ),
+				( ( "combine3", "out" ), ( "surface", "emission_color" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			self.renderer,
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+		)
+
+		fileName = str( self.temporaryDirectory() / "test.exr" )
+		renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+		renderer.object(
+			"sphere",
+			IECoreScene.SpherePrimitive(),
+			renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : network } ) )
+		).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+		renderer.render()
+		del renderer
+
+		color = OpenImageIO.ImageBuf( fileName ).getpixel( 320, 240 )
+		for i, expected in enumerate( ( 0.25, 0.75, 0.0, 1.0 ) ) :
+			self.assertAlmostEqual( color[i], expected, delta = 0.01 )
+
+	def testMaterialXVolumeDensityBound( self ) :
+
+		# RenderMan bounds the density of a VDB with the min and max of its grids
+		# (`volume:dsominmax`), which is wrong when the shader computes a higher density,
+		# as MaterialX volumes can. So `dsominmax` is off for `mtlx:volume` unless it is
+		# set explicitly. A constant density must render as a native `PxrVolume` does with
+		# `dsominmax` off.
+
+		def render( attributes ) :
+
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				self.renderer,
+				GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+			)
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			renderer.object(
+				"sphere",
+				IECoreVDB.VDBObject( str( pathlib.Path( __file__ ).parent / "volumes" / "sphere.vdb" ) ),
+				renderer.attributes( IECore.CompoundObject( attributes ) )
+			).transform( imath.M44f().translate( imath.V3f( 0, -2, -2 ) ) )
+
+			renderer.render()
+			del renderer
+
+			image = OpenImageIO.ImageBuf( fileName )
+			return [ image.getpixel( x, 240 )[3] for x in ( 320, 350 ) ]
+
+		materialX = IECoreScene.ShaderNetwork(
+			shaders = {
+				"volume" : IECoreScene.Shader( "ND_volume", "mtlx:volume" ),
+				"vdf" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 2 ) } ),
+			},
+			connections = [ ( ( "vdf", "out" ), ( "volume", "vdf" ) ) ],
+			output = ( "volume", "out" ),
+		)
+
+		native = render( {
+			"ri:volume" : IECoreScene.ShaderNetwork(
+				shaders = { "volume" : IECoreScene.Shader( "PxrVolume", "ri:volume", { "densityFloat" : 2.0, "diffuseColor" : imath.Color3f( 0 ) } ) },
+				output = ( "volume", "" ),
+			),
+			"ri:volume:dsominmax" : IECore.IntData( 0 ),
+		} )
+		self.assertGreater( native[1], 0.5 )
+
+		for a, b in zip( render( { "mtlx:volume" : materialX } ), native ) :
+			self.assertAlmostEqual( a, b, delta = 0.05 )
+
+		# An explicit value is respected.
+		explicit = render( { "mtlx:volume" : materialX, "ri:volume:dsominmax" : IECore.IntData( 1 ) } )
+		self.assertGreater( max( abs( a - b ) for a, b in zip( explicit, native ) ), 0.1 )
+
+	def testFullPurposeSurfaceFallback( self ) :
+
+		# USD material bindings with the `full` purpose are loaded with a `:full`
+		# suffix. They are used when there is no plain surface assignment.
+
+		def constant( color ) :
+			return IECoreScene.ShaderNetwork(
+				shaders = { "output" : IECoreScene.Shader( "PxrConstant", "ri:surface", { "emitColor" : color } ) },
+				output = "output",
+			)
+
+		red = imath.Color3f( 1, 0, 0 )
+		green = imath.Color3f( 0, 1, 0 )
+
+		for attributes, expected in [
+			( { "ri:surface:full" : constant( red ) }, red ),
+			( { "ri:surface" : constant( green ), "ri:surface:full" : constant( red ) }, green ),
+		] :
+			with self.subTest( attributes = sorted( attributes.keys() ) ) :
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = str( self.temporaryDirectory() / "test.exr" )
+				renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+				renderer.object(
+					"sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( attributes ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				image = OpenImageIO.ImageBuf( fileName )
+				self.assertEqual( image.getpixel( 320, 240, 0 ), ( expected.r, expected.g, expected.b, 1.0 ) )
+
+	def testTextureConversion( self ) :
+
+		# RenderMan only reads textures made by `txmake`, so other images are
+		# converted automatically, into the cache named by GAFFERRENDERMAN_TEXTURE_CACHE.
+
+		cache = self.temporaryDirectory() / "textureCache"
+		os.environ["GAFFERRENDERMAN_TEXTURE_CACHE"] = str( cache )
+
+		images = {}
+		for extension in [ "exr", "png" ] :
+			images[extension] = self.temporaryDirectory() / "grey.{}".format( extension )
+			image = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 16, 16, 3, OpenImageIO.FLOAT ) )
+			OpenImageIO.ImageBufAlgo.fill( image, ( 0.5, 0.5, 0.5 ) )
+			image.write( str( images[extension] ) )
+
+		for extension, imageShader, emissionParameter in [
+			( "exr", "ND_image_color3", "emission_color" ),
+			( "png", "ND_image_color3", "emission_color" ),
+			( "exr", "ND_image_float", "emission" ),
+			# Stays an OSL shader rather than becoming a `PxrTexture`.
+			( "png", "ND_tiledimage_color3", "emission_color" ),
+		] :
+			with self.subTest( extension = extension, imageShader = imageShader ) :
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = str( self.temporaryDirectory() / "test.exr" )
+				renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+				renderer.object(
+					"sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( {
+						"mtlx:surface" : IECoreScene.ShaderNetwork(
+							shaders = {
+								"image" : IECoreScene.Shader( imageShader, "shader", { "file" : str( images[extension] ) } ),
+								"surface" : IECoreScene.Shader(
+									"ND_standard_surface_surfaceshader", "surface",
+									{ "base" : 0.0, "specular" : 0.0, "emission" : 1.0 }
+								),
+							},
+							connections = [ ( ( "image", "out" ), ( "surface", emissionParameter ) ) ],
+							output = "surface",
+						),
+					} ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				image = OpenImageIO.ImageBuf( fileName )
+				for channel in range( 3 ) :
+					self.assertAlmostEqual( image.getpixel( 320, 240, 0 )[channel], 0.5, delta = 0.01 )
+
+				self.assertEqual(
+					len( list( cache.glob( "*/grey.{}.tex".format( extension ) ) ) ), 1
+				)
+
+	def testMaterialXTiledImageUVs( self ) :
+
+		# `ND_tiledimage` stays an OSL shader, whose unconnected `texcoord` would read
+		# OSL's `u` and `v`. Those aren't the mesh's UVs in RenderMan, so the `st` primvar
+		# is connected instead. A texture of four colours over a plane of 3x3 faces must
+		# show once, with each colour in its own quarter, as in Cycles.
+
+		cache = self.temporaryDirectory() / "textureCache"
+		os.environ["GAFFERRENDERMAN_TEXTURE_CACHE"] = str( cache )
+
+		colors = { ( 0, 0 ) : ( 1, 0, 0 ), ( 1, 0 ) : ( 0, 1, 0 ), ( 0, 1 ) : ( 0, 0, 1 ), ( 1, 1 ) : ( 1, 1, 1 ) }
+		texture = self.temporaryDirectory() / "quarters.png"
+		image = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 2, 2, 3, OpenImageIO.FLOAT ) )
+		for ( x, y ), color in colors.items() :
+			image.setpixel( x, y, color )
+		image.write( str( texture ) )
+
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			self.renderer,
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+		)
+
+		camera = IECoreScene.Camera(
+			parameters = {
+				"resolution" : imath.V2i( 64 ),
+				"projection" : "orthographic",
+				"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) ),
+			}
+		)
+		renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+		renderer.option( "camera", IECore.StringData( "camera" ) )
+
+		fileName = str( self.temporaryDirectory() / "test.exr" )
+		renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+		renderer.object(
+			"plane",
+			IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) ), imath.V2i( 3 ) ),
+			renderer.attributes( IECore.CompoundObject( {
+				"mtlx:surface" : IECoreScene.ShaderNetwork(
+					shaders = {
+						"image" : IECoreScene.Shader( "ND_tiledimage_color3", "shader", { "file" : str( texture ), "filtertype" : "closest" } ),
+						"edf" : IECoreScene.Shader( "ND_uniform_edf", "shader" ),
+						"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+					},
+					connections = [
+						( ( "image", "out" ), ( "edf", "color" ) ),
+						( ( "edf", "out" ), ( "surface", "edf" ) ),
+					],
+					output = "surface",
+				),
+			} ) )
+		).transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+		renderer.render()
+		del renderer
+
+		# The image's first row is at the top, which is V = 1 in MaterialX.
+		image = OpenImageIO.ImageBuf( fileName )
+		for ( x, y ), color in colors.items() :
+			pixel = image.getpixel( 16 + 32 * x, 16 + 32 * y )
+			for channel in range( 3 ) :
+				self.assertAlmostEqual( pixel[channel], color[channel], delta = 0.02, msg = f"quarter {x}, {y}" )
+
+	def testMaterialXDisplacement( self ) :
+
+		def silhouetteWidth( displacement ) :
+
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				self.renderer,
+				GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+			)
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			attributes = { "ri:displacementbound:sphere" : IECore.FloatData( 1.0 ) }
+			if displacement is not None :
+				attributes["mtlx:displacement"] = IECoreScene.ShaderNetwork(
+					shaders = {
+						"displacement" : IECoreScene.Shader(
+							"ND_displacement_float", "displacement", { "displacement" : displacement, "scale" : 1.0 }
+						),
+					},
+					output = "displacement",
+				)
+
+			renderer.object(
+				"sphere",
+				IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 32 ) ),
+				renderer.attributes( IECore.CompoundObject( attributes ) )
+			).transform( imath.M44f().translate( imath.V3f( 0, 0, -6 ) ) )
+
+			renderer.render()
+			del renderer
+
+			image = OpenImageIO.ImageBuf( fileName )
+			return sum( 1 for x in range( image.spec().width ) if image.getpixel( x, image.spec().height // 2 )[3] > 0.5 )
+
+		undisplaced = silhouetteWidth( None )
+		self.assertGreater( undisplaced, 0 )
+		self.assertAlmostEqual( silhouetteWidth( 0.0 ) / undisplaced, 1.0, delta = 0.02 )
+		self.assertAlmostEqual( silhouetteWidth( 0.5 ) / undisplaced, 1.5, delta = 0.05 )
+
+	def testFaceSetMaterials( self ) :
+
+		# USD GeomSubsets in the `materialBind` family are loaded as an indexed
+		# `geomSubset:materialBind` primitive variable, with their materials in
+		# `<surfaceAttribute>:geomSubset:<name>` attributes.
+
+		def constant( color ) :
+			return IECoreScene.ShaderNetwork(
+				shaders = { "output" : IECoreScene.Shader( "PxrConstant", "ri:surface", { "emitColor" : color } ) },
+				output = "output",
+			)
+
+		red = imath.Color3f( 1, 0, 0 )
+		green = imath.Color3f( 0, 1, 0 )
+		blue = imath.Color3f( 0, 0, 1 )
+
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			self.renderer,
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+		)
+
+		fileName = str( self.temporaryDirectory() / "test.exr" )
+		renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+		# Four faces, left to right : no face set, "red", "blue", and a face set
+		# without a material. The last two use the main material.
+		plane = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2, -0.5 ), imath.V2f( 2, 0.5 ) ), imath.V2i( 4, 1 ) )
+		plane["geomSubset:materialBind"] = IECoreScene.PrimitiveVariable(
+			IECoreScene.PrimitiveVariable.Interpolation.Uniform,
+			IECore.StringVectorData( [ "", "red", "blue", "noMaterial" ] ),
+			IECore.IntVectorData( [ 0, 1, 2, 3 ] )
+		)
+
+		renderer.object(
+			"plane", plane,
+			renderer.attributes( IECore.CompoundObject( {
+				"ri:surface" : constant( green ),
+				"ri:surface:geomSubset:red" : constant( red ),
+				# Lower priority than `ri:surface:geomSubset:blue`.
+				"surface:geomSubset:blue" : constant( red ),
+				"ri:surface:geomSubset:blue" : constant( blue ),
+			} ) )
+		).transform( imath.M44f().translate( imath.V3f( 0, 0, -6 ) ) )
+
+		renderer.render()
+		del renderer
+
+		image = OpenImageIO.ImageBuf( fileName )
+		y = image.spec().height // 2
+		covered = [ x for x in range( image.spec().width ) if image.getpixel( x, y )[3] > 0.99 ]
+		self.assertGreater( len( covered ), 16 )
+		faceWidth = ( covered[-1] - covered[0] ) / 4
+		for i, expected in enumerate( [ green, red, blue, green ] ) :
+			color = image.getpixel( int( covered[0] + ( i + 0.5 ) * faceWidth ), y )
+			self.assertEqual( imath.Color3f( *color[:3] ), expected )
+
+	def testMaterialXNormalMapOrientation( self ) :
+
+		# A MaterialX normal map tilts the normal along +U for +X, and
+		# along +V for +Y (the OpenGL convention), whichever way the UVs run.
+
+		tilt = 0.5
+		normalColor = imath.Color3f( 0.5 + 0.5 * tilt, 0.5, 0.5 + 0.5 * math.sqrt( 1 - tilt * tilt ) )
+		textureFileName = str( self.temporaryDirectory() / "normal.exr" )
+		texture = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 4, 4, 3, "float" ) )
+		OpenImageIO.ImageBufAlgo.fill( texture, tuple( normalColor ) )
+		texture.write( textureFileName )
+
+		def plane( uDirection ) :
+
+			result = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) )
+			vDirection = imath.V3f( 0, 0, 1 ).cross( uDirection )
+			uvs = IECore.V2fVectorData( [
+				imath.V2f( result["P"].data[i].dot( uDirection ), result["P"].data[i].dot( vDirection ) ) for i in result.vertexIds
+			] )
+			uvs.setInterpretation( IECore.GeometricData.Interpretation.UV )
+			result["uv"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.FaceVarying, uvs )
+			return result
+
+		def surface( fromTexture ) :
+
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "base" : 1.0, "base_color" : imath.Color3f( 1 ), "specular" : 0.0 } ),
+				"normalMap" : IECoreScene.Shader( "ND_normalmap", "shader", {} if fromTexture else { "in" : imath.V3f( *normalColor ) } ),
+			}
+			connections = [ ( ( "normalMap", "out" ), ( "surface", "normal" ) ) ]
+			if fromTexture :
+				shaders["texture"] = IECoreScene.Shader( "ND_image_vector3", "shader", { "file" : textureFileName } )
+				connections.append( ( ( "texture", "out" ), ( "normalMap", "in" ) ) )
+
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = "surface" )
+
+		def render( uDirection, fromTexture, lightDirection ) :
+
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				self.renderer,
+				GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+			)
+
+			camera = IECoreScene.Camera()
+			camera.setResolution( imath.V2i( 16 ) )
+			camera.setProjection( "perspective" )
+			renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+			renderer.option( "camera", IECore.StringData( "camera" ) )
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			renderer.object(
+				"plane", plane( uDirection ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : surface( fromTexture ) } ) )
+			).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+			# Light arriving 60 degrees from the plane normal, from `lightDirection`.
+			# PxrDistantLight's irradiance is proportional to its solid angle.
+			renderer.light(
+				"light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"ri:light" : IECoreScene.ShaderNetwork(
+						shaders = { "output" : IECoreScene.Shader( "PxrDistantLight", "ri:light", { "angleExtent" : 1.0, "intensity" : 1.0 / ( 2 * math.pi * ( 1 - math.cos( math.radians( 0.5 ) ) ) ) } ) },
+						output = "output",
+					)
+				} ) )
+			).transform( imath.M44f().rotate( imath.V3f( -lightDirection.y, lightDirection.x, 0 ) * math.radians( 60 ) ) )
+
+			renderer.render()
+			del renderer
+
+			return OpenImageIO.ImageBuf( fileName ).getpixel( 8, 8 )[0]
+
+		for uDirection in ( imath.V3f( 1, 0, 0 ), imath.V3f( 0, 1, 0 ) ) :
+			for fromTexture in ( True, False ) :
+				with self.subTest( uDirection = uDirection, fromTexture = fromTexture ) :
+					# Tilted 30 degrees towards the light from +U, and 90 degrees
+					# away from the light from -U.
+					self.assertAlmostEqual( render( uDirection, fromTexture, uDirection ), math.cos( math.radians( 30 ) ) / math.pi, delta = 0.02 )
+					self.assertLess( render( uDirection, fromTexture, -uDirection ), 0.01 )
 
 	def testArrayConnections( self ) :
 
@@ -3250,7 +3921,7 @@ class RendererTest( GafferTest.TestCase ) :
 
 		sphere = renderer.object(
 			"sphere",
-			IECoreVDB.VDBObject( "./python/GafferArnoldTest/volumes/sphere.vdb" ),
+			IECoreVDB.VDBObject( str( pathlib.Path( __file__ ).parent / "volumes" / "sphere.vdb" ) ),
 			renderer.attributes( IECore.CompoundObject( {
 				"ri:surface" : IECoreScene.ShaderNetwork(
 					shaders = {
@@ -4589,6 +5260,12 @@ class XPURendererTest( RendererTest ) :
 	def testPortalLight( self ) :
 
 		RendererTest.testPortalLight( self )
+
+	# XPU renders the box opaque, with a native `PxrVolume` (density 1) too.
+	@unittest.expectedFailure
+	def testMaterialXVolume( self ) :
+
+		RendererTest.testMaterialXVolume( self )
 
 	# RenderManXPU portal light illumination does not respect light groups.
 	@unittest.expectedFailure

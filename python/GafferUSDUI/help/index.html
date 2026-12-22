@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+  Distributed under the same BSD-style licence as Gaffer (see LICENSE).
+-->
+<html><head><meta charset="utf-8"><title>MaterialX look-dev in Gaffer[X]</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p class="nav"><a href="index.html">MaterialX look-dev</a> · <a href="MaterialXLibrary.html">MaterialX Library</a> · <a href="MaterialXContainer.html">MaterialX Container</a> · <a href="MaterialXAssign.html">Assign Material</a> · <a href="EditMaterial.html">Edit Material</a> · <a href="EditMaterials.html">Edit Materials</a> · <a href="ResolveMaterialBindings.html">Resolve Material Bindings</a> · <a href="MaterialXWriter.html">MaterialX Writer</a></p>
+<h1>MaterialX look-dev in Gaffer[X]</h1>
+
+<p>Gaffer[X] builds, edits, assigns and exports MaterialX materials as USD. The MaterialX graphs
+stay pure MaterialX : renderer-specific translation happens only at render time, so what you
+export is usable in any MaterialX-aware application.</p>
+
+<h2>The nodes</h2>
+<table>
+<tr><th>Node</th><th>Menu</th><th>Use it to</th></tr>
+<tr><td><a href="MaterialXLibrary.html">MaterialX Library</a></td><td>MaterialX &gt; MaterialX Library</td><td>Build a library of materials, by hand or loaded from <code>.mtlx</code> / USD files.</td></tr>
+<tr><td><a href="MaterialXContainer.html">MaterialX Container</a></td><td>MaterialX &gt; MaterialX Container</td><td>Add one material to a library : a surface and a displacement shader, ready to edit.</td></tr>
+<tr><td>Import MaterialX Files...</td><td>MaterialX &gt; Import MaterialX Files...</td><td>Make a library of the materials of chosen files in one step.</td></tr>
+<tr><td><a href="MaterialXAssign.html">Assign Material</a></td><td>MaterialX &gt; Assign Material</td><td>Assign a library material to geometry.</td></tr>
+<tr><td><a href="EditMaterial.html">Edit Material</a></td><td>MaterialX &gt; Edit Material</td><td>Change a material that already exists upstream, such as one in a USD asset.</td></tr>
+<tr><td><a href="EditMaterials.html">Edit Materials</a></td><td>MaterialX &gt; Edit Materials</td><td>Edit several upstream materials at once.</td></tr>
+<tr><td><a href="ResolveMaterialBindings.html">Resolve Material Bindings</a></td><td>MaterialX &gt; Resolve Material Bindings</td><td>Update the material bindings after moving or renaming materials, so the exported USD still binds them.</td></tr>
+<tr><td><a href="MaterialXWriter.html">MaterialX Writer</a></td><td>MaterialX &gt; MaterialX Writer</td><td>Write the materials to <code>.mtlx</code> files, optionally with their assignments as a look.</td></tr>
+</table>
+
+<h2>A typical look-dev session</h2>
+<ol>
+<li><b>Read the asset.</b> A SceneReader loads the USD asset. It can also open <code>.mtlx</code> files directly : their materials appear under <code>/MaterialX/Materials</code>.</li>
+<li><b>Build or load materials.</b> Add a MaterialX Library. Use <i>Add Files...</i> to load existing <code>.mtlx</code> files, and MaterialX Containers for new materials. Set <i>Location</i> to the asset&apos;s root prim (eg. <code>/model_high_root</code>) so the materials travel with the asset.</li>
+<li><b>Assign.</b> An Assign Material node with a PathFilter for the geometry, and <i>Material Source</i> set to a library material, eg. <code>/mtl/rock</code>.</li>
+<li><b>Change existing materials.</b> Select materials in the Hierarchy View and choose <i>Edit Materials</i> from its right-click menu.</li>
+<li><b>Render.</b> Cycles (with the OSL shading system : MaterialX does not run on SVM), RenderMan and Arnold render the MaterialX networks.</li>
+<li><b>Export.</b> A USD Layer Writer writes only what changed, as a look layer over the asset. Only non-default MaterialX values are written. If materials were moved after being assigned, put a <a href="ResolveMaterialBindings.html">Resolve Material Bindings</a> before it : the writer warns when bindings point at missing materials.</li>
+<li><b>Share the materials as MaterialX.</b> A <a href="MaterialXWriter.html">MaterialX Writer</a> writes them to <code>.mtlx</code> files, one for the library or one per material.</li>
+</ol>
+
+<div class="note">Tip : hover the <b>i</b> in the Node Editor for a node&apos;s summary, and click it (or use the gear menu&apos;s <i>Documentation...</i>) to open its page here.</div>
+
+</body></html>

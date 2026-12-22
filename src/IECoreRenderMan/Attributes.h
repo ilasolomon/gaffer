@@ -40,6 +40,8 @@
 
 #include "MaterialCache.h"
 
+#include <map>
+
 namespace IECoreRenderMan
 {
 
@@ -68,6 +70,11 @@ class Attributes : public IECoreScenePreview::Renderer::AttributesInterface
 		const RtParamList &lightInstanceAttributes() const;
 
 		const Material *material() const;
+		/// Material for the faces of a mesh in the material binding face set
+		/// called `faceSetName`, loaded from USD GeomSubsets as
+		/// `<surfaceAttribute>:geomSubset:<faceSetName>`. Returns `material()`
+		/// if the face set has no material of its own.
+		const Material *faceSetMaterial( const std::string &faceSetName ) const;
 		const Displacement *displacement() const { return m_displacement.get(); }
 
 		const IECoreScene::ShaderNetwork *lightShader() const;
@@ -88,6 +95,7 @@ class Attributes : public IECoreScenePreview::Renderer::AttributesInterface
 		IECore::MurmurHash m_instanceAttributesHash;
 		std::optional<RtParamList> m_lightInstanceAttributes;
 		ConstMaterialPtr m_material;
+		std::map<std::string, ConstMaterialPtr> m_faceSetMaterials;
 		ConstDisplacementPtr m_displacement;
 		IECoreScene::ConstShaderNetworkPtr m_lightShader;
 		ConstMaterialPtr m_lightMaterial;

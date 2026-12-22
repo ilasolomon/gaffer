@@ -1,0 +1,30 @@
+// Gaffer implementation of the MaterialX `chiang_hair_roughness` node. MaterialX 1.39.4's
+// OSL implementation is a stub returning zeros ("TODO: Write OSL implementation").
+// Ported from MaterialX's GLSL implementation (`pbrlib/genglsl/mx_chiang_hair_bsdf.glsl`,
+// Apache License 2.0) : converts the artist-facing longitudinal and azimuthal roughness
+// into the longitudinal variance and azimuthal scale that `chiang_hair_bsdf` takes, per
+// lobe (Chiang et al. 2016, equations 7 and 8).
+
+void mx_chiang_hair_roughness(
+    float longitudinal,
+    float azimuthal,
+    float scale_TT,
+    float scale_TRT,
+    output vector2 roughness_R,
+    output vector2 roughness_TT,
+    output vector2 roughness_TRT
+)
+{
+    float lr = clamp( longitudinal, 0.001, 1.0 );
+    float ar = clamp( azimuthal, 0.001, 1.0 );
+
+    // Longitudinal variance.
+    float v = 0.726 * lr + 0.812 * lr * lr + 3.7 * pow( lr, 20.0 );
+    v = v * v;
+
+    float s = 0.265 * ar + 1.194 * ar * ar + 5.372 * pow( ar, 22.0 );
+
+    roughness_R = vector2( v, s );
+    roughness_TT = vector2( v * scale_TT * scale_TT, s );
+    roughness_TRT = vector2( v * scale_TRT * scale_TRT, s );
+}

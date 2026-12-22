@@ -44,6 +44,8 @@
 #include "IECoreScene/Shader.h"
 #include "IECoreScene/ShaderNetworkAlgo.h"
 
+#include "IECoreMaterialX/ShaderNetworkAlgo.h"
+
 #include "IECore/AngleConversion.h"
 #include "IECore/MessageHandler.h"
 #include "IECore/SimpleTypedData.h"
@@ -376,6 +378,8 @@ ShaderNetworkPtr preprocessedNetwork( const IECoreScene::ShaderNetwork *shaderNe
 	IECoreScene::ShaderNetworkAlgo::convertToOSLConventions( result.get(), 10900 );
 	IECoreScene::ShaderNetworkAlgo::expandRamps( result.get() );
 	IECoreArnold::ShaderNetworkAlgo::convertUSDShaders( result.get() );
+	/// Convert all MaterialX nodes to OSL nodes.
+	IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( result.get(), "arnold" );
 
 	/// Convert `quad_light` width and height, if needed.
 	if( result->outputShader()->getName() == "quad_light" )
@@ -664,6 +668,12 @@ void transferUSDParameter( ShaderNetwork *network, InternedString shaderHandle, 
 {
 	shader->parameters()[name] = new typename DataTraits<T>::DataType( parameterValue( usdShader, usdName, defaultValue ) );
 
+	// With the same name, the connection is already in place.
+	if( name == usdName )
+	{
+		return;
+	}
+
 	if( ShaderNetwork::Parameter input = network->input( { shaderHandle, usdName } ) )
 	{
 		network->addConnection( { input, { shaderHandle, name } } );
@@ -671,6 +681,8 @@ void transferUSDParameter( ShaderNetwork *network, InternedString shaderHandle, 
 	}
 }
 
+const InternedString g_absorptionParameter( "absorption" );
+const InternedString g_anisotropyParameter( "anisotropy" );
 const InternedString g_aParameter( "a" );
 const InternedString g_angleParameter( "angle" );
 const InternedString g_attributeParameter( "attribute" );
@@ -679,6 +691,7 @@ const InternedString g_bParameter( "b" );
 const InternedString g_baseColorParameter( "base_color" );
 const InternedString g_bottomParameter( "bottom" );
 const InternedString g_castShadowsParameter( "cast_shadows" );
+const InternedString g_channelParameter( "channel" );
 const InternedString g_clearcoatParameter( "clearcoat" );
 const InternedString g_clearcoatRoughnessParameter( "clearcoatRoughness" );
 const InternedString g_coatParameter( "coat" );
@@ -691,20 +704,29 @@ const InternedString g_colorToSignedParameter( "color_to_signed" );
 const InternedString g_coneAngleParameter( "cone_angle" );
 const InternedString g_cosinePowerParameter( "cosine_power" );
 const InternedString g_defaultParameter( "default" );
+const InternedString g_displacementParameter( "displacement" );
 const InternedString g_diffuseParameter( "diffuse" );
 const InternedString g_diffuseColorParameter( "diffuseColor" );
+const InternedString g_edfParameter( "edf" );
 const InternedString g_emissionParameter( "emission" );
 const InternedString g_emissiveColorParameter( "emissiveColor" );
 const InternedString g_emissionColorParameter( "emission_color" );
+const InternedString g_emissionLuminanceParameter( "emission_luminance" );
+// Nits of OpenPBR `emission_luminance` that Arnold renders as a radiance of 1.
+const float g_arnoldNitsPerUnit = 1000.0f;
+const InternedString g_emittanceParameter( "emittance" );
 const InternedString g_enableColorTemperatureParameter( "enableColorTemperature" );
 const InternedString g_exposureParameter( "exposure" );
 const InternedString g_fallbackParameter( "fallback" );
 const InternedString g_fileParameter( "file" );
 const InternedString g_filenameParameter( "filename" );
 const InternedString g_formatParameter( "format" );
+const InternedString g_geompropParameter( "geomprop" );
 const InternedString g_gParameter( "g" );
 const InternedString g_heightParameter( "height" );
 const InternedString g_ignoreMissingTexturesParameter( "ignore_missing_textures" );
+const InternedString g_in1Parameter( "in1" );
+const InternedString g_in2Parameter( "in2" );
 const InternedString g_inParameter( "in" );
 const InternedString g_inputParameter( "input" );
 const InternedString g_input1Parameter( "input1" );
@@ -724,6 +746,7 @@ const InternedString g_normalizeParameter( "normalize" );
 const InternedString g_normalParameter( "normal" );
 const InternedString g_offsetParameter( "offset" );
 const InternedString g_opacityParameter( "opacity" );
+const InternedString g_outParameter( "out" );
 const InternedString g_opacityThresholdParameter( "opacityThreshold" );
 const InternedString g_penumbraAngleParameter( "penumbra_angle" );
 const InternedString g_rParameter( "r" );
@@ -731,6 +754,7 @@ const InternedString g_radiusParameter( "radius" );
 const InternedString g_roughnessParameter( "roughness" );
 const InternedString g_rotationParameter( "rotation" );
 const InternedString g_scaleParameter( "scale" );
+const InternedString g_scatteringParameter( "scattering" );
 const InternedString g_shadeModeParameter( "shade_mode" );
 const InternedString g_shadowEnableParameter( "shadow:enable" );
 const InternedString g_shadowColorParameter( "shadow:color" );
@@ -747,6 +771,7 @@ const InternedString g_specularIORParameter( "specular_IOR" );
 const InternedString g_specularRoughnessParameter( "specular_roughness" );
 const InternedString g_stParameter( "st" );
 const InternedString g_sWrapParameter( "swrap" );
+const InternedString g_tangentSpaceParameter( "tangent_space" );
 const InternedString g_testParameter( "test" );
 const InternedString g_textureFileParameter( "texture:file" );
 const InternedString g_textureFormatParameter( "texture:format" );
@@ -759,7 +784,9 @@ const InternedString g_useSpecularWorkflowParameter( "useSpecularWorkflow" );
 const InternedString g_uvCoordsParameter( "uvcoords" );
 const InternedString g_uvSetParameter( "uvset" );
 const InternedString g_varnameParameter( "varname" );
+const InternedString g_vdfParameter( "vdf" );
 const InternedString g_verticesParameter( "vertices" );
+const InternedString g_volumeParameter( "volume" );
 const InternedString g_widthParameter( "width" );
 const InternedString g_wrapSParameter( "wrapS" );
 const InternedString g_wrapTParameter( "wrapT" );
@@ -768,13 +795,28 @@ const InternedString g_lightAttributeName( "light" );
 
 const InternedString g_emptyString( "" );
 
-const std::vector<IECore::InternedString> g_surfaceShaderAttributeNames = {
+// Returns `names` followed by the same names with the `:full` suffix. USD material
+// bindings with the `full` purpose are loaded by IECoreUSD with that suffix (eg.
+// `mtlx:surface:full`), and are what a final render should use when there is no
+// all-purpose binding (Houdini often binds by purpose only). Plain names come first,
+// so that shaders assigned in Gaffer win over purpose bindings loaded from USD.
+std::vector<IECore::InternedString> withFullPurpose( std::initializer_list<IECore::InternedString> names )
+{
+	std::vector<IECore::InternedString> result( names );
+	for( const auto &name : names )
+	{
+		result.push_back( name.string() + ":full" );
+	}
+	return result;
+}
+
+const std::vector<IECore::InternedString> g_surfaceShaderAttributeNames = withFullPurpose( {
 	"ai:surface",
 	"osl:surface",
 	/// \todo Remove support for interpreting "osl:shader" as a surface shader assignment.
 	"osl:shader",
 	"surface"
-};
+} );
 
 const string g_arnoldNamespace( "arnold:" );
 
@@ -1046,6 +1088,24 @@ MultiplierVariant multiplierTree( ShaderNetwork *network, const std::vector<Mult
 	return ShaderNetwork::Parameter( { tintHandle, "out" } );
 }
 
+// MaterialX VDF nodes with an OSL implementation that Arnold can use as it is,
+// because VDFs and BSDFs are both closures in OSL. MaterialX 1.39.4 has no OSL
+// implementation of the VDF ones.
+const std::unordered_map<std::string, std::string> g_mtlxVDFRenames = {
+	{ "ND_mix_vdf", "ND_mix_bsdf" },
+	{ "ND_add_vdf", "ND_add_bsdf" },
+	{ "ND_multiply_vdfC", "ND_multiply_bsdfC" },
+	{ "ND_multiply_vdfF", "ND_multiply_bsdfF" },
+};
+
+// Arnold volume nodes that read a grid, for MaterialX `geompropvalue` nodes in a
+// volume network. OSL's `getattribute()` doesn't see volume grids in Arnold.
+const std::unordered_map<std::string, std::string> g_mtlxVolumeSamplers = {
+	{ "ND_geompropvalue_float", "volume_sample_float" },
+	{ "ND_geompropvalue_color3", "volume_sample_rgb" },
+	{ "ND_geompropvalue_vector3", "volume_sample_rgb" },
+};
+
 } // namespace
 
 void IECoreArnold::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNetwork )
@@ -1054,10 +1114,62 @@ void IECoreArnold::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 	// UsdPrimvarReader inputs.
 	convertUSDUVTextures( shaderNetwork );
 
+	const Shader *outputShader = shaderNetwork->outputShader();
+	const bool mtlxVolume = outputShader && outputShader->getName() == "ND_volume";
+
 	for( const auto &[handle, shader] : shaderNetwork->shaders() )
 	{
 		ShaderPtr newShader;
-		if( shader->getName() == "UsdPreviewSurface" )
+		if( auto it = g_mtlxVDFRenames.find( shader->getName() ); it != g_mtlxVDFRenames.end() )
+		{
+			// Same inputs and outputs, so the connections stay as they are.
+			ShaderPtr renamed = new Shader( it->second, shader->getType(), shader->parameters() );
+			shaderNetwork->setShader( handle, std::move( renamed ) );
+			continue;
+		}
+		else if( shader->getName() == "ND_volume" )
+		{
+			// `volume` combines a VDF and an EDF (MaterialX 1.39.4 has no OSL implementation
+			// of it). `add_bsdf` adds two closures.
+			ShaderPtr add = new Shader( "ND_add_bsdf", shader->getType() );
+			for( const auto &[from, to] : { std::pair( g_vdfParameter, g_in1Parameter ), std::pair( g_edfParameter, g_in2Parameter ) } )
+			{
+				if( const ShaderNetwork::Parameter input = shaderNetwork->input( { handle, from } ) )
+				{
+					shaderNetwork->removeConnection( { input, { handle, from } } );
+					shaderNetwork->addConnection( { input, { handle, to } } );
+				}
+			}
+			shaderNetwork->setShader( handle, std::move( add ) );
+			continue;
+		}
+		else if( shader->getName() == "ND_anisotropic_vdf" || shader->getName() == "ND_absorption_vdf" )
+		{
+			newShader = new Shader( "__arnold/MaterialXVDF", "osl:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_absorptionParameter, newShader.get(), g_absorptionParameter, V3f( 0.0f ) );
+			if( shader->getName() == "ND_anisotropic_vdf" )
+			{
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_scatteringParameter, newShader.get(), g_scatteringParameter, V3f( 0.0f ) );
+				transferUSDParameter( shaderNetwork, handle, shader.get(), g_anisotropyParameter, newShader.get(), g_anisotropyParameter, 0.0f );
+			}
+			// An OSL shader with the same `out` output, so output connections stay as they are.
+			shaderNetwork->setShader( handle, std::move( newShader ) );
+			continue;
+		}
+		else if( shader->getName() == "ND_uniform_edf" )
+		{
+			newShader = new Shader( "__arnold/MaterialXUniformEDF", "osl:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_colorParameter, newShader.get(), g_emittanceParameter, Color3f( 1.0f ) );
+			newShader->parameters()[g_volumeParameter] = new IntData( mtlxVolume );
+			shaderNetwork->setShader( handle, std::move( newShader ) );
+			continue;
+		}
+		else if( auto it = g_mtlxVolumeSamplers.find( shader->getName() ); mtlxVolume && it != g_mtlxVolumeSamplers.end() )
+		{
+			newShader = new Shader( it->second, "ai:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_geompropParameter, newShader.get(), g_channelParameter, string() );
+		}
+		else if( shader->getName() == "UsdPreviewSurface" )
 		{
 			newShader = new Shader( "standard_surface" );
 
@@ -1140,6 +1252,70 @@ void IECoreArnold::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 				shaderNetwork->addConnection( ShaderNetwork::Connection( normalInput, { normalHandle, g_inputParameter } ) );
 				shaderNetwork->removeConnection( ShaderNetwork::Connection( normalInput, { handle, g_normalParameter } ) );
 				shaderNetwork->addConnection( ShaderNetwork::Connection( normalHandle, { handle, g_normalParameter } ) );
+			}
+		}
+		else if( shader->getName() == "ND_displacement_float" )
+		{
+			// MaterialX displaces along the normal by `displacement * scale`. Arnold
+			// does the same for a float `disp_map`, scaled further by `disp_height`.
+			// The generated MaterialX OSL outputs a vector instead, which Arnold would
+			// take as an object space vector displacement.
+			newShader = new Shader( "Maths/MultiplyFloat", "osl:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_displacementParameter, newShader.get(), g_aParameter, 0.0f );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_bParameter, 1.0f );
+		}
+		else if( shader->getName() == "ND_displacement_vector3" )
+		{
+			// MaterialX vector displacement is in tangent space, with X along dPdu,
+			// Y along dPdv and Z along the normal. `vector_map` converts that to the
+			// object space vector that Arnold expects from `disp_map`.
+			/// \todo Check in Arnold that `vector_map`'s default `order` puts Y along
+			/// the bitangent. Cycles' tangent space has Y along the normal instead.
+			newShader = new Shader( "vector_map", "ai:shader" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_displacementParameter, newShader.get(), g_inputParameter, V3f( 0.0f ) );
+			// Same name, so any input connection to `scale` stays as it is.
+			newShader->parameters()[g_scaleParameter] = new FloatData( parameterValue( shader.get(), g_scaleParameter, 1.0f ) );
+			newShader->parameters()[g_tangentSpaceParameter] = new BoolData( true );
+			newShader->parameters()[g_colorToSignedParameter] = new BoolData( false );
+		}
+		// Arnold as of 7.3.5.0 does have the necessary MaterialX closures for the generated OSL
+		// shaders of standard_surface and openpbr_surface to function, however the native shader
+		// types are most likely a better choice to use and not needing MaterialX to translate the
+		// shader is a bonus. There are extra inputs (eg. AOVs) that are not in the MaterialX spec
+		// but do exist on the native Arnold shaders, so these *could* be supported somehow in the
+		// future, perhaps similar to how Lux lights can have renderer-specific schema?
+		else if( shader->getName() == "ND_standard_surface_surfaceshader" )
+		{
+			newShader = new Shader( "standard_surface" );
+			for( const auto &[name, value] : shader->parameters() )
+			{
+				newShader->parameters()[name] = value;
+			}
+		}
+		else if( shader->getName() == "ND_open_pbr_surface_surfaceshader" )
+		{
+			newShader = new Shader( "openpbr_surface" );
+			for( const auto &[name, value] : shader->parameters() )
+			{
+				newShader->parameters()[name] = value;
+			}
+			// Arnold's `openpbr_surface` emits a radiance of 1 for 1000 nits of
+			// `emission_luminance`, while MaterialX's implementation (which Cycles and
+			// RenderMan render) emits 1 for 1 nit. Scale it to match MaterialX.
+			if( const ShaderNetwork::Parameter luminanceInput = shaderNetwork->input( { handle, g_emissionLuminanceParameter } ) )
+			{
+				ShaderPtr multiplyShader = new Shader( "ND_multiply_float", "shader" );
+				multiplyShader->parameters()[g_in2Parameter] = new FloatData( g_arnoldNitsPerUnit );
+				const InternedString multiplyHandle = shaderNetwork->addShader( handle.string() + "EmissionLuminance", std::move( multiplyShader ) );
+				shaderNetwork->addConnection( ShaderNetwork::Connection( luminanceInput, { multiplyHandle, g_in1Parameter } ) );
+				shaderNetwork->removeConnection( ShaderNetwork::Connection( luminanceInput, { handle, g_emissionLuminanceParameter } ) );
+				shaderNetwork->addConnection( ShaderNetwork::Connection( { multiplyHandle, g_outParameter }, { handle, g_emissionLuminanceParameter } ) );
+			}
+			else
+			{
+				newShader->parameters()[g_emissionLuminanceParameter] = new FloatData(
+					parameterValue( shader.get(), g_emissionLuminanceParameter, 0.0f ) * g_arnoldNitsPerUnit
+				);
 			}
 		}
 		else if( shader->getName() == "UsdTransform2d" )

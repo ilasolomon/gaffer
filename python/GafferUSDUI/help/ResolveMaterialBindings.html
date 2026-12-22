@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+  Distributed under the same BSD-style licence as Gaffer (see LICENSE).
+-->
+<html><head><meta charset="utf-8"><title>Resolve Material Bindings</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p class="nav"><a href="index.html">MaterialX look-dev</a> · <a href="MaterialXLibrary.html">MaterialX Library</a> · <a href="MaterialXContainer.html">MaterialX Container</a> · <a href="MaterialXAssign.html">Assign Material</a> · <a href="EditMaterial.html">Edit Material</a> · <a href="EditMaterials.html">Edit Materials</a> · <a href="ResolveMaterialBindings.html">Resolve Material Bindings</a> · <a href="MaterialXWriter.html">MaterialX Writer</a></p>
+<h1>Resolve Material Bindings</h1>
+
+<p>Updates material bindings after materials have been moved or renamed, so the USD you export
+still binds them.</p>
+
+<h2>Why it&apos;s needed</h2>
+<p>An assigned material is stored on the geometry twice : as the shaders Gaffer renders, and as a
+<b>binding</b>, the path of the Material location (<code>usd:material:binding</code>, plus its
+<code>:full</code> and <code>:preview</code> variants). Only the binding is written to USD.</p>
+<p>When the materials move after being assigned, the bindings keep the old paths. Setting a
+library&apos;s <i>Location</i> after assigning, or Rename, SubTree or CollectScenes, all do this.
+Renders in Gaffer stay right, but the exported USD binds to paths that no longer exist, so
+other applications show the geometry with no material. Moving the <i>geometry</i> is fine : its
+bindings travel with it.</p>
+
+<h2>Settings</h2>
+<table>
+<tr><th>Plug</th><th>What it does</th></tr>
+<tr><td>Filter</td><td>The locations whose bindings are remapped. Unconnected, all of them are.</td></tr>
+<tr><td>Remaps</td><td>One row per remap : an on/off switch, <b>From</b> and <b>To</b>. A binding that starts with From has that part replaced by To. Add rows with <b>+</b> and remove them with the bin button.</td></tr>
+</table>
+
+<h2>How paths match</h2>
+<ul>
+<li>By whole names : <code>/mtl</code> matches <code>/mtl</code> and <code>/mtl/rock</code>, but not <code>/mtl2/rock</code>.</li>
+<li>Rows are tried top to bottom and the first match wins, so put a specific row (<code>/mtl/rock</code> &rarr; <code>/lib/stone</code>) above a general one (<code>/mtl</code> &rarr; <code>/asset/mtl</code>).</li>
+<li>From <code>/</code> matches every binding, so <code>/</code> &rarr; <code>/asset</code> moves them all under <code>/asset</code>. An empty To means the root.</li>
+</ul>
+
+<h2>Finding broken bindings</h2>
+<p>Under the rows, the node lists the bound materials that aren&apos;t in its output scene (hover
+for where each is bound). <b>Add Remaps for Missing</b> looks for each one under the same name
+elsewhere in the scene : if <code>/mtl/rock</code> is missing and <code>/asset/mtl/rock</code> exists,
+it adds <code>/mtl</code> &rarr; <code>/asset/mtl</code>. Materials found nowhere, or in more than one
+place, are listed for you to remap by hand.</p>
+<p>The <b>USD Layer Writer</b> also warns, in the Messages, about bindings to materials that aren&apos;t
+in its <code>layer</code> scene. Ignore it if another layer provides those materials when the USD is composed.</p>
+
+<h2>Where to put it</h2>
+<p>After the nodes that move the materials, before the USD Layer Writer.</p>
+
+</body></html>

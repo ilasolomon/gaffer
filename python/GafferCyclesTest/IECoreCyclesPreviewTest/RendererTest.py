@@ -34,6 +34,7 @@
 #
 ##########################################################################
 
+import os
 import pathlib
 import math
 import time
@@ -1800,6 +1801,1457 @@ class RendererTest( GafferTest.TestCase ) :
 					plane, prefix, attribute["name"], attribute['outputPlug'], attribute["data"], attribute["expectedResult"], attribute["maxDifference"]
 				)
 
+	def testUnsupportedCustomAttributeTypes( self ) :
+
+		# Custom attributes of unsupported types must be skipped with a warning,
+		# without affecting the object's other attributes. They used to be passed
+		# to Cycles as unnamed attributes, which made OSL lookups of geometry
+		# attributes such as `uv` fail.
+
+		plane = IECoreScene.MeshPrimitive.createPlane(
+			imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+		)
+
+		# The lookup failure depends on the layout of Cycles' attribute map, and
+		# needed another object before the plane to show up. This one is out of
+		# the camera's view.
+		curves = IECoreScene.CurvesPrimitive(
+			IECore.IntVectorData( [ 2 ] ), IECore.CubicBasisf.linear(), False,
+			IECore.V3fVectorData( [ imath.V3f( 5, 0, 0 ), imath.V3f( 5, 1, 0 ) ] )
+		)
+		curves["uv"] = IECoreScene.PrimitiveVariable(
+			IECoreScene.PrimitiveVariable.Interpolation.Uniform, IECore.V2fVectorData( [ imath.V2f( 0.5 ) ] )
+		)
+
+		shader = IECoreScene.ShaderNetwork(
+			shaders = {
+				"output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0 } ),
+				"uvmap" : IECoreScene.Shader( "uvmap", "cycles:shader", { "attribute" : "uv" } ),
+			},
+			connections = [
+				( ( "uvmap", "UV" ), ( "output", "color" ) ),
+			],
+			output = "output",
+		)
+
+		def render( extraAttributes ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 32, 32 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "unsupportedCustomAttribute.exr"
+			renderer.output(
+				"testOutput",
+				IECoreScene.Output( str( fileName ), "exr", "rgba", {} )
+			)
+
+			attributes = IECore.CompoundObject( { "cycles:surface" : shader } )
+			attributes.update( extraAttributes )
+
+			with IECore.CapturingMessageHandler() as mh :
+				handles = []
+				for name, primitive in [ ( "/curves", curves ), ( "/plane", plane ) ] :
+					handles.append( renderer.object( name, primitive, renderer.attributes( attributes ) ) )
+					handles[-1].transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+				renderer.render()
+				del handles
+
+			image = OpenImageIO.ImageBuf( str( fileName ) )
+			return [ self.__colorAtUV( image, uv ) for uv in ( imath.V2f( 0.25 ), imath.V2f( 0.75, 0.3 ) ) ], mh.messages
+
+		expected, messages = render( {} )
+		for color in expected :
+			self.assertGreater( color.r + color.g, 0.1 )
+
+		for name, value in [
+			( "user:testString", IECore.StringData( "op:/obj/x" ) ),
+			( "render:testString", IECore.StringData( "op:/obj/x" ) ),
+			( "user:testM33f", IECore.M33fData() ),
+		] :
+			with self.subTest( name = name ) :
+				colors, messages = render( { name : value } )
+				for color, expectedColor in zip( colors, expected ) :
+					self.assertEqualWithAbsError( color, expectedColor, 0.01 )
+				self.assertIn(
+					# `user:` attributes keep their prefix in Cycles, `render:` ones don't.
+					'Custom attribute "{}" has unsupported type "{}".'.format( name.replace( "render:", "" ), value.typeName() ),
+					{ m.message for m in messages }
+				)
+
+	def testImageColorSpace( self ) :
+
+		# The colour space authored on a texture (as `file_colorspace` by IECoreUSD,
+		# or `sourceColorSpace` on `UsdUVTexture`) must be applied, in OSL for the
+		# MaterialX implementations, and in SVM for the native `image_texture`.
+
+		textureFileName = self.temporaryDirectory() / "grey128.png"
+		spec = OpenImageIO.ImageSpec( 4, 4, 3, "uint8" )
+		texture = OpenImageIO.ImageBuf( spec )
+		OpenImageIO.ImageBufAlgo.fill( texture, ( 128 / 255.0, ) * 3 )
+		self.assertTrue( texture.write( str( textureFileName ) ) )
+
+		srgbDecoded = ( 128 / 255.0 / 1.055 + 0.055 / 1.055 ) ** 2.4
+		raw = 128 / 255.0
+
+		def mtlxImage( colorSpace ) :
+			parameters = { "file" : str( textureFileName ) }
+			if colorSpace is not None :
+				parameters["file_colorspace"] = IECore.InternedStringData( colorSpace )
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0 } ),
+					"image" : IECoreScene.Shader( "ND_image_color3", "shader", parameters ),
+				},
+				connections = [ ( ( "image", "out" ), ( "output", "color" ) ) ],
+				output = "output",
+			)
+
+		def usdTexture( sourceColorSpace, fileColorSpace = None, output = "rgb" ) :
+			parameters = { "file" : str( textureFileName ), "sourceColorSpace" : sourceColorSpace }
+			if fileColorSpace is not None :
+				parameters["file_colorspace"] = IECore.InternedStringData( fileColorSpace )
+			if output == "rgb" :
+				connection = ( ( "texture", "rgb" ), ( "output", "color" ) )
+			else :
+				# Single channel outputs drive the strength of a white emission.
+				connection = ( ( "texture", output ), ( "output", "strength" ) )
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0, "color" : imath.Color3f( 1 ) } ),
+					"texture" : IECoreScene.Shader( "UsdUVTexture", "shader", parameters ),
+				},
+				connections = [ connection ],
+				output = "output",
+			)
+
+		for shadingSystem, name, network, expected in [
+			( "OSL", "mtlxSRGB", mtlxImage( "srgb_texture" ), srgbDecoded ),
+			( "OSL", "mtlxRaw", mtlxImage( "raw" ), raw ),
+			( "OSL", "mtlxUnauthored", mtlxImage( None ), raw ),
+			( "OSL", "usdSRGB", usdTexture( "sRGB" ), srgbDecoded ),
+			( "OSL", "usdRaw", usdTexture( "raw", "srgb_texture" ), raw ),
+			( "OSL", "usdAutoFileSRGB", usdTexture( "auto", "sRGB" ), srgbDecoded ),
+			( "OSL", "usdChannel", usdTexture( "sRGB", output = "g" ), srgbDecoded ),
+			( "SVM", "usdSRGB", usdTexture( "sRGB" ), srgbDecoded ),
+			( "SVM", "usdAutoFileSRGB", usdTexture( "auto", "srgb_texture" ), srgbDecoded ),
+			( "SVM", "usdRaw", usdTexture( "raw" ), raw ),
+		] :
+			with self.subTest( shadingSystem = shadingSystem, name = name ) :
+
+				renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( shadingSystem ) } )
+
+				renderer.camera(
+					"testCamera",
+					IECoreScene.Camera(
+						parameters = {
+							"resolution" : imath.V2i( 16, 16 ),
+							"projection" : "orthographic",
+							"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+						}
+					)
+				)
+				renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+				fileName = self.temporaryDirectory() / "imageColorSpace.exr"
+				renderer.output(
+					"testOutput",
+					IECoreScene.Output( str( fileName ), "exr", "rgba", {} )
+				)
+
+				plane = renderer.object(
+					"/plane",
+					IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) ),
+					renderer.attributes( IECore.CompoundObject( { "cycles:surface" : network } ) )
+				)
+				plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+				renderer.render()
+				del plane
+
+				color = self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+				self.assertAlmostEqual( color.r, expected, delta = 0.01 )
+				self.assertAlmostEqual( color.g, expected, delta = 0.01 )
+
+	def testOSLTextureConversion( self ) :
+
+		# In OSL mode, MaterialX image nodes read plain images through tiled,
+		# MIP-mapped copies made in `GAFFERCYCLES_TEXTURE_CACHE`.
+
+		def writeImage( fileName, value, tiled = False ) :
+			spec = OpenImageIO.ImageSpec( 64, 64, 3, "half" )
+			if tiled :
+				spec.tile_width = spec.tile_height = 32
+			image = OpenImageIO.ImageBuf( spec )
+			OpenImageIO.ImageBufAlgo.fill( image, value )
+			self.assertTrue( image.write( str( fileName ) ) )
+
+		def network( fileName ) :
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0 } ),
+					"image" : IECoreScene.Shader( "ND_image_color3", "shader", { "file" : str( fileName ) } ),
+				},
+				connections = [ ( ( "image", "out" ), ( "output", "color" ) ) ],
+				output = "output",
+			)
+
+		def render( fileName ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 16, 16 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+			outputFileName = self.temporaryDirectory() / "textureConversion.exr"
+			renderer.output( "testOutput", IECoreScene.Output( str( outputFileName ), "exr", "rgba", {} ) )
+			plane = renderer.object(
+				"/plane",
+				IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) ),
+				renderer.attributes( IECore.CompoundObject( { "cycles:surface" : network( fileName ) } ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+			renderer.render()
+			del plane, renderer
+			return self.__colorAtUV( OpenImageIO.ImageBuf( str( outputFileName ) ), imath.V2f( 0.5 ) )
+
+		def assertTexture( fileName ) :
+			image = OpenImageIO.ImageInput.open( str( fileName ) )
+			self.assertIsNotNone( image )
+			self.assertGreater( image.spec().tile_width, 0 )
+			self.assertTrue( image.seek_subimage( 0, 1 ) )
+			image.close()
+
+		def converted() :
+			return sorted( cache.glob( "*/*" ) )
+
+		cache = self.temporaryDirectory() / "textureCache"
+		self.__setEnv( "GAFFERCYCLES_TEXTURE_CACHE", str( cache ) )
+
+		# A plain image is converted, and renders as before.
+
+		source = self.temporaryDirectory() / "plain.exr"
+		writeImage( source, ( 0.25, 0.5, 0.75 ) )
+		color = render( source )
+		self.assertAlmostEqual( color.r, 0.25, delta = 0.01 )
+		self.assertAlmostEqual( color.g, 0.5, delta = 0.01 )
+		self.assertAlmostEqual( color.b, 0.75, delta = 0.01 )
+		self.assertEqual( [ f.name for f in converted() ], [ "plain.exr.tx" ] )
+		assertTexture( converted()[0] )
+
+		# The conversion is reused until the source changes.
+
+		convertedTime = converted()[0].stat().st_mtime_ns
+		render( source )
+		self.assertEqual( converted()[0].stat().st_mtime_ns, convertedTime )
+
+		writeImage( source, ( 1, 0, 0 ) )
+		os.utime( source, ns = ( convertedTime + 10**9, ) * 2 )
+		color = render( source )
+		self.assertAlmostEqual( color.r, 1, delta = 0.01 )
+		self.assertAlmostEqual( color.g, 0, delta = 0.01 )
+		self.assertGreater( converted()[0].stat().st_mtime_ns, convertedTime )
+
+		# Even when the changed source is older, as when an earlier version is restored.
+
+		writeImage( source, ( 0, 0, 1 ) )
+		os.utime( source, ns = ( convertedTime - 10**9, ) * 2 )
+		color = render( source )
+		self.assertAlmostEqual( color.b, 1, delta = 0.01 )
+		self.assertAlmostEqual( color.r, 0, delta = 0.01 )
+		self.assertEqual( converted()[0].stat().st_mtime_ns, source.stat().st_mtime_ns )
+
+		# Every `<UDIM>` tile is converted.
+
+		writeImage( self.temporaryDirectory() / "udim.1001.exr", ( 0, 1, 0 ) )
+		writeImage( self.temporaryDirectory() / "udim.1002.exr", ( 0, 0, 1 ) )
+		color = render( self.temporaryDirectory() / "udim.<UDIM>.exr" )
+		self.assertAlmostEqual( color.r, 0, delta = 0.01 )
+		self.assertAlmostEqual( color.g, 1, delta = 0.01 )
+		self.assertEqual(
+			[ f.name for f in converted() ],
+			[ "plain.exr.tx", "udim.1001.exr.tx", "udim.1002.exr.tx" ]
+		)
+
+		# Images that are already tiled and MIP-mapped are used as they are.
+
+		tiled = self.temporaryDirectory() / "tiled.exr"
+		OpenImageIO.ImageBufAlgo.make_texture( OpenImageIO.MakeTxTexture, str( converted()[0] ), str( tiled ) )
+		render( tiled )
+		self.assertNotIn( "tiled.exr.tx", [ f.name for f in converted() ] )
+
+		# An empty `GAFFERCYCLES_TEXTURE_CACHE` turns conversion off.
+
+		cache = self.temporaryDirectory() / "unusedCache"
+		self.__setEnv( "GAFFERCYCLES_TEXTURE_CACHE", "" )
+		writeImage( self.temporaryDirectory() / "off.exr", ( 0.5, 0.5, 0.5 ) )
+		color = render( self.temporaryDirectory() / "off.exr" )
+		self.assertAlmostEqual( color.r, 0.5, delta = 0.01 )
+		self.assertEqual( list( self.temporaryDirectory().glob( "*/off.exr.tx" ) ), [] )
+
+	def testReloadTextures( self ) :
+
+		# The `cycles:reloadTextures` command rereads textures edited on disk in a
+		# running render, converting them again first if they were converted.
+
+		for cache in ( "converted", "" ) :
+			with self.subTest( cache = cache ) :
+
+				self.__setEnv( "GAFFERCYCLES_TEXTURE_CACHE", str( self.temporaryDirectory() / cache ) if cache else "" )
+
+				textureFileName = self.temporaryDirectory() / "flush{}.exr".format( cache )
+				def writeTexture( color, time ) :
+					image = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 16, 16, 3, "half" ) )
+					OpenImageIO.ImageBufAlgo.fill( image, color )
+					self.assertTrue( image.write( str( textureFileName ) ) )
+					# Explicit times, so the edit is seen as newer than any conversion.
+					os.utime( textureFileName, ( time, time ) )
+
+				writeTexture( ( 1, 0, 0 ), 1000000000 )
+
+				renderer = self.createRenderer(
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive,
+					extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) }
+				)
+				renderer.camera(
+					"testCamera",
+					IECoreScene.Camera(
+						parameters = {
+							"resolution" : imath.V2i( 16, 16 ),
+							"projection" : "orthographic",
+							"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+						}
+					)
+				)
+				renderer.option( "camera", IECore.StringData( "testCamera" ) )
+				handle = "testReloadTextures" + cache
+				renderer.output(
+					"testOutput",
+					IECoreScene.Output( "test", "ieDisplay", "rgba", { "driverType" : "ImageDisplayDriver", "handle" : handle } )
+				)
+
+				plane = renderer.object(
+					"/plane",
+					IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) ),
+					renderer.attributes( IECore.CompoundObject( {
+						"cycles:surface" : IECoreScene.ShaderNetwork(
+							shaders = {
+								"output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0 } ),
+								"image" : IECoreScene.Shader( "ND_image_color3", "shader", { "file" : str( textureFileName ) } ),
+							},
+							connections = [ ( ( "image", "out" ), ( "output", "color" ) ) ],
+							output = "output",
+						)
+					} ) )
+				)
+				plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+				renderer.render()
+
+				def assertColor( expected ) :
+					color = self.__colorAtUV( handle, imath.V2f( 0.5 ) )
+					for c in range( 3 ) :
+						self.assertAlmostEqual( color[c], expected[c], delta = 0.01 )
+
+				self.assertEventually( lambda : assertColor( ( 1, 0, 0 ) ) )
+
+				writeTexture( ( 0, 1, 0 ), 1000000100 )
+				self.assertIs( renderer.command( "cycles:reloadTextures", {} ), True )
+				self.assertEventually( lambda : assertColor( ( 0, 1, 0 ) ) )
+
+				del plane, renderer
+
+	def __setEnv( self, name, value ) :
+
+		previous = os.environ.get( name )
+		os.environ[name] = value
+		if previous is None :
+			self.addCleanup( os.environ.pop, name, None )
+		else :
+			self.addCleanup( os.environ.__setitem__, name, previous )
+
+	def testFaceSetShaders( self ) :
+
+		# USD GeomSubsets in the `materialBind` family are loaded as an indexed
+		# `geomSubset:materialBind` primitive variable, with their materials in
+		# `<surfaceAttribute>:geomSubset:<name>` attributes.
+
+		def emission( color ) :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = { "output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0, "color" : color } ) },
+				output = "output",
+			)
+
+		red = imath.Color3f( 1, 0, 0 )
+		green = imath.Color3f( 0, 1, 0 )
+		blue = imath.Color3f( 0, 0, 1 )
+
+		for interpolation in ( "linear", "catmullClark" ) :
+			for edit in ( False, True ) :
+				with self.subTest( interpolation = interpolation, edit = edit ) :
+
+					# Four faces, left to right : no face set, "red", "blue", and a face set
+					# without a material. The last two use the main shader.
+
+					plane = IECoreScene.MeshPrimitive.createPlane(
+						imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) ),
+						imath.V2i( 4, 1 )
+					)
+					plane.setInterpolation( interpolation )
+					plane["geomSubset:materialBind"] = IECoreScene.PrimitiveVariable(
+						IECoreScene.PrimitiveVariable.Interpolation.Uniform,
+						IECore.StringVectorData( [ "", "red", "blue", "noMaterial" ] ),
+						IECore.IntVectorData( [ 0, 1, 2, 3 ] )
+					)
+
+					renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+						"Cycles",
+						GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive if edit else GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch,
+					)
+					renderer.camera(
+						"testCamera",
+						IECoreScene.Camera(
+							parameters = {
+								"resolution" : imath.V2i( 100, 100 ),
+								"projection" : "orthographic",
+								"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+							}
+						)
+					)
+					renderer.option( "camera", IECore.StringData( "testCamera" ) )
+					renderer.output(
+						"testOutput",
+						IECoreScene.Output(
+							"testFaceSets", "ieDisplay", "rgba",
+							{ "driverType" : "ImageDisplayDriver", "handle" : "testFaceSets" }
+						)
+					)
+
+					attributes = {
+						"cycles:surface" : emission( green ),
+						"cycles:surface:geomSubset:red" : emission( red ),
+						# Lower priority than `cycles:surface:geomSubset:blue`.
+						"surface:geomSubset:blue" : emission( red ),
+						"cycles:surface:geomSubset:blue" : emission( blue ),
+					}
+					if edit :
+						# Start with swapped colours, so we test edits too.
+						attributes["cycles:surface:geomSubset:red"] = emission( blue )
+						attributes["cycles:surface:geomSubset:blue"] = emission( red )
+
+					plane = renderer.object( "/plane", plane, renderer.attributes( IECore.CompoundObject( attributes ) ) )
+					plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+					if edit :
+						renderer.render()
+						time.sleep( 1 )
+						renderer.pause()
+						attributes["cycles:surface:geomSubset:red"] = emission( red )
+						attributes["cycles:surface:geomSubset:blue"] = emission( blue )
+						self.assertTrue( plane.attributes( renderer.attributes( IECore.CompoundObject( attributes ) ) ) )
+						renderer.render()
+						time.sleep( 1 )
+						renderer.pause()
+					else :
+						renderer.render()
+
+					image = IECoreImage.ImageDisplayDriver.storedImage( "testFaceSets" )
+					for x, expected in [ ( 0.125, green ), ( 0.375, red ), ( 0.625, blue ), ( 0.875, green ) ] :
+						color = self.__colorAtUV( image, imath.V2f( x, 0.5 ) )
+						self.assertEqualWithAbsError( imath.Color3f( color.r, color.g, color.b ), expected, 0.05 )
+
+					del plane
+					del renderer
+
+	def testMaterialXZeroBase( self ) :
+
+		# With `base` exactly 0, OSL folds `standard_surface`'s diffuse layer to an
+		# empty closure, and Cycles used to crash on the `layer()` over it.
+
+		def render( base ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 16, 16 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "zeroBase.exr"
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			surface = IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "base" : base, "base_color" : imath.Color3f( 0.8 ) } ),
+				},
+				output = "surface",
+			)
+			plane = renderer.object(
+				"/plane", IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : surface } ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "light" : IECoreScene.Shader( "background_light", "cycles:light", { "exposure" : 0.0 } ) },
+						output = "light"
+					)
+				} ) )
+			)
+
+			renderer.render()
+			del plane, light, renderer
+
+			return self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+
+		# Only the specular layer remains, which reflects the white background.
+		self.assertAlmostEqual( render( 0.0 ).r, render( 0.0001 ).r, delta = 0.01 )
+		self.assertLess( render( 0.0 ).r, 0.1 )
+		self.assertGreater( render( 1.0 ).r, 0.7 )
+
+	def testMaterialXHair( self ) :
+
+		# Cycles' OSL doesn't provide the `chiang_hair_bsdf` closure, so the node is
+		# converted to Cycles' `principled_hair_bsdf` (Chiang model), and should render
+		# as that does with the equivalent parameters.
+
+		def render( attributeName, network ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 16, 16 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "hair.exr"
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			# A sheet of overlapping vertical strands, covering the frame.
+			numCurves = 100
+			curves = IECoreScene.CurvesPrimitive(
+				IECore.IntVectorData( [ 2 ] * numCurves ), IECore.CubicBasisf.linear(), False,
+				IECore.V3fVectorData( [ imath.V3f( -1 + 2 * i / ( numCurves - 1 ), y, 0 ) for i in range( numCurves ) for y in ( -1, 1 ) ] )
+			)
+			curves["width"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.Constant, IECore.FloatData( 0.04 ) )
+
+			with IECore.CapturingMessageHandler() as mh :
+				hair = renderer.object( "/hair", curves, renderer.attributes( IECore.CompoundObject( { attributeName : network } ) ) )
+			hair.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+			# Lit from above, so that the cuticle tilt changes the result.
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "light" : IECoreScene.Shader( "distant_light", "cycles:light", { "exposure" : 2.0 } ) },
+						output = "light"
+					)
+				} ) )
+			)
+			light.transform( imath.M44f().rotate( imath.V3f( -math.pi / 3, 0, 0 ) ) )
+
+			renderer.render()
+			del hair, light, renderer
+
+			image = OpenImageIO.ImageBuf( str( fileName ) )
+			average = OpenImageIO.ImageBufAlgo.computePixelStats( image ).avg
+			return imath.Color3f( *average[:3] ), [ m for m in mh.messages if m.level <= IECore.Msg.Level.Warning ]
+
+		def mtlxHair( absorption, cuticleAngle = 0.5, roughness = True, tint = None ) :
+
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_surface", "mtlx:surface" ),
+				"hair" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "mtlx:shader", { "cuticle_angle" : cuticleAngle, "ior" : 1.55 } ),
+			}
+			connections = [ ( ( "hair", "out" ), ( "surface", "bsdf" ) ) ]
+			if isinstance( absorption, IECoreScene.Shader ) :
+				shaders["absorption"] = absorption
+				connections.append( ( ( "absorption", "absorption" ), ( "hair", "absorption_coefficient" ) ) )
+			else :
+				shaders["hair"].parameters["absorption_coefficient"] = IECore.V3fData( absorption )
+			if roughness :
+				shaders["roughness"] = IECoreScene.Shader( "ND_chiang_hair_roughness", "mtlx:shader", { "longitudinal" : 0.2, "azimuthal" : 0.3 } )
+				for lobe in ( "R", "TT", "TRT" ) :
+					connections.append( ( ( "roughness", "roughness_" + lobe ), ( "hair", "roughness_" + lobe ) ) )
+			if tint is not None :
+				shaders["hair"].parameters["tint_R"] = IECore.Color3fData( tint )
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = ( "surface", "out" ) )
+
+		def cyclesHair( absorption, offset = 0.0 ) :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"hair" : IECoreScene.Shader(
+						"principled_hair_bsdf", "cycles:surface",
+						{
+							"model" : "Chiang", "parametrization" : "Absorption coefficient",
+							"absorption_coefficient" : absorption, "roughness" : 0.2, "radial_roughness" : 0.3,
+							"offset" : offset, "ior" : 1.55,
+						}
+					),
+				},
+				output = "hair",
+			)
+
+		# Constant absorption, and roughness from `chiang_hair_roughness`, which
+		# Cycles applies the same way.
+
+		absorption = imath.V3f( 0.5, 1.0, 2.0 )
+		mtlx, messages = render( "mtlx:surface", mtlxHair( absorption ) )
+		self.assertEqual( [ m.message for m in messages ], [] )
+		cycles, messages = render( "cycles:surface", cyclesHair( absorption ) )
+		self.assertGreater( mtlx.r, mtlx.g )
+		self.assertGreater( mtlx.g, mtlx.b )
+		for i in range( 3 ) :
+			self.assertAlmostEqual( mtlx[i], cycles[i], delta = 0.01 )
+
+		# `cuticle_angle` maps [0, 1] to a tilt of [-pi/2, pi/2] radians, which
+		# is Cycles' `offset`.
+
+		mtlx, messages = render( "mtlx:surface", mtlxHair( absorption, cuticleAngle = 0.55 ) )
+		cycles, messages = render( "cycles:surface", cyclesHair( absorption, offset = 0.05 * math.pi ) )
+		for i in range( 3 ) :
+			self.assertAlmostEqual( mtlx[i], cycles[i], delta = 0.01 )
+
+		# Absorption from `deon_hair_absorption_from_melanin`, whose OSL implementation
+		# in MaterialX 1.39.4 ignores its inputs.
+
+		melanin = -math.log( 1 - 0.6 )
+		eumelanin, pheomelanin = melanin * 0.5, melanin * 0.5
+		absorption = imath.V3f( *[ eumelanin * e + pheomelanin * p for e, p in zip( ( 0.419, 0.697, 1.37 ), ( 0.187, 0.4, 1.05 ) ) ] )
+		mtlx, messages = render(
+			"mtlx:surface",
+			mtlxHair( IECoreScene.Shader( "ND_deon_hair_absorption_from_melanin", "mtlx:shader", { "melanin_concentration" : 0.6, "melanin_redness" : 0.5 } ) )
+		)
+		cycles, messages = render( "cycles:surface", cyclesHair( absorption ) )
+		for i in range( 3 ) :
+			self.assertAlmostEqual( mtlx[i], cycles[i], delta = 0.01 )
+
+		# What Cycles can't represent is reported.
+
+		mtlx, messages = render( "mtlx:surface", mtlxHair( absorption, roughness = False, tint = imath.Color3f( 1, 0, 0 ) ) )
+		self.assertEqual( len( messages ), 2 )
+		self.assertIn( "Separate TT and TRT roughness", messages[0].message )
+		self.assertIn( "Tinting", messages[1].message )
+
+	def testMaterialXDisplacement( self ) :
+
+		# `mtlx:displacement` is converted to Cycles' own `displacement` and
+		# `vector_displacement` nodes, which work with OSL and SVM.
+
+		def render( shadingSystem, objectName, primitive, displacement, method = "true", displacementAttribute = "mtlx:displacement" ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( shadingSystem ) } )
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 64, 64 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "displacement.exr"
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			attributes = {}
+			if method is not None :
+				attributes["cycles:shader:displacement_method"] = IECore.StringData( method )
+			if isinstance( displacement, IECoreScene.Shader ) :
+				displacement = IECoreScene.ShaderNetwork(
+					shaders = { "displacement" : displacement },
+					output = ( "displacement", "out" ),
+				)
+			if displacement is not None :
+				attributes[displacementAttribute] = displacement
+
+			o = renderer.object( objectName, primitive, renderer.attributes( IECore.CompoundObject( attributes ) ) )
+			o.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+			renderer.render()
+			del o, renderer
+
+			return OpenImageIO.ImageBuf( str( fileName ) )
+
+		for shadingSystem in ( "OSL", "SVM" ) :
+
+			with self.subTest( shadingSystem = shadingSystem, type = "float" ) :
+
+				# A sphere of radius 0.25 grows to 0.35 along its normals.
+
+				sphere = IECoreScene.MeshPrimitive.createSphere( 0.25, divisions = imath.V2i( 64 ) )
+				outside = imath.V2f( 0.5 + 0.3, 0.5 )
+				for displacement, alpha in [
+					( None, 0 ),
+					( IECoreScene.Shader( "ND_displacement_float", "mtlx:displacement", { "displacement" : 0.05, "scale" : 2.0 } ), 1 ),
+					( IECoreScene.Shader( "ND_displacement_float", "mtlx:displacement", { "displacement" : 0.0, "scale" : 2.0 } ), 0 ),
+				] :
+					image = render( shadingSystem, "/sphere", sphere, displacement )
+					self.assertEqual( self.__colorAtUV( image, outside ).a, alpha )
+					self.assertEqual( self.__colorAtUV( image, imath.V2f( 0.5 ) ).a, 1 )
+
+			with self.subTest( shadingSystem = shadingSystem, type = "default method" ) :
+
+				# Without `cycles:shader:displacement_method`, MaterialX displacement moves
+				# the geometry, as in Arnold and RenderMan. Bump must still be available,
+				# and Cycles' own displacement keeps Cycles' bump default.
+
+				grow = IECoreScene.Shader( "ND_displacement_float", "mtlx:displacement", { "displacement" : 0.05, "scale" : 2.0 } )
+				self.assertEqual( self.__colorAtUV( render( shadingSystem, "/sphere", sphere, grow, method = None ), outside ).a, 1 )
+				self.assertEqual( self.__colorAtUV( render( shadingSystem, "/sphere", sphere, grow, method = "bump" ), outside ).a, 0 )
+
+				cyclesGrow = IECoreScene.ShaderNetwork(
+					shaders = {
+						"displacement" : IECoreScene.Shader( "displacement", "cycles:displacement", { "height" : 0.1, "scale" : 1.0, "midlevel" : 0.0 } ),
+					},
+					output = ( "displacement", "displacement" ),
+				)
+				for method, alpha in ( ( None, 0 ), ( "true", 1 ) ) :
+					image = render( shadingSystem, "/sphere", sphere, cyclesGrow, method = method, displacementAttribute = "cycles:displacement" )
+					self.assertEqual( self.__colorAtUV( image, outside ).a, alpha )
+
+			with self.subTest( shadingSystem = shadingSystem, type = "vector3" ) :
+
+				# Tangent space : X follows U, Y follows V and Z is along the normal.
+
+				plane = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -0.1 ), imath.V2f( 0.1 ) ) )
+				directions = [ imath.V3f( 1, 0, 0 ), imath.V3f( 0, 1, 0 ), imath.V3f( -1, 0, 0 ), imath.V3f( 0, -1, 0 ) ]
+
+				def imageUV( direction ) :
+					return imath.V2f( 0.5 ) + imath.V2f( direction.x, -direction.y ) * 0.3
+
+				for direction in directions :
+
+					image = render(
+						shadingSystem, "/plane", plane,
+						IECoreScene.Shader( "ND_displacement_vector3", "mtlx:displacement", { "displacement" : direction * 0.15, "scale" : 2.0 } )
+					)
+					for otherDirection in directions :
+						self.assertEqual( self.__colorAtUV( image, imageUV( otherDirection ) ).a, 1 if otherDirection == direction else 0 )
+					self.assertEqual( self.__colorAtUV( image, imath.V2f( 0.5 ) ).a, 0 )
+
+			if shadingSystem == "OSL" :
+
+				with self.subTest( shadingSystem = shadingSystem, type = "vector3 connected" ) :
+
+					# A connected `displacement` input is swizzled for Cycles too.
+
+					for direction in directions :
+
+						network = IECoreScene.ShaderNetwork(
+							shaders = {
+								"displacement" : IECoreScene.Shader( "ND_displacement_vector3", "mtlx:displacement", { "scale" : 2.0 } ),
+								"constant" : IECoreScene.Shader( "ND_constant_vector3", "mtlx:shader", { "value" : direction * 0.15 } ),
+							},
+							connections = [ ( ( "constant", "out" ), ( "displacement", "displacement" ) ) ],
+							output = ( "displacement", "out" ),
+						)
+						image = render( shadingSystem, "/plane", plane, network )
+						for otherDirection in directions :
+							self.assertEqual( self.__colorAtUV( image, imageUV( otherDirection ) ).a, 1 if otherDirection == direction else 0 )
+
+	def testMaterialXVolume( self ) :
+
+		# `mtlx:volume` is rendered as a volume (not as a surface), with the MaterialX
+		# volume nodes converted to Cycles' own `volume_coefficients`, `add_closure` and
+		# `mix_closure`. A unit box seen face on, with no lights : alpha is
+		# `1 - exp( -absorption )`, and emission adds `edf / absorption * alpha`.
+
+		def render( shadingSystem, network ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( shadingSystem ) } )
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 16, 16 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.25 ), imath.V2f( 0.25 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "volume.exr"
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			box = IECoreScene.MeshPrimitive.createBox( imath.Box3f( imath.V3f( -0.5 ), imath.V3f( 0.5 ) ) )
+			o = renderer.object( "/box", box, renderer.attributes( IECore.CompoundObject( { "mtlx:volume" : network } ) ) )
+			o.transform( imath.M44f().translate( imath.V3f( 0, 0, -2 ) ) )
+
+			renderer.render()
+			del o, renderer
+
+			return self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+
+		def volume( vdfs, connections, edf = None ) :
+
+			shaders = { "volume" : IECoreScene.Shader( "ND_volume", "mtlx:volume" ) }
+			shaders.update( vdfs )
+			connections = connections + [ ( ( "vdf", "out" ), ( "volume", "vdf" ) ) ]
+			if edf is not None :
+				shaders["edf"] = IECoreScene.Shader( "ND_uniform_edf", "mtlx:shader", { "color" : edf } )
+				connections.append( ( ( "edf", "out" ), ( "volume", "edf" ) ) )
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = ( "volume", "out" ) )
+
+		absorbed = 1 - math.exp( -1 )
+		anisotropic = IECoreScene.Shader( "ND_anisotropic_vdf", "mtlx:shader", { "absorption" : imath.V3f( 1 ), "scattering" : imath.V3f( 0 ) } )
+		cases = [
+			( "anisotropic_vdf", volume( { "vdf" : anisotropic }, [] ), imath.Color4f( 0, 0, 0, absorbed ) ),
+			(
+				"absorption_vdf",
+				volume( { "vdf" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 1 ) } ) }, [] ),
+				imath.Color4f( 0, 0, 0, absorbed )
+			),
+			(
+				"mix_vdf",
+				volume(
+					{
+						"vdf" : IECoreScene.Shader( "ND_mix_vdf", "mtlx:shader", { "mix" : 0.25 } ),
+						"fg" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 4 ) } ),
+						"bg" : IECoreScene.Shader( "ND_absorption_vdf", "mtlx:shader", { "absorption" : imath.V3f( 0 ) } ),
+					},
+					[ ( ( "fg", "out" ), ( "vdf", "fg" ) ), ( ( "bg", "out" ), ( "vdf", "bg" ) ) ]
+				),
+				imath.Color4f( 0, 0, 0, absorbed )
+			),
+			(
+				"edf",
+				volume( { "vdf" : anisotropic }, [], edf = imath.Color3f( 1, 0.5, 0 ) ),
+				imath.Color4f( absorbed, absorbed * 0.5, 0, absorbed )
+			),
+		]
+
+		for shadingSystem in ( "OSL", "SVM" ) :
+			for name, network, expected in cases :
+				if shadingSystem == "SVM" and name == "edf" :
+					# `uniform_edf` is a MaterialX OSL shader.
+					continue
+				with self.subTest( shadingSystem = shadingSystem, name = name ) :
+					color = render( shadingSystem, network )
+					for i in range( 4 ) :
+						self.assertAlmostEqual( color[i], expected[i], delta = 0.01 )
+
+	def testMaterialXLayerOverMix( self ) :
+
+		# Assets apply a non-layerable BSDF (eg. stains) through a mask by layering a
+		# mix of it and a zero-weight dielectric over a base. Cycles' `layer()` hides
+		# the whole base when the top contains a diffuse, so the layer is distributed
+		# over the mix. Where the mask is (almost) zero, the base must show.
+
+		def surface( mix ) :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+					"layer" : IECoreScene.Shader( "ND_layer_bsdf", "shader" ),
+					"base" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader", { "color" : imath.Color3f( 0, 0, 1 ) } ),
+					"mix" : IECoreScene.Shader( "ND_mix_bsdf", "shader" ),
+					"stain" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader", { "color" : imath.Color3f( 1, 0, 0 ) } ),
+					"dummy" : IECoreScene.Shader( "ND_dielectric_bsdf", "shader", { "weight" : 0.0, "ior" : 1.0 } ),
+					# A mask OSL can't fold to a constant : `mix * u`, with u in [0, 1].
+					"texcoord" : IECoreScene.Shader( "ND_texcoord_vector2", "shader" ),
+					"u" : IECoreScene.Shader( "ND_extract_vector2", "shader", { "index" : 0 } ),
+					"mask" : IECoreScene.Shader( "ND_multiply_float", "shader", { "in2" : mix } ),
+				},
+				connections = [
+					( ( "texcoord", "out" ), ( "u", "in" ) ),
+					( ( "u", "out" ), ( "mask", "in1" ) ),
+					( ( "mask", "out" ), ( "mix", "mix" ) ),
+					( ( "stain", "out" ), ( "mix", "fg" ) ),
+					( ( "dummy", "out" ), ( "mix", "bg" ) ),
+					( ( "mix", "out" ), ( "layer", "top" ) ),
+					( ( "base", "out" ), ( "layer", "base" ) ),
+					( ( "layer", "out" ), ( "surface", "bsdf" ) ),
+				],
+				output = "surface",
+			)
+
+		def render( mix ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+
+			camera = IECoreScene.Camera()
+			camera.setResolution( imath.V2i( 16 ) )
+			camera.setProjection( "orthographic" )
+			renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+			renderer.option( "camera", IECore.StringData( "camera" ) )
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			plane = renderer.object(
+				"/plane", IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : surface( mix ) } ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "light" : IECoreScene.Shader( "distant_light", "cycles:light", { "exposure" : 0.0, "angle" : 0.0 } ) },
+						output = "light",
+					)
+				} ) )
+			)
+			light.transform( imath.M44f() )
+
+			renderer.render()
+			del plane, light, renderer
+
+			return imath.Color3f( *OpenImageIO.ImageBuf( fileName ).getpixel( 8, 8 )[:3] )
+
+		# Mask of at most 0.01 : the blue base shows, as with albedo scaling.
+		color = render( 0.01 )
+		self.assertGreater( color.b, 0.2 )
+		self.assertLess( color.r, 0.01 )
+
+		# Mask of up to 1 : the red stain covers the base where u is 1, and the
+		# base shows where u is 0. The centre has u = 0.5.
+		color = render( 1.0 )
+		self.assertGreater( color.r, 0.05 )
+		self.assertGreater( color.b, 0.05 )
+
+	def testMaterialXLayerInLayerTop( self ) :
+
+		# Cycles doesn't support a layer in the top of another layer, and then doesn't
+		# attenuate the base at all. NVIDIA's Lion layers dust, a sheen layered over a
+		# masked diffuse, over its gold, so the layers are re-associated at render time.
+		# With the diffuse at half coverage, half of the base must show.
+
+		def surface( dust ) :
+
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+				"base" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader", { "color" : imath.Color3f( 0, 0, 1 ) } ),
+			}
+			connections = [ ( ( "layer" if dust else "base", "out" ), ( "surface", "bsdf" ) ) ]
+			if dust :
+				shaders.update( {
+					"layer" : IECoreScene.Shader( "ND_layer_bsdf", "shader" ),
+					"dust" : IECoreScene.Shader( "ND_layer_bsdf", "shader" ),
+					"sheen" : IECoreScene.Shader( "ND_sheen_bsdf", "shader", { "color" : imath.Color3f( 1, 0, 0 ), "weight" : 0.5 } ),
+					"mix" : IECoreScene.Shader( "ND_mix_bsdf", "shader", { "mix" : 0.5 } ),
+					"diffuse" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader", { "color" : imath.Color3f( 1, 0, 0 ) } ),
+					"dummy" : IECoreScene.Shader( "ND_dielectric_bsdf", "shader", { "weight" : 0.0, "ior" : 1.0 } ),
+				} )
+				connections += [
+					( ( "diffuse", "out" ), ( "mix", "fg" ) ),
+					( ( "dummy", "out" ), ( "mix", "bg" ) ),
+					( ( "sheen", "out" ), ( "dust", "top" ) ),
+					( ( "mix", "out" ), ( "dust", "base" ) ),
+					( ( "dust", "out" ), ( "layer", "top" ) ),
+					( ( "base", "out" ), ( "layer", "base" ) ),
+				]
+
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = "surface" )
+
+		def render( dust ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+
+			camera = IECoreScene.Camera()
+			camera.setResolution( imath.V2i( 16 ) )
+			camera.setProjection( "orthographic" )
+			renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+			renderer.option( "camera", IECore.StringData( "camera" ) )
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			plane = renderer.object(
+				"/plane", IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : surface( dust ) } ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "light" : IECoreScene.Shader( "distant_light", "cycles:light", { "exposure" : 0.0, "angle" : 0.0 } ) },
+						output = "light",
+					)
+				} ) )
+			)
+			light.transform( imath.M44f() )
+
+			renderer.render()
+			del plane, light, renderer
+
+			return imath.Color3f( *OpenImageIO.ImageBuf( fileName ).getpixel( 8, 8 )[:3] )
+
+		base = render( dust = False )
+		dusty = render( dust = True )
+		self.assertGreater( base.b, 0.1 )
+		self.assertGreater( dusty.r, 0.05 )
+		self.assertAlmostEqual( dusty.b / base.b, 0.5, delta = 0.05 )
+
+	def testMaterialXNormalMapAndBumpOrientation( self ) :
+
+		# A MaterialX normal map tilts the normal along +U for +X, and along +V
+		# for +Y (the OpenGL convention), and a bump slopes up along the height's
+		# gradient in UV space, whichever way the UVs run. Cycles' OSL `dPdu`,
+		# `dPdv`, `u` and `v` follow each triangle's parameterisation instead,
+		# so the MaterialX defaults pointed in arbitrary directions.
+
+		tilt = 0.5
+		normalColor = imath.Color3f( 0.5 + 0.5 * tilt, 0.5, 0.5 + 0.5 * math.sqrt( 1 - tilt * tilt ) )
+		normalFileName = str( self.temporaryDirectory() / "normal.exr" )
+		normalImage = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 4, 4, 3, "float" ) )
+		OpenImageIO.ImageBufAlgo.fill( normalImage, tuple( normalColor ) )
+		normalImage.write( normalFileName )
+
+		# Height increasing with U.
+		heightFileName = str( self.temporaryDirectory() / "height.exr" )
+		heightImage = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 64, 64, 1, "float" ) )
+		OpenImageIO.ImageBufAlgo.fill( heightImage, ( 0, ), ( 1, ), ( 0, ), ( 1, ) )
+		heightImage.write( heightFileName )
+
+		def plane( uDirection, withUVs = True ) :
+
+			result = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) )
+			if withUVs :
+				vDirection = imath.V3f( 0, 0, 1 ).cross( uDirection )
+				uvs = IECore.V2fVectorData( [
+					imath.V2f( result["P"].data[i].dot( uDirection ) + 2, result["P"].data[i].dot( vDirection ) + 2 ) / 4
+					for i in result.vertexIds
+				] )
+				uvs.setInterpretation( IECore.GeometricData.Interpretation.UV )
+				result["uv"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.FaceVarying, uvs )
+			else :
+				del result["uv"]
+			return result
+
+		def surface( mode ) :
+
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "base" : 1.0, "base_color" : imath.Color3f( 1 ), "specular" : 0.0 } ),
+			}
+			connections = []
+			if mode == "bump" :
+				shaders["height"] = IECoreScene.Shader( "ND_image_float", "shader", { "file" : heightFileName } )
+				shaders["bump"] = IECoreScene.Shader( "ND_bump_vector3", "shader", { "scale" : 4.0 } )
+				connections += [ ( ( "height", "out" ), ( "bump", "height" ) ), ( ( "bump", "out" ), ( "surface", "normal" ) ) ]
+			else :
+				shaders["normalMap"] = IECoreScene.Shader( "ND_normalmap", "shader", {} if mode == "texture" else { "in" : imath.V3f( *normalColor ) } )
+				connections.append( ( ( "normalMap", "out" ), ( "surface", "normal" ) ) )
+				if mode == "texture" :
+					shaders["texture"] = IECoreScene.Shader( "ND_image_vector3", "shader", { "file" : normalFileName } )
+					connections.append( ( ( "texture", "out" ), ( "normalMap", "in" ) ) )
+				elif mode.startswith( "tangentNodes" ) :
+					# Explicit `tangent` and `bitangent` nodes, in object space by default.
+					space = { "space" : "world" } if mode == "tangentNodesWorld" else {}
+					shaders["tangent"] = IECoreScene.Shader( "ND_tangent_vector3", "shader", space )
+					shaders["bitangent"] = IECoreScene.Shader( "ND_bitangent_vector3", "shader", space )
+					connections += [ ( ( "tangent", "out" ), ( "normalMap", "tangent" ) ), ( ( "bitangent", "out" ), ( "normalMap", "bitangent" ) ) ]
+
+			return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = "surface" )
+
+		def render( mode, uDirection, lightDirection, withUVs = True ) :
+
+			renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+
+			camera = IECoreScene.Camera()
+			camera.setResolution( imath.V2i( 16 ) )
+			camera.setProjection( "perspective" )
+			renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+			renderer.option( "camera", IECore.StringData( "camera" ) )
+
+			fileName = str( self.temporaryDirectory() / "test.exr" )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+
+			plane_ = renderer.object(
+				"/plane", plane( uDirection, withUVs ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : surface( mode ) } ) )
+			)
+			plane_.transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+			# Light arriving 60 degrees from the plane normal, from `lightDirection`.
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "light" : IECoreScene.Shader( "distant_light", "cycles:light", { "exposure" : 0.0, "angle" : 0.0 } ) },
+						output = "light",
+					)
+				} ) )
+			)
+			light.transform( imath.M44f().rotate( imath.V3f( -lightDirection.y, lightDirection.x, 0 ) * math.radians( 60 ) ) )
+
+			renderer.render()
+			del plane_, light, renderer
+
+			return OpenImageIO.ImageBuf( fileName ).getpixel( 8, 8 )[0]
+
+		flat = 0.5 / math.pi # Lit from 60 degrees.
+		for uDirection in ( imath.V3f( 1, 0, 0 ), imath.V3f( 0, 1, 0 ) ) :
+			vDirection = imath.V3f( 0, 0, 1 ).cross( uDirection )
+			for mode in ( "constant", "texture", "tangentNodesWorld", "tangentNodesObject" ) :
+				with self.subTest( mode = mode, uDirection = uDirection ) :
+					# Tilted 30 degrees towards the light from +U, and 90 degrees
+					# away from the light from -U.
+					self.assertAlmostEqual( render( mode, uDirection, uDirection ), math.cos( math.radians( 30 ) ) / math.pi, delta = 0.02 )
+					self.assertLess( render( mode, uDirection, -uDirection ), 0.01 )
+			with self.subTest( mode = "bump", uDirection = uDirection ) :
+				# Sloping up along +U tilts the normal towards -U, and not towards V.
+				self.assertGreater( render( "bump", uDirection, -uDirection ), flat + 0.03 )
+				self.assertLess( render( "bump", uDirection, uDirection ), flat - 0.03 )
+				self.assertAlmostEqual( render( "bump", uDirection, vDirection ), flat, delta = 0.01 )
+
+		# Without UVs there are no tangents, but the render must still succeed.
+		value = render( "texture", imath.V3f( 1, 0, 0 ), imath.V3f( 1, 0, 0 ), withUVs = False )
+		self.assertTrue( math.isfinite( value ) )
+
+	def testMaterialXThinWalledSubsurface( self ) :
+
+		# `standard_surface` uses `translucent_bsdf` for thin walled subsurface. MaterialX
+		# implements it with an OSL closure that Cycles doesn't provide, so it rendered
+		# black. A thin walled plane in front of an emissive one should let light through.
+
+		renderer = self.createRenderer( extraOptions = { "cycles:shadingsystem" : IECore.StringData( "OSL" ) } )
+
+		renderer.camera(
+			"testCamera",
+			IECoreScene.Camera(
+				parameters = {
+					"resolution" : imath.V2i( 16, 16 ),
+					"projection" : "orthographic",
+					"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+				}
+			)
+		)
+		renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+		fileName = self.temporaryDirectory() / "thinWalledSubsurface.exr"
+		renderer.output(
+			"testOutput",
+			IECoreScene.Output( str( fileName ), "exr", "rgba", {} )
+		)
+
+		thinWalled = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader(
+					"ND_standard_surface_surfaceshader", "surface",
+					{
+						"subsurface" : 1.0,
+						"subsurface_color" : imath.Color3f( 0.2, 0.6, 0.2 ),
+						"thin_walled" : True,
+						"specular" : 0.0,
+					}
+				),
+			},
+			output = "surface",
+		)
+		emission = IECoreScene.ShaderNetwork(
+			shaders = { "output" : IECoreScene.Shader( "emission", "cycles:surface", { "strength" : 1.0, "color" : imath.Color3f( 1 ) } ) },
+			output = "output",
+		)
+
+		with IECore.CapturingMessageHandler() as mh :
+			objects = []
+			for name, network, z, size in [ ( "/front", thinWalled, -1, 1 ), ( "/back", emission, -2, 100 ) ] :
+				objects.append(
+					renderer.object(
+						name,
+						IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -size ), imath.V2f( size ) ) ),
+						renderer.attributes( IECore.CompoundObject( { "mtlx:surface" if name == "/front" else "cycles:surface" : network } ) )
+					)
+				)
+				objects[-1].transform( imath.M44f().translate( imath.V3f( 0, 0, z ) ) )
+			renderer.render()
+			del objects
+
+		color = self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+		self.assertGreater( color.g, 0.3 )
+		self.assertGreater( color.g, color.r * 2 )
+		self.assertFalse( [ m for m in mh.messages if "translucent" in m.message ] )
+
+	def testMaterialXSubsurfaceAlbedo( self ) :
+
+		# Cycles 5.1's OSL `subsurface_bssrdf` closure left the albedo out of its weight,
+		# while the random walk divides it out, so MaterialX subsurface rendered near-white.
+		# Gaffer's `subsurface_bsdf` implementation backports the Cycles 5.2 fix. A thick
+		# slab under a uniform dome should match Cycles' native random walk subsurface.
+
+		albedo = imath.Color3f( 0.8, 0.3, 0.1 )
+		networks = {
+			"mtlx:surface" : IECoreScene.ShaderNetwork(
+				shaders = {
+					"bsdf" : IECoreScene.Shader(
+						"ND_subsurface_bsdf", "osl:shader",
+						{ "weight" : 1.0, "color" : albedo, "radius" : imath.Color3f( 0.1 ), "anisotropy" : 0.0 }
+					),
+					"surface" : IECoreScene.Shader( "ND_surface", "surface", {} ),
+				},
+				connections = [ ( ( "bsdf", "out" ), ( "surface", "bsdf" ) ) ],
+				output = "surface",
+			),
+			"cycles:surface" : IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader(
+						"principled_bsdf", "cycles:surface",
+						{
+							"base_color" : albedo, "subsurface_weight" : 1.0, "subsurface_radius" : imath.V3f( 1 ),
+							"subsurface_scale" : 0.1, "subsurface_method" : "random_walk", "specular_ior_level" : 0.0,
+						}
+					),
+				},
+				output = "output",
+			),
+		}
+
+		colors = {}
+		for attributeName, network in networks.items() :
+
+			renderer = self.createRenderer( extraOptions = {
+				"cycles:shadingsystem" : IECore.StringData( "OSL" ),
+				"cycles:session:samples" : IECore.IntData( 64 ),
+			} )
+
+			renderer.camera(
+				"testCamera",
+				IECoreScene.Camera(
+					parameters = {
+						"resolution" : imath.V2i( 16, 16 ),
+						"projection" : "orthographic",
+						"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+					}
+				)
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "subsurface{}.exr".format( len( colors ) )
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			dome = renderer.light(
+				"/dome", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:light" : IECoreScene.ShaderNetwork(
+						shaders = { "output" : IECoreScene.Shader( "background_light", "cycles:light", { "color" : imath.Color3f( 1 ) } ) },
+						output = "output",
+					)
+				} ) )
+			)
+
+			slab = renderer.object(
+				"/slab",
+				IECoreScene.MeshPrimitive.createBox( imath.Box3f( imath.V3f( -5, -5, -10 ), imath.V3f( 5, 5, 0 ) ) ),
+				renderer.attributes( IECore.CompoundObject( { attributeName : network } ) )
+			)
+			slab.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+			renderer.render()
+			del slab, dome
+
+			colors[attributeName] = self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+
+		mtlx, native = colors["mtlx:surface"], colors["cycles:surface"]
+		for i in range( 3 ) :
+			self.assertAlmostEqual( mtlx[i], native[i], delta = 0.05 )
+		# Not near-white.
+		self.assertLess( mtlx.g, 0.4 )
+
+	def testMaterialXOpenPBRGlass( self ) :
+
+		# `open_pbr_surface` layers its transmission over an `anisotropic_vdf` medium. Cycles
+		# doesn't provide that closure, so the surface rendered nothing ; Gaffer's implementation
+		# of `anisotropic_vdf` leaves the medium out, and it renders as clear glass, like
+		# Cycles' own. A medium (`transmission_depth`) can't be rendered, and warns.
+
+		networks = {
+			"openPBR" : ( "mtlx:surface", IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader(
+						"ND_open_pbr_surface_surfaceshader", "surface",
+						{ "transmission_weight" : 1.0, "specular_roughness" : 0.0 }
+					),
+				},
+				output = "surface",
+			) ),
+			"openPBRMedium" : ( "mtlx:surface", IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader(
+						"ND_open_pbr_surface_surfaceshader", "surface",
+						{ "transmission_weight" : 1.0, "specular_roughness" : 0.0, "transmission_depth" : 1.0 }
+					),
+				},
+				output = "surface",
+			) ),
+			"native" : ( "cycles:surface", IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader(
+						"principled_bsdf", "cycles:surface",
+						{ "base_color" : imath.Color3f( 1 ), "transmission_weight" : 1.0, "roughness" : 0.0, "ior" : 1.5 }
+					),
+				},
+				output = "output",
+			) ),
+		}
+
+		colors = {}
+		warnings = {}
+		for name, ( attributeName, network ) in networks.items() :
+
+			with IECore.CapturingMessageHandler() as mh :
+
+				renderer = self.createRenderer( extraOptions = {
+					"cycles:shadingsystem" : IECore.StringData( "OSL" ),
+					"cycles:session:samples" : IECore.IntData( 16 ),
+				} )
+
+				renderer.camera(
+					"testCamera",
+					IECoreScene.Camera(
+						parameters = {
+							"resolution" : imath.V2i( 16, 16 ),
+							"projection" : "orthographic",
+							"screenWindow" : imath.Box2f( imath.V2f( -0.5 ), imath.V2f( 0.5 ) )
+						}
+					)
+				)
+				renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+				fileName = self.temporaryDirectory() / "{}.exr".format( name )
+				renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+				dome = renderer.light(
+					"/dome", None,
+					renderer.attributes( IECore.CompoundObject( {
+						"cycles:light" : IECoreScene.ShaderNetwork(
+							shaders = { "output" : IECoreScene.Shader( "background_light", "cycles:light", { "color" : imath.Color3f( 1 ) } ) },
+							output = "output",
+						)
+					} ) )
+				)
+
+				sphere = renderer.object(
+					"/sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( { attributeName : network } ) )
+				)
+				sphere.transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del sphere, dome
+
+			colors[name] = self.__colorAtUV( OpenImageIO.ImageBuf( str( fileName ) ), imath.V2f( 0.5 ) )
+			warnings[name] = [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ]
+
+		for name in ( "openPBR", "openPBRMedium" ) :
+			for i in range( 3 ) :
+				self.assertAlmostEqual( colors[name][i], colors["native"][i], delta = 0.05 )
+		self.assertGreater( colors["native"].r, 0.5 )
+
+		self.assertEqual( warnings["openPBR"], [] )
+		self.assertEqual( len( warnings["openPBRMedium"] ), 1 )
+		self.assertIn( "The transmission medium (`transmission_depth`)", warnings["openPBRMedium"][0] )
+
+	def testMaterialXViewDirection( self ) :
+
+		# MaterialX's `viewdirection` is a normalized vector from the camera to the shading
+		# point. MaterialX implements it with OSL's `I`, which points the other way in Cycles
+		# (and isn't normalized in RenderMan), so Gaffer computes it from the camera.
+
+		cameraTransform = imath.M44f().rotate( imath.V3f( 0.2, 0.5, 0 ) ).translate( imath.V3f( 1, 2, 3 ) )
+		forward = cameraTransform.multDirMatrix( imath.V3f( 0, 0, -1 ) )
+
+		for projection in ( "orthographic", "perspective" ) :
+
+			renderer = self.createRenderer( extraOptions = {
+				"cycles:shadingsystem" : IECore.StringData( "OSL" ),
+				"cycles:session:samples" : IECore.IntData( 4 ),
+			} )
+
+			camera = IECoreScene.Camera( parameters = { "resolution" : imath.V2i( 64 ), "projection" : projection } )
+			if projection == "orthographic" :
+				camera.setAperture( imath.V2f( 2 ) )
+			else :
+				# A 90 degree field of view : the camera space ray through screen point
+				# ( x, y ) is ( x, y, -1 ).
+				camera.setFocalLength( 1 )
+				camera.setAperture( imath.V2f( 2 ) )
+			renderer.camera( "testCamera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( cameraTransform )
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			fileName = self.temporaryDirectory() / "viewDirection{}.exr".format( projection )
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			plane = renderer.object(
+				"/plane",
+				IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -10 ), imath.V2f( 10 ) ) ),
+				renderer.attributes( IECore.CompoundObject( {
+					"mtlx:surface" : IECoreScene.ShaderNetwork(
+						shaders = {
+							"view" : IECoreScene.Shader( "ND_viewdirection_vector3", "shader", { "space" : "world" } ),
+							"color" : IECoreScene.Shader( "ND_convert_vector3_color3", "shader" ),
+							"edf" : IECoreScene.Shader( "ND_uniform_edf", "shader" ),
+							"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+						},
+						connections = [
+							( ( "view", "out" ), ( "color", "in" ) ),
+							( ( "color", "out" ), ( "edf", "color" ) ),
+							( ( "edf", "out" ), ( "surface", "edf" ) ),
+						],
+						output = "surface",
+					)
+				} ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -2 ) ) * cameraTransform )
+
+			renderer.render()
+			del plane
+
+			image = OpenImageIO.ImageBuf( str( fileName ) )
+			for x, y in ( ( 32, 32 ), ( 48, 16 ), ( 8, 56 ) ) :
+				if projection == "orthographic" :
+					expected = forward
+				else :
+					screen = imath.V2f( ( x + 0.5 ) / 32 - 1, 1 - ( y + 0.5 ) / 32 )
+					expected = cameraTransform.multDirMatrix( imath.V3f( screen.x, screen.y, -1 ) ).normalized()
+				pixel = imath.V3f( *image.getpixel( x, y )[:3] )
+				with self.subTest( projection = projection, pixel = ( x, y ) ) :
+					self.assertAlmostEqual( pixel.length(), 1, delta = 0.01 )
+					self.assertTrue( pixel.equalWithAbsError( expected, 0.03 ), "{} != {}".format( pixel, expected ) )
+
 	def testCustomAttributePrecedence( self ) :
 
 		renderer = self.createRenderer()
@@ -2002,6 +3454,170 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertEqual( testPixel.b, 1 )
 
 		del plane
+
+	def testFullPurposeSurfaceAttribute( self ) :
+
+		# USD material bindings with the `full` purpose are loaded with a `:full` suffix.
+		# Cycles should fall back to them, but shaders without the suffix (eg. assigned
+		# in Gaffer) take precedence.
+
+		def emission( color ) :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"output" : IECoreScene.Shader(
+						"principled_bsdf", "cycles:shader",
+						{ "emission_color" : color, "emission_strength" : 1, "base_color" : imath.Color3f( 0 ) }
+					),
+				},
+				output = "output",
+			)
+
+		for name, attributes, expected in [
+			( "fullOnly", { "mtlx:surface:full" : emission( imath.Color3f( 1, 0, 1 ) ) }, imath.Color3f( 1, 0, 1 ) ),
+			(
+				"plainAndFull",
+				{
+					"surface" : emission( imath.Color3f( 0, 1, 0 ) ),
+					"mtlx:surface:full" : emission( imath.Color3f( 1, 0, 1 ) ),
+				},
+				imath.Color3f( 0, 1, 0 )
+			),
+		] :
+
+			with self.subTest( name = name ) :
+
+				renderer = self.createRenderer()
+
+				handle = "testFullPurposeSurfaceAttribute" + name
+				renderer.output(
+					"testOutput",
+					IECoreScene.Output(
+						"test",
+						"ieDisplay",
+						"rgba",
+						{
+							"driverType" : "ImageDisplayDriver",
+							"handle" : handle,
+						}
+					)
+				)
+
+				plane = renderer.object(
+					"/plane",
+					IECoreScene.MeshPrimitive.createPlane(
+						imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ),
+					),
+					renderer.attributes( IECore.CompoundObject( attributes ) )
+				)
+				plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+				renderer.render()
+
+				image = IECoreImage.ImageDisplayDriver.storedImage( handle )
+				self.assertIsInstance( image, IECoreImage.ImagePrimitive )
+
+				# Slightly off-centre, to avoid triangle edge artifact in centre of image.
+				testPixel = self.__colorAtUV( image, imath.V2f( 0.55 ) )
+				self.assertAlmostEqual( testPixel.r, expected.r, delta = 0.01 )
+				self.assertAlmostEqual( testPixel.g, expected.g, delta = 0.01 )
+				self.assertAlmostEqual( testPixel.b, expected.b, delta = 0.01 )
+
+				del plane
+				del renderer
+
+	def testMaterialXImageUDIM( self ) :
+
+		# MaterialX `image` nodes flip V for OSL. For UDIM files the flip must stay
+		# within the tile, otherwise tiles above the first row (1011 and up) are
+		# looked up in the wrong row.
+
+		tiles = {
+			# Tile : ( top half colour, bottom half colour )
+			1001 : ( imath.Color3f( 1, 0, 0 ), imath.Color3f( 0, 1, 0 ) ),
+			1011 : ( imath.Color3f( 0, 0, 1 ), imath.Color3f( 1, 1, 0 ) ),
+		}
+
+		size = 16
+		for tile, ( top, bottom ) in tiles.items() :
+			buffer = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( size, size, 3, OpenImageIO.UINT8 ) )
+			# OpenImageIO rows start at the top of the image.
+			OpenImageIO.ImageBufAlgo.fill( buffer, tuple( top ), OpenImageIO.ROI( 0, size, 0, size // 2 ) )
+			OpenImageIO.ImageBufAlgo.fill( buffer, tuple( bottom ), OpenImageIO.ROI( 0, size, size // 2, size ) )
+			buffer.write( str( pathlib.Path( self.temporaryDirectory() ) / "udim.{}.png".format( tile ) ) )
+
+		network = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader(
+					"ND_standard_surface_surfaceshader", "mtlx:surface",
+					{ "base" : 0.0, "specular" : 0.0, "emission" : 1.0 }
+				),
+				"image" : IECoreScene.Shader(
+					"ND_image_color3", "mtlx:shader",
+					{
+						"file" : ( pathlib.Path( self.temporaryDirectory() ) / "udim.<UDIM>.png" ).as_posix(),
+						"filtertype" : "closest",
+						# Magenta if a tile can't be found.
+						"default" : imath.Color3f( 1, 0, 1 ),
+					}
+				),
+			},
+			connections = [
+				( ( "image", "out" ), ( "surface", "emission_color" ) ),
+			],
+			output = ( "surface", "out" ),
+		)
+
+		for tile, ( top, bottom ) in tiles.items() :
+
+			with self.subTest( tile = tile ) :
+
+				renderer = self.createRenderer()
+
+				handle = "testMaterialXImageUDIM{}".format( tile )
+				renderer.output(
+					"testOutput",
+					IECoreScene.Output(
+						"test",
+						"ieDisplay",
+						"rgba",
+						{
+							"driverType" : "ImageDisplayDriver",
+							"handle" : handle,
+						}
+					)
+				)
+
+				# Move the plane's UVs into the tile.
+				mesh = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) )
+				offset = imath.V2f( ( tile - 1001 ) % 10, ( tile - 1001 ) // 10 )
+				uvs = mesh["uv"].data.copy()
+				for i in range( len( uvs ) ) :
+					uvs[i] += offset
+				mesh["uv"] = IECoreScene.PrimitiveVariable( mesh["uv"].interpolation, uvs, mesh["uv"].indices )
+
+				plane = renderer.object(
+					"/plane", mesh,
+					renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : network } ) )
+				)
+				plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+				renderer.render()
+
+				image = IECoreImage.ImageDisplayDriver.storedImage( handle )
+				self.assertIsInstance( image, IECoreImage.ImagePrimitive )
+
+				# Image rows also start at the top.
+				for uv, expected in [
+					( imath.V2f( 0.55, 0.3 ), top ),
+					( imath.V2f( 0.55, 0.7 ), bottom ),
+				] :
+					pixel = self.__colorAtUV( image, uv )
+					for c in "rgb" :
+						self.assertAlmostEqual( getattr( pixel, c ), getattr( expected, c ), delta = 0.01, msg = "{} at {}".format( c, uv ) )
+
+				del plane
+				del renderer
 
 	def __valueAtUV( self, image, uv, channelName ) :
 

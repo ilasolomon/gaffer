@@ -53,3 +53,27 @@ class NameGadgetTest( GafferUITest.TestCase ) :
 
 		n.setName( "somethingElse" )
 		self.assertEqual( g.getText(), n.getName() )
+
+	def testLabelMetadata( self ) :
+
+		# A node's `nodeGadget:label` metadata is shown instead of its name.
+
+		n = Gaffer.Node( "longName_suffix" )
+		g = GafferUI.NameGadget( n )
+		self.assertEqual( g.getText(), "longName_suffix" )
+
+		Gaffer.Metadata.registerValue( n, "nodeGadget:label", "longName" )
+		self.assertEqual( g.getText(), "longName" )
+
+		n.setName( "renamed" )
+		self.assertEqual( g.getText(), "longName" )
+
+		g2 = GafferUI.NameGadget( n )
+		self.assertEqual( g2.getText(), "longName" )
+
+		Gaffer.Metadata.deregisterValue( n, "nodeGadget:label" )
+		self.assertEqual( g.getText(), "renamed" )
+
+		# Empty labels are ignored.
+		Gaffer.Metadata.registerValue( n, "nodeGadget:label", "" )
+		self.assertEqual( g.getText(), "renamed" )

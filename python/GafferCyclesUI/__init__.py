@@ -43,5 +43,6 @@ from . import CyclesOptionsUI
 from . import CyclesShaderBallUI
 from . import CyclesShaderUI
 from . import ShaderMenu
+from . import CacheMenu
 
 __import__( "IECore" ).loadConfig( "GAFFER_STARTUP_PATHS", {}, subdirectory = "GafferCyclesUI" )

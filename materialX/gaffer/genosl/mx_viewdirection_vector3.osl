@@ -1,0 +1,38 @@
+// Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+//
+// Gaffer implementation of the MaterialX `viewdirection` node. The spec defines it as "a
+// normalized vector from the viewer position to the current shading position", the incident
+// direction of primary camera rays "independent of any secondary or reflection rays".
+// MaterialX 1.39.4 implements it inline as `transform( space, I )`, which depends on each
+// renderer's `I` : RenderMan's isn't normalized (NVIDIA's Teapot rendered 9% darker),
+// Cycles' points from the surface to the camera, and in both it is the current ray's
+// direction, not the camera's. This computes it from the camera instead.
+
+void mx_viewdirection_vector3( string space, output vector result )
+{
+    point cameraOrigin = transform( "camera", "common", point( 0, 0, 0 ) );
+
+    // A perspective camera projects points at different depths along the same camera
+    // space line to different screen positions, an orthographic camera to the same one.
+    point s1 = transform( "camera", "screen", point( 1, 1, 1 ) );
+    point s2 = transform( "camera", "screen", point( 1, 1, 2 ) );
+    float scale = max( abs( s1[0] ) + abs( s1[1] ), 1e-6 );
+    int orthographic = ( abs( s1[0] - s2[0] ) + abs( s1[1] - s2[1] ) ) < 1e-4 * scale;
+
+    vector direction;
+    if( orthographic )
+    {
+        // Every camera ray is parallel to the camera's viewing axis.
+        direction = transform( "camera", "common", vector( 0, 0, 1 ) );
+        if( dot( direction, P - cameraOrigin ) < 0 )
+        {
+            direction = -direction;
+        }
+    }
+    else
+    {
+        direction = P - cameraOrigin;
+    }
+
+    result = normalize( transform( space, direction ) );
+}

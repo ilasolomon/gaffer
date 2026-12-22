@@ -38,6 +38,8 @@
 
 #include "GafferUI/TextGadget.h"
 
+#include "Gaffer/GraphComponent.h"
+
 #include "IECoreScene/Font.h"
 
 namespace GafferUI
@@ -55,7 +57,14 @@ class GAFFERUI_API NameGadget : public TextGadget
 
 	private :
 
+		// Shows the name, or for a node, its `nodeGadget:label` metadata when
+		// that is set, so that a node can be shown with a shorter or friendlier
+		// label than its name.
+		void update();
 		void graphComponentNameChanged( Gaffer::GraphComponentPtr object );
+		void nodeMetadataChanged( IECore::InternedString key );
+
+		Gaffer::GraphComponentPtr m_object;
 
 };
 

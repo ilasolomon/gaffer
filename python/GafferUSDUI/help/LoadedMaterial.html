@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+  Distributed under the same BSD-style licence as Gaffer (see LICENSE).
+-->
+<html><head><meta charset="utf-8"><title>MaterialX Library : a loaded material</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p class="nav"><a href="index.html">MaterialX look-dev</a> · <a href="MaterialXLibrary.html">MaterialX Library</a> · <a href="MaterialXContainer.html">MaterialX Container</a> · <a href="MaterialXAssign.html">Assign Material</a> · <a href="EditMaterial.html">Edit Material</a> · <a href="EditMaterials.html">Edit Materials</a> · <a href="ResolveMaterialBindings.html">Resolve Material Bindings</a> · <a href="MaterialXWriter.html">MaterialX Writer</a></p>
+<h1>MaterialX Library : a loaded material</h1>
+
+<p>A Box made by a <a href="MaterialXLibrary.html">MaterialX Library</a> for one material of a
+loaded file. It is laid out like <a href="EditMaterial.html">Edit Material</a> : one column per
+step of the network, each MaterialX node graph framed by a backdrop titled with its name, and the
+shader nodes labelled without the suffix most of them share.</p>
+<table>
+<tr><th>Node</th><th>Role</th></tr>
+<tr><td>Group</td><td>Makes the material&apos;s location, named after the material.</td></tr>
+<tr><td>Shader nodes</td><td>The material&apos;s MaterialX network. Select a node to change its values, or rewire it.</td></tr>
+<tr><td>Assign_surface, Assign_displacement, ...</td><td>Assign the network&apos;s outputs as <code>mtlx:surface</code>, <code>mtlx:displacement</code> or <code>mtlx:volume</code>.</td></tr>
+<tr><td>MaterialLocationFilter</td><td>Points the assignments at the material location.</td></tr>
+</table>
+<div class="note">Edits made here are lost when the file is reloaded (Undo brings them back).</div>
+
+</body></html>

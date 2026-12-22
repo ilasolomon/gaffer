@@ -112,16 +112,34 @@ boost::container::flat_map<InternedString, RtUString> g_prototypeAttributes = {
 
 const string g_renderManPrefix( "ri:" );
 const IECore::InternedString g_automaticInstancingAttributeName( "gaffer:automaticInstancing" );
+const IECore::InternedString g_dsoMinMaxAttributeName( "ri:volume:dsominmax" );
+const IECore::InternedString g_mtlxVolumeAttributeName( "mtlx:volume" );
 const InternedString g_doubleSidedAttributeName( "doubleSided" );
 const InternedString g_lightAttributeName( "light" );
 const InternedString g_lightMuteAttributeName( "light:mute" );
 const InternedString g_renderManLightFilterAttributeName( "ri:lightFilter" );
 const RtUString g_userMaterialId( "user:__materialid" );
 
-const vector<InternedString> g_displacementAttributeNames = { "ri:displacement", "osl:displacement", "displacement" };
+// Returns `names` followed by the same names with the `:full` suffix. USD material
+// bindings with the `full` purpose are loaded by IECoreUSD with that suffix (eg.
+// `mtlx:surface:full`), and are what a final render should use when there is no
+// all-purpose binding (Houdini often binds by purpose only). Plain names come first,
+// so that shaders assigned in Gaffer win over purpose bindings loaded from USD.
+std::vector<IECore::InternedString> withFullPurpose( std::initializer_list<IECore::InternedString> names )
+{
+	std::vector<IECore::InternedString> result( names );
+	for( const auto &name : names )
+	{
+		result.push_back( name.string() + ":full" );
+	}
+	return result;
+}
+
+const vector<InternedString> g_displacementAttributeNames = withFullPurpose( { "ri:displacement", "mtlx:displacement", "osl:displacement", "displacement" } );
 const vector<InternedString> g_lightAttributeNames = { "ri:light", "light" };
-const vector<InternedString> g_surfaceAttributeNames = { "ri:surface", "surface" };
-const vector<InternedString> g_volumeAttributeNames = { "ri:volume", "volume" };
+const vector<InternedString> g_surfaceAttributeNames = withFullPurpose( { "ri:surface", "mtlx:surface", "surface" } );
+// `mtlx:volume` is converted to `PxrVolume` by `ShaderNetworkAlgo::convertUSDShaders()`.
+const vector<InternedString> g_volumeAttributeNames = withFullPurpose( { "ri:volume", "mtlx:volume", "volume" } );
 
 template<typename T>
 T *attributeCast( const IECore::RunTimeTyped *v, const IECore::InternedString &name )
@@ -266,6 +284,37 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, MaterialCache 
 		materialId = surface ? surface->getOutput().shader : g_facingRatio->getOutput().shader;
 	}
 
+	if( !volume )
+	{
+		// Face set materials, loaded from USD GeomSubsets as `<surfaceAttribute>:geomSubset:<faceSetName>`.
+		// As for the main material, the first matching name in `g_surfaceAttributeNames` wins.
+		std::map<std::string, std::pair<size_t, std::pair<InternedString, const ShaderNetwork *>>> faceSetSurfaces;
+		for( const auto &[name, value] : attributes->members() )
+		{
+			const size_t pos = name.string().find( ":geomSubset:" );
+			if( pos == std::string::npos )
+			{
+				continue;
+			}
+			auto shaderNetwork = runTimeCast<const ShaderNetwork>( value.get() );
+			const auto surfaceIt = std::find( g_surfaceAttributeNames.begin(), g_surfaceAttributeNames.end(), InternedString( name.string().substr( 0, pos ) ) );
+			if( !shaderNetwork || surfaceIt == g_surfaceAttributeNames.end() )
+			{
+				continue;
+			}
+			const size_t priority = surfaceIt - g_surfaceAttributeNames.begin();
+			auto [it, inserted] = faceSetSurfaces.try_emplace( name.string().substr( pos + 12 ), priority, std::make_pair( name, shaderNetwork ) );
+			if( !inserted && priority < it->second.first )
+			{
+				it->second = { priority, { name, shaderNetwork } };
+			}
+		}
+		for( const auto &[faceSetName, surface] : faceSetSurfaces )
+		{
+			m_faceSetMaterials[faceSetName] = materialCache->getMaterial( surface.second.second, surface.second.first, attributes );
+		}
+	}
+
 	const auto [displacementName, displacement] = shaderNetworkAttribute( attributes->members(), g_displacementAttributeNames );
 	if( displacement )
 	{
@@ -355,6 +404,23 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, MaterialCache 
 		value->hash( m_instanceAttributesHash );
 	}
 
+	if(
+		volume && boost::starts_with( volumeName.string(), g_mtlxVolumeAttributeName.string() ) &&
+		attributes->members().find( g_dsoMinMaxAttributeName ) == attributes->members().end()
+	)
+	{
+		// RenderMan bounds the density of a VDB using the min and max of its grids,
+		// which assumes that the volume shader doesn't increase the density. A MaterialX
+		// volume computes its density with patterns (`power`, constants...) that can,
+		// and a majorant that is too low gives a much too bright render. So use RenderMan's
+		// unbiased default unless the user asks otherwise.
+		m_prototypeAttributes.SetInteger( Loader::strings().k_volume_dsominmax, 0 );
+		if( m_prototypeHash )
+		{
+			m_prototypeHash->append( g_dsoMinMaxAttributeName );
+		}
+	}
+
 	m_lightFilter = attribute<ShaderNetwork>( attributes->members(), g_renderManLightFilterAttributeName );
 
 	// Only USD mesh lights get these visibility overrides : they have a
@@ -405,6 +471,12 @@ const RtParamList &Attributes::lightInstanceAttributes() const
 const Material *Attributes::material() const
 {
 	return m_material.get();
+}
+
+const Material *Attributes::faceSetMaterial( const std::string &faceSetName ) const
+{
+	auto it = m_faceSetMaterials.find( faceSetName );
+	return it != m_faceSetMaterials.end() ? it->second.get() : m_material.get();
 }
 
 const Material *Attributes::lightMaterial() const

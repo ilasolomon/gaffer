@@ -47,6 +47,7 @@ enum TypeId
 	USDShaderTypeId = 119102,
 	USDLightTypeId = 119103,
 	USDMeshLightTypeId = 119104,
+	ResolveMaterialBindingsTypeId = 119105,
 
 	LastTypeId = 119199
 

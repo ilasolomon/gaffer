@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026, Gaffer[X] contributors. All rights reserved.
+  Distributed under the same BSD-style licence as Gaffer (see LICENSE).
+-->
+<html><head><meta charset="utf-8"><title>MaterialX Library</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p class="nav"><a href="index.html">MaterialX look-dev</a> · <a href="MaterialXLibrary.html">MaterialX Library</a> · <a href="MaterialXContainer.html">MaterialX Container</a> · <a href="MaterialXAssign.html">Assign Material</a> · <a href="EditMaterial.html">Edit Material</a> · <a href="EditMaterials.html">Edit Materials</a> · <a href="ResolveMaterialBindings.html">Resolve Material Bindings</a> · <a href="MaterialXWriter.html">MaterialX Writer</a></p>
+<h1>MaterialX Library</h1>
+
+<p>A Box that adds a USD-style material library to the scene : a <code>Scope</code> location
+(<i>Name</i>, default <code>mtl</code>) holding a <code>Material</code> location per material.
+Written to USD they become <code>Scope</code> and <code>Material</code> prims, which
+<a href="MaterialXAssign.html">Assign Material</a> assigns from and other applications read.</p>
+
+<h2>Settings</h2>
+<table>
+<tr><th>Plug</th><th>What it does</th></tr>
+<tr><td>Location</td><td>The scene location the library goes under : <code>/</code> for the top of the scene, or an asset&apos;s root prim such as <code>/model_high_root</code>, so the materials are part of the asset and come with it when it is referenced. It is created if the input doesn&apos;t have it.</td></tr>
+<tr><td>Name</td><td>The name of the library&apos;s Scope.</td></tr>
+<tr><td>Files</td><td>The MaterialX files loaded into the library, one row per file (below).</td></tr>
+<tr><td>Enabled (Node tab)</td><td>Off, the input scene passes through without the library.</td></tr>
+</table>
+
+<h2>Loading MaterialX files</h2>
+<ol>
+<li>Press <b>Add Files...</b> and choose one or more <code>.mtlx</code> files (or USD material libraries), from any folder.</li>
+<li>Each file becomes a row, and its materials appear under the library&apos;s Scope.</li>
+</ol>
+<table>
+<tr><th>Row control</th><th>What it does</th></tr>
+<tr><td>Checkbox</td><td>Turns the file&apos;s materials on and off. Edits to them are kept.</td></tr>
+<tr><td>Path</td><td>The file. Editing it shows a warning until <b>Reload</b> loads the new file.</td></tr>
+<tr><td>⚠</td><td>The file changed on disk since it was loaded, or its path changed. Hover for details.</td></tr>
+<tr><td>Reload</td><td>Reads the file again, replacing its materials. Edits to them are lost; Undo brings them back.</td></tr>
+<tr><td>×</td><td>Removes the file and its materials.</td></tr>
+</table>
+<p><b>Reload All</b> reloads every file. Files are read as they are on disk, even when a SceneReader
+in the script has them open.</p>
+<p><b>Export Materials...</b>, at the bottom of the Settings tab, writes the library&apos;s own materials (not those of its input) to a
+<code>.mtlx</code> file, as the <a href="MaterialXWriter.html">MaterialX Writer</a> does : all in one file,
+or one per material with <code>${material}</code> in the file name. Texture paths are written relative
+to the file. When it is done, a window lists the files written and any warnings. The next export offers
+the same file name.</p>
+<div class="note">
+<b>Names.</b> All materials sit directly under the Scope. A material named like one already in
+the library gets its file&apos;s name as a suffix (eg. <code>red_metal</code>), with a warning.<br>
+<b>Looks.</b> The <code>&lt;look&gt;</code> material assignments of a file are not loaded (a warning
+says so) : use Assign Material.<br>
+<b>Textures.</b> Texture paths are stored as absolute paths when a file is loaded. A texture missing
+from disk keeps the path written in the file, which an export writes unchanged.
+</div>
+
+<h2>Adding materials by hand</h2>
+<ol>
+<li>Enter the library (double-click, or the arrow on the node).</li>
+<li>Create a <a href="MaterialXContainer.html">MaterialX Container</a> from the MaterialX menu.</li>
+<li>Set its <i>Material Name</i>, and connect its output to a free input of the <b>Library</b> node.</li>
+</ol>
+<p>A new library includes one MaterialX Container to start from. Any scene with locations at its
+top can be connected to <b>Library</b> : each top location becomes a material.</p>
+
+<h2>Inside the Box</h2>
+<table>
+<tr><th>Node</th><th>Role</th></tr>
+<tr><td><a href="MaterialXContainer.html">MaterialXContainer</a></td><td>A material built by hand.</td></tr>
+<tr><td><a href="LoadedFile.html">One Box per file</a></td><td>The materials of a row, named after the file.</td></tr>
+<tr><td><a href="LibraryNode.html">Library</a></td><td>Gathers the materials under the Scope and types the locations for USD.</td></tr>
+<tr><td>Materials (backdrop)</td><td>A note on the above.</td></tr>
+</table>
+
+<h2>Changing the template</h2>
+<p>New libraries are loaded from <code>startup/gui/materialXLibrary.gfr</code> in the Gaffer[X]
+install. Open it in Gaffer, change the <code>MaterialXLibrary</code> Box, and save it with the same name.</p>
+
+</body></html>
