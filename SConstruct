@@ -179,6 +179,14 @@ options.Add(
 )
 
 options.Add(
+	"MOONRAY_ROOT",
+	"The directory in which the MoonRay client kit (scene_rdl2 and the proxy DSOs, built against "
+	"Gaffer's dependencies) is installed. Used to build IECoreMoonRay and GafferMoonRay. MoonRay itself "
+	"runs as a separate process, so its full renderer does not need to be built against Gaffer's dependencies.",
+	"",
+)
+
+options.Add(
 	"VTUNE_ROOT",
 	"The directory in which VTune is installed.",
 	""
@@ -1020,6 +1028,19 @@ if env["RENDERMAN_ROOT"] :
 	renderManInstallRoot = "${{BUILD_DIR}}/renderMan/{MAJOR}.{MINOR}".format( **renderManVersions )
 
 ###############################################################################################
+# MoonRay configuration
+###############################################################################################
+
+# Code that includes scene_rdl2 headers must be compiled with the same
+# interface definitions that the client kit was built with (see
+# build/build-moonray-client.sh in gaffer_mtlx).
+moonRayDefines = [
+	"PLATFORM_UNIX", "PLATFORM_LINUX", "GL_GLEXT_PROTOTYPES=1",
+	"TBB_SUPPRESS_DEPRECATED_MESSAGES", "__cdecl=", "TBB_ONEAPI",
+	"BOOST_FILESYSTEM_VERSION=3",
+]
+
+###############################################################################################
 # MaterialX shader generation function before we build it
 ###############################################################################################
 
@@ -1483,6 +1504,50 @@ libraries = {
 	"GafferCyclesUI" : { "requiredOptions" : [ "CYCLES_ROOT" ], },
 
 	"GafferCyclesUITest" : { "requiredOptions" : [ "CYCLES_ROOT" ], },
+
+	"IECoreMoonRay" : {
+		"envAppends" : {
+			"CXXFLAGS" : [ systemIncludeArgument, "$MOONRAY_ROOT/include", "-march=core-avx2", "-mavx", '-DIECOREMOONRAY_CLIENT_ROOT=\\"$MOONRAY_ROOT\\"' ],
+			"CPPDEFINES" : moonRayDefines,
+			"LIBPATH" : [ "$MOONRAY_ROOT/lib" ],
+			"LIBS" : [
+				"GafferScene", "IECoreScene$CORTEX_LIB_SUFFIX",
+				"scene_rdl2", "render_logging", "render_util", "common_math", "common_platform",
+				# Arras client, for interactive renders shown in Gaffer.
+				"sdk", "client_api", "client_local", "client_receiver", "mcrt_messages", "message_api",
+				"arras4_log", "jsoncpp", "IECoreImage$CORTEX_LIB_SUFFIX",
+				# `.tx` texture cache.
+				"OpenImageIO$OIIO_LIB_SUFFIX", "OpenImageIO_Util$OIIO_LIB_SUFFIX",
+			],
+			"LINKFLAGS" : [ "-Wl,-rpath,$MOONRAY_ROOT/lib" ],
+		},
+		"pythonEnvAppends" : {
+			"LIBS" : [ "IECoreMoonRay", "IECoreScene$CORTEX_LIB_SUFFIX" ],
+		},
+		"requiredOptions" : [ "MOONRAY_ROOT" ],
+	},
+
+	"IECoreMoonRayTest" : {
+		"requiredOptions" : [ "MOONRAY_ROOT" ],
+	},
+
+	"GafferMoonRay" : {
+		"envAppends" : {
+			"LIBS" : [ "Gaffer", "GafferDispatch", "GafferScene", "IECoreScene$CORTEX_LIB_SUFFIX", "IECoreMoonRay" ],
+		},
+		"pythonEnvAppends" : {
+			"LIBS" : [ "GafferBindings", "GafferDispatch", "GafferMoonRay", "GafferScene" ],
+		},
+		"requiredOptions" : [ "MOONRAY_ROOT" ],
+	},
+
+	"GafferMoonRayTest" : {
+		"requiredOptions" : [ "MOONRAY_ROOT" ],
+	},
+
+	"GafferMoonRayUI" : {
+		"requiredOptions" : [ "MOONRAY_ROOT" ],
+	},
 
 	"IECoreRenderMan" : {
 		"envAppends" : {
