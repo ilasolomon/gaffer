@@ -2,6 +2,7 @@
 
 ![The MaterialX Teapot and Lion on a white studio backdrop, rendered in MoonRay](resources/readme/teapotlion_overview_moonray.jpg)
 
+
 <sub>
 The <a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">asset repository</a>'s own overview image staged again in Gaffer and rendered in OpenMoonRay (2026.29) through this
 branch : the teapot on the left and the lion, scaled to 0.57 and turned 25 degrees, in front of it on the right, on a
@@ -16,7 +17,9 @@ ACEScg), as in the Viewer; no grading. Compared with the original, the teapot's 
 credits are under the next image.
 </sub>
 
+
 ![The MaterialX Teapot and Lion rendered in MoonRay](resources/readme/teapotlion_moonray.jpg)
+
 
 <sub>
 The MaterialX Teapot and Lion, rendered in OpenMoonRay (2026.29, vectorized CPU mode) through this branch. Every
