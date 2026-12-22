@@ -1013,7 +1013,10 @@ std::string IECoreMaterialX::ShaderNetworkAlgo::convertToOSL( const std::string 
 		return mx::EMPTY_STRING;
 	}
 
-	mx::NodePtr mxNode = mxDoc->addNodeInstance( mxDef, shaderName );
+	// The node's name becomes the OSL shader's name. MaterialX 1.39.4 made names like
+	// `__mtlx/__ND_surface_unlit` valid when the node was added; 1.39.5 keeps them as they are,
+	// and the `/` is then a syntax error in the shader declaration.
+	mx::NodePtr mxNode = mxDoc->addNodeInstance( mxDef, mx::createValidName( shaderName ) );
 
 	if( !mxNode )
 	{

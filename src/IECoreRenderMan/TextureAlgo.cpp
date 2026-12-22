@@ -42,7 +42,16 @@
 #include "boost/algorithm/string/case_conv.hpp"
 #include "boost/algorithm/string/predicate.hpp"
 #include "boost/filesystem.hpp"
+#include "boost/version.hpp"
+// Boost 1.88 made Process v2 the default; `txmake` is run with the v1 API.
+#if BOOST_VERSION >= 108800
+#include "boost/process/v1/args.hpp"
+#include "boost/process/v1/child.hpp"
+#include "boost/process/v1/io.hpp"
+#include "boost/process/v1/pipe.hpp"
+#else
 #include "boost/process.hpp"
+#endif
 
 #include "fmt/format.h"
 
@@ -55,7 +64,11 @@
 
 using namespace std;
 namespace fs = boost::filesystem;
+#if BOOST_VERSION >= 108800
+namespace bp = boost::process::v1;
+#else
 namespace bp = boost::process;
+#endif
 
 namespace
 {
