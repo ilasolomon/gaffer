@@ -1,5 +1,21 @@
 ![Gaffer Logo](resources/GafferLogo.svg)
 
+![The MaterialX Teapot and Lion on a white studio backdrop, rendered in MoonRay](resources/readme/teapotlion_overview_moonray.jpg)
+
+<sub>
+The <a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">asset repository</a>'s own overview image staged again in Gaffer and rendered in OpenMoonRay (2026.29) through this
+branch : the teapot on the left and the lion, scaled to 0.57 and turned 25 degrees, in front of it on the right, on a
+white cyclorama. The assets keep their standard MaterialX shading graphs, read from their USD files as they are; the
+cyclorama is a Gaffer mesh with a matte MaterialX `standard_surface` (albedo 0.75). Lit by three USD rect lights (a
+small key at the front right that casts the teapot's shadow to the left, a weaker one at the front left and a broad
+top light) and Gaffer's studio HDRI as a dim fill. The camera has a 97 mm lens on a 36 mm film back at f/5.6,
+focused on the lion's face, so the teapot and the backdrop fall slightly out of focus. 1920×1080 (shown at 1280×720),
+64 samples per pixel (pixel samples 8, uniform sampling), 9 m 20 s on an Intel i9-14900HX (32 threads), most of it spent
+on the backdrop, which fills every pixel. Shown through Gaffer's default display transform (ACES 1.0 - SDR Video from
+ACEScg), as in the Viewer; no grading. Compared with the original, the teapot's blue leans towards cyan. The asset
+credits are under the next image.
+</sub>
+
 ![The MaterialX Teapot and Lion rendered in MoonRay](resources/readme/teapotlion_moonray.jpg)
 
 <sub>
