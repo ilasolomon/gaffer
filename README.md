@@ -309,9 +309,11 @@ scene and in exported USD; the translation happens only inside the backend.
   scene_rdl2, `Boost::headers` links in arras4_core), and its libraries installed to `lib`
   (`CMAKE_INSTALL_LIBDIR=lib`; Rocky Linux defaults to `lib64`). The build scripts aren't published yet.
 - **A MoonRay build** with `BUILD_MATERIALX_SHADERS=ON`. The backend relies on fixes to OpenMoonRay that
-  are on the `gaffer_moonray-2026.51` branches of the personal fork
-  [ilasolomon/openmoonray](https://github.com/ilasolomon/openmoonray) and its submodules (`gaffer_moonray`
-  for 2026.29), **not published yet** : image node `gamma` input, UDIM sampling, `texcoord` v sign, untiled textures (PNG, JPEG) accepted
+  are on the [`gaffer_moonray-2026.51`](https://github.com/ilasolomon/openmoonray/tree/gaffer_moonray-2026.51)
+  branch of the personal fork [ilasolomon/openmoonray](https://github.com/ilasolomon/openmoonray) and the branches of
+  the same name in its forked submodules (moonray, scene_rdl2, arras4_core, materialx_shaders; the branch's
+  `.gitmodules` points at them and at OpenMoonRay for the others, so `git clone --recursive` works). The 2026.29
+  versions (`gaffer_moonray`) are not published : image node `gamma` input, UDIM sampling, `texcoord` v sign, untiled textures (PNG, JPEG) accepted
   and read in 1024 pixel tiles, an `ND_viewdirection_vector3` node.
 - **`GAFFERMOONRAY_MOONRAY`** : the command that runs `moonray`. It is called as
   `$GAFFERMOONRAY_MOONRAY -in <scene.rdlb> -out <file.exr> -info` and must render with those arguments.
