@@ -5,8 +5,9 @@
 ![The MaterialX Teapot and Lion rendered in Arnold](resources/readme/teapotlion_arnold.jpg)
 
 <sub>
-The MaterialX Teapot and Lion, rendered from top to bottom in Cycles 5.1, RenderMan 27.3 and Arnold 7.5 through
-this branch. Every surface is shaded by the standard MaterialX shading graphs that come with the assets,
+The MaterialX Teapot and Lion, rendered from top to bottom in Cycles 5.1, RenderMan 27.3 and Arnold 7.5 on
+[`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0), the branch this one continues
+on Gaffer `main`. Every surface is shaded by the standard MaterialX shading graphs that come with the assets,
 read from their USD files as they are : no renderer-specific materials and no changes to the graphs. Lit by
 Gaffer's studio HDRI only (`resources/hdri/studio.exr`, also the background), 1280×640, on an Intel i9-14900HX
 (32 threads). The sampling of each renderer is set so that the three images have about the same noise on the
@@ -26,16 +27,22 @@ the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies 
 
 > [!NOTE]
 > **This is a personal project and highly experimental, use at your own risk.**
-> It is the `materialx-1.7.8.0` branch of a personal fork, not an official Gaffer release.
-> It is a step towards a MaterialX-centric look-dev tool built on Gaffer : Gaffer 1.7.8.0 plus
-> MaterialX shading, rendered with Cycles, RenderMan and Arnold. A MoonRay backend is developed on the
-> [`gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/gaffer_moonray) branch.
+> It is the `materialx-main` branch of a personal fork, not an official Gaffer release.
+> It is a step towards a MaterialX-centric look-dev tool built on Gaffer : Gaffer `main` (the 1.8
+> development line) plus MaterialX shading, rendered with Cycles, RenderMan and Arnold. A MoonRay backend
+> is developed on the [`gaffer_moonray-main`](https://github.com/ilasolomon/gaffer/tree/gaffer_moonray-main)
+> branch. The same work on Gaffer 1.7.8.0 is on
+> [`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0).
 > See [About this branch](#about-this-branch) below.
 
 ## About this branch ##
 
-Based on upstream Gaffer tag `1.7.8.0`. The work started on `1.7.6.0` (kept as the tag
-`archive/materialx-1.7.6.0`) and was rebased onto 1.7.8.0, which uses the same dependencies (Cycles 5.1.0).
+Based on upstream Gaffer `main` (`8b267e049`, Gaffer 1.8.0.0 in development), with
+[`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0) merged in. `main` moves to
+the 12.0.0a5 dependencies : Cortex 10.8.0.0a2, C++20, Python 3.13, Boost 1.88, oneTBB 2022.3, USD 26.11.1,
+OpenImageIO 3.2.3, OSL 1.14.11 and MaterialX 1.39.5. Cycles stays at 5.1.0 (Gaffer `main` still uses it).
+The work started on `1.7.6.0` (kept as the tag `archive/materialx-1.7.6.0`), was rebased onto 1.7.8.0, and
+was merged into `main` on 2026-12-22.
 
 ### Credit ###
 
@@ -45,7 +52,15 @@ from the "MaterialX WIP" commit on
 (`cf0892356`). It was rebased onto 1.7.6.0 here (the first commit on this branch, which lists the
 conflict resolutions), and the later commits build on it.
 
-### What differs from Gaffer 1.7.8.0 ###
+### What differs from upstream Gaffer ###
+
+The list below was written against Gaffer 1.7.8.0 and holds for `main` too. Moving to `main` needed two
+more commits :
+
+- MaterialX 1.39.5 keeps the names it is given for generated OSL shaders, where 1.39.4 made them valid,
+  so a name like `__mtlx/__ND_surface_unlit` put a `/` in the shader declaration. `IECoreMaterialX` now
+  makes the names valid itself.
+- RenderMan's `txmake` is run with Boost.Process v1, since Boost 1.88 makes v2 the default.
 
 **MaterialX (from boberfly's commit)**
 
@@ -420,6 +435,8 @@ renderer and comparing them with Cycles.
 - **MaterialX only renders with Cycles' OSL shading system** (CPU, or OptiX). With SVM, MaterialX
   surfaces are ignored.
 - **USD export needs a patched Cortex** : [ilasolomon/cortex `mtlx-shader-ids`](https://github.com/ilasolomon/cortex/tree/mtlx-shader-ids).
+  On Gaffer `main`, use [ilasolomon/cortex `mtlx-usd-10.8`](https://github.com/ilasolomon/cortex/tree/mtlx-usd-10.8),
+  which carries all the fixes below on Cortex 10.8.0.0a2.
   Without it, exported MaterialX shaders get `mtlx:ND_*` ids that other applications can't find.
   With it, exports have standard `ND_*` ids and render in Houdini (Karma).
   [ilasolomon/cortex `mtlx-usd-prs`](https://github.com/ilasolomon/cortex/tree/mtlx-usd-prs) adds
@@ -432,12 +449,17 @@ renderer and comparing them with Cycles.
   have no default, are no longer written as zero constants.
 - Build with `MATERIALX_ROOT` set, running SCons with a Python that has MaterialX's Python bindings
   (eg. the dependency bundle's), because `SConstruct` generates the OSL shaders.
-- Built and tested on Linux, with the Cortex 10.7.4.0 `linux-platform25` dependency bundle (Cycles 5.1.0,
-  MaterialX 1.39.4) and gcc 13, with RenderMan 27.3 and Arnold 7.5. The Windows fixes above come from a
-  Windows build of this branch.
-- Known gaps : `lama_surface` has no OSL shader, so only RenderMan (native `LamaSurface`) renders it. MaterialX 1.39.4 has no OSL implementation
-  for `hextiledimage`, `hextilednormalmap`, the `*_vdf` nodes, `mix_displacementshader` or
-  `mix_volumeshader`. Cycles' SVM mode is untested. A `mix` of two surface shaders inside a `.mtlx`
+- Built and tested on Linux with the 12.0.0a5 `linux-platform26` dependency bundle (Cycles 5.1.0,
+  MaterialX 1.39.5), RenderMan 27.3 and Arnold 7.5. It is built with GCC 14.2.1 in a Rocky Linux 9 container,
+  and the binaries run on Linux Mint 22. Give SCons GCC 14 by its path (`CXX`), and import `PATH`
+  (`ENV_VARS_TO_IMPORT`) : SCons doesn't pass `PATH` on, and an older system `g++` builds Python bindings
+  with another pybind11 ABI, which crashes OCIO conversions in `GafferImage`. Test suites on 2026-12-22 :
+  IECoreMaterialXTest, GafferUSDTest, GafferCyclesTest, IECoreRenderManTest and GafferRenderManTest pass;
+  GafferArnoldTest has 1 failure (the licence watermark) and GafferSceneTest 2 (OpenGL shader tests that
+  upstream's CI skips). The Windows fixes above come from a Windows build of the 1.7.8.0 branch.
+- Known gaps : `lama_surface` has no OSL shader, so only RenderMan (native `LamaSurface`) renders it. MaterialX 1.39.5 has no OSL implementation
+  for the `*_vdf` nodes, `mix_displacementshader` or `mix_volumeshader`. It adds ones for `hextiledimage`
+  and `hextilednormalmap`, which 1.39.4 lacked; they aren't tested here yet. Cycles' SVM mode is untested. A `mix` of two surface shaders inside a `.mtlx`
   file referenced from USD still renders black : USD's MaterialX reader (USD 26.05) drops the `fg`
   and `bg` connections ("Shader not found"), so they never reach Gaffer.
 
