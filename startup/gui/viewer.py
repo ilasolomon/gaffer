@@ -278,5 +278,17 @@ if os.environ.get( "GAFFERRENDERMAN_HIDE_UI", "" ) != "1" :
 
 		] )
 
+if os.environ.get( "GAFFERMOONRAY_HIDE_UI", "" ) != "1" :
+
+	with IECore.IgnoredExceptions( ImportError ) :
+
+		import GafferMoonRay
+
+		# Renders through an Arras session : see IECoreMoonRay's Renderer.
+		GafferSceneUI.SceneView.registerRenderer(
+			"MoonRay",
+			functools.partial( __loadRendererSettings, os.path.join( os.path.dirname( __file__ ), "moonrayViewerSettings.gfr" ) )
+		)
+
 # Add catalogue hotkeys to viewers, eg: up/down navigation
 GafferUI.Editor.instanceCreatedSignal().connect( GafferSceneUI.CatalogueUI.addCatalogueHotkeys )
