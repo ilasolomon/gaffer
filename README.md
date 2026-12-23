@@ -9,16 +9,15 @@ the backend on [`gaffer_moonray-main`](https://github.com/ilasolomon/gaffer/tree
 RenderMan 27.3 and Arnold 7.5 (bottom). The assets keep the standard MaterialX shading graphs that come with them; the
 white cyclorama is a Gaffer mesh with a matte MaterialX `standard_surface`. Lit by three USD rect lights and Gaffer's
 studio HDRI as a dim fill; a 97 mm lens at f/5.6 focused on the lion's face. 1920×1080 (shown at 1280×721) on an Intel
-i9-14900HX (32 threads), with the samples that give equal noise in the HDRI-lit images below : MoonRay 64, Cycles 192,
-RenderMan 180 (fixed, no adaptive sampling), Arnold AA 8. They don't give equal noise here, so the times in the images
-don't compare speed : measured from two renders with different seeds at 960×540, Cycles at 192 samples is 1.5 times as
-noisy as MoonRay at 64, and needs 448 samples to match it, which take 138 s against MoonRay's 91-99 s. On this scene
-MoonRay is about 1.4 times as fast as Cycles at equal noise (RenderMan's and Arnold's noise wasn't measured here). RenderMan's diffuse depth is set to 2, as Arnold's and
-MoonRay's defaults (RenderMan's own default is 1, which loses about 5 % here, where most of the light bounces off the
-backdrop; Cycles' default is 4). Average brightness against Cycles, over the frame, the teapot, the lion and the
-backdrop : MoonRay 0.97-0.99, RenderMan 0.99-1.00, Arnold 0.99-1.00. The times in the images are the wall time of
-Gaffer's render task, with the texture caches already made; on this laptop they vary by up to 2 times with the CPU's
-temperature. Shown through Gaffer's default display transform (ACES 1.0 -
+i9-14900HX (32 threads), at equal noise : MoonRay 64 samples, Cycles 448, RenderMan 234 (fixed, no adaptive sampling),
+Arnold AA 8, each measured from two renders with different seeds at 960×540 (display noise 2.0 to 2.03 code values out
+of 255, `checks/noise_measure.py`). RenderMan's diffuse depth is set to 2, as Arnold's and MoonRay's defaults
+(RenderMan's own default is 1, which loses about 5 % here, where most of the light bounces off the backdrop; Cycles'
+default is 4). Average brightness of the frame against Cycles : MoonRay 0.98, RenderMan 0.99, Arnold 1.00. The times in the images are the wall time of
+Gaffer's render task, with the texture caches already made, one render at a time, each started with the CPU at 45 °C;
+the clock in brackets is the average over the render. On this laptop the clock falls from about 2.7 to 1.5 GHz as it
+heats, and times vary by up to 2 times with it, so the ranking is firmer than the ratios : scaled to the same clock,
+Cycles takes about 1.2 times as long as MoonRay, RenderMan 1.8 times and Arnold 1.9 times. Shown through Gaffer's default display transform (ACES 1.0 -
 SDR Video from ACEScg), as in the Viewer. Arnold renders with a watermark because it has no licence here. Made by
 `checks/teapotlion_overview.py`. The asset credits are under the next images.
 </sub>
