@@ -26,7 +26,7 @@ surface is shaded by the standard MaterialX shading graphs that come with the as
 they are : no MoonRay materials and no changes to the graphs (the backend translates them to MoonRay shaders at render
 time). Lit by Gaffer's studio HDRI only (`resources/hdri/studio.exr`, also the background), 1280×640, on an Intel
 i9-14900HX (32 threads). The scene and the noise target are those of the Cycles, RenderMan and Arnold images on
-[`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0) : 64 samples per pixel (pixel
+[`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/archive/materialx-1.7.8.0) : 64 samples per pixel (pixel
 samples 8, uniform sampling, the other samples at their defaults) give a noise of 4.00 on the assets, against 3.80 for
 Arnold at AA 8 (measured from two renders with different seeds, on the sRGB image). MoonRay's uniform sampling goes in
 squares, and the next step, 81 samples, gives 3.61. The render time is the wall time of Gaffer's render task, from scene
@@ -48,14 +48,14 @@ the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies 
 > It is the `gaffer_moonray-main` branch of a personal fork, not an official Gaffer release.
 > It adds a [MoonRay](https://openmoonray.org) renderer backend to the
 > [`materialx-main`](https://github.com/ilasolomon/gaffer/tree/materialx-main) branch
-> (Gaffer `main` plus MaterialX shading). The same backend on Gaffer 1.7.8.0 is on
-> [`gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/gaffer_moonray). See [About this branch](#about-this-branch) below.
+> (Gaffer `main` plus MaterialX shading). The same backend on Gaffer 1.7.8.0 is archived as the tag
+> [`archive/gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/archive/gaffer_moonray). See [About this branch](#about-this-branch) below.
 
 ## About this branch ##
 
 `gaffer_moonray-main` = [`materialx-main`](https://github.com/ilasolomon/gaffer/tree/materialx-main)
 + a MoonRay backend (`IECoreMoonRay`, `GafferMoonRay`), rendering with OpenMoonRay 2026.51. It is
-[`gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/gaffer_moonray) (on Gaffer 1.7.8.0 and
+[`gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/archive/gaffer_moonray) (on Gaffer 1.7.8.0 and
 OpenMoonRay 2026.29) merged onto Gaffer `main` on 2026-12-22. `materialx-main` is merged in from time to time;
 this branch is merged back into it once the backend is usable. Everything that branch adds (MaterialX shading,
 the MaterialX menu and tools, Cycles, RenderMan and Arnold MaterialX support, USD export fixes) is here too
