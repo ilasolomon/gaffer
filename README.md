@@ -29,7 +29,7 @@ SDR Video from ACEScg), as in the Viewer. Arnold renders with a watermark becaus
 
 <sub>
 The MaterialX Teapot and Lion, rendered from top to bottom in Cycles 5.1, RenderMan 27.3 and Arnold 7.5 on
-[`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0), the branch this one continues
+[`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/archive/materialx-1.7.8.0) (now archived as a tag), the branch this one continues
 on Gaffer `main`. Every surface is shaded by the standard MaterialX shading graphs that come with the assets,
 read from their USD files as they are : no renderer-specific materials and no changes to the graphs. Lit by
 Gaffer's studio HDRI only (`resources/hdri/studio.exr`, also the background), 1280×640, on an Intel i9-14900HX
@@ -54,14 +54,14 @@ the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies 
 > It is a step towards a MaterialX-centric look-dev tool built on Gaffer : Gaffer `main` (the 1.8
 > development line) plus MaterialX shading, rendered with Cycles, RenderMan and Arnold. A MoonRay backend
 > is developed on the [`gaffer_moonray-main`](https://github.com/ilasolomon/gaffer/tree/gaffer_moonray-main)
-> branch. The same work on Gaffer 1.7.8.0 is on
-> [`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0).
+> branch. The same work on Gaffer 1.7.8.0 is archived as the tag
+> [`archive/materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/archive/materialx-1.7.8.0).
 > See [About this branch](#about-this-branch) below.
 
 ## About this branch ##
 
 Based on upstream Gaffer `main` (`8b267e049`, Gaffer 1.8.0.0 in development), with
-[`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0) merged in. `main` moves to
+[`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/archive/materialx-1.7.8.0) merged in. `main` moves to
 the 12.0.0a5 dependencies : Cortex 10.8.0.0a2, C++20, Python 3.13, Boost 1.88, oneTBB 2022.3, USD 26.11.1,
 OpenImageIO 3.2.3, OSL 1.14.11 and MaterialX 1.39.5. Cycles stays at 5.1.0 (Gaffer `main` still uses it).
 The work started on `1.7.6.0` (kept as the tag `archive/materialx-1.7.6.0`), was rebased onto 1.7.8.0, and
