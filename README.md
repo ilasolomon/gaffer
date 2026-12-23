@@ -3,15 +3,16 @@
 ![The MaterialX Teapot and Lion on a white studio backdrop, rendered in MoonRay](resources/readme/teapotlion_overview_moonray.jpg)
 
 <sub>
-The <a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">asset repository</a>'s own overview image staged again in Gaffer and rendered in OpenMoonRay (2026.29) through this
-branch : the teapot on the left and the lion, scaled to 0.57 and turned 25 degrees, in front of it on the right, on a
+The <a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">asset repository</a>'s own overview image staged again in Gaffer and rendered in OpenMoonRay (2026.51) through this
+branch, on Gaffer `main` : the teapot on the left and the lion, scaled to 0.57 and turned 25 degrees, in front of it on the right, on a
 white cyclorama. The assets keep their standard MaterialX shading graphs, read from their USD files as they are; the
 cyclorama is a Gaffer mesh with a matte MaterialX `standard_surface` (albedo 0.75). Lit by three USD rect lights (a
 small key at the front right that casts the teapot's shadow to the left, a weaker one at the front left and a broad
 top light) and Gaffer's studio HDRI as a dim fill. The camera has a 97 mm lens on a 36 mm film back at f/5.6,
 focused on the lion's face, so the teapot and the backdrop fall slightly out of focus. 1920×1080 (shown at 1280×720),
-64 samples per pixel (pixel samples 8, uniform sampling), 9 m 20 s on an Intel i9-14900HX (32 threads), most of it spent
-on the backdrop, which fills every pixel. Shown through Gaffer's default display transform (ACES 1.0 - SDR Video from
+64 samples per pixel (pixel samples 8, uniform sampling), 5 m 9 s on an Intel i9-14900HX (32 threads), most of it spent
+on the backdrop, which fills every pixel. On Gaffer 1.7.8.0 with OpenMoonRay 2026.29 the same render took 9 m 20 s, and
+the two images match to within the noise. Shown through Gaffer's default display transform (ACES 1.0 - SDR Video from
 ACEScg), as in the Viewer; no grading. Compared with the original, the teapot's blue leans towards cyan. The asset
 credits are under the next image.
 </sub>
@@ -19,7 +20,8 @@ credits are under the next image.
 ![The MaterialX Teapot and Lion rendered in MoonRay](resources/readme/teapotlion_moonray.jpg)
 
 <sub>
-The MaterialX Teapot and Lion, rendered in OpenMoonRay (2026.29, vectorized CPU mode) through this branch. Every
+The MaterialX Teapot and Lion, rendered in OpenMoonRay (2026.29, vectorized CPU mode) through this branch, on
+Gaffer 1.7.8.0 before the move to `main`. Every
 surface is shaded by the standard MaterialX shading graphs that come with the assets, read from their USD files as
 they are : no MoonRay materials and no changes to the graphs (the backend translates them to MoonRay shaders at render
 time). Lit by Gaffer's studio HDRI only (`resources/hdri/studio.exr`, also the background), 1280×640, on an Intel
@@ -43,18 +45,21 @@ the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies 
 
 > [!NOTE]
 > **This is a personal project and highly experimental, use at your own risk.**
-> It is the `gaffer_moonray` branch of a personal fork, not an official Gaffer release.
+> It is the `gaffer_moonray-main` branch of a personal fork, not an official Gaffer release.
 > It adds a [MoonRay](https://openmoonray.org) renderer backend to the
-> [`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0) branch
-> (Gaffer 1.7.8.0 plus MaterialX shading). See [About this branch](#about-this-branch) below.
+> [`materialx-main`](https://github.com/ilasolomon/gaffer/tree/materialx-main) branch
+> (Gaffer `main` plus MaterialX shading). The same backend on Gaffer 1.7.8.0 is on
+> [`gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/gaffer_moonray). See [About this branch](#about-this-branch) below.
 
 ## About this branch ##
 
-`gaffer_moonray` = [`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/materialx-1.7.8.0)
-+ a MoonRay backend (`IECoreMoonRay`, `GafferMoonRay`). `materialx-1.7.8.0` is merged in from time to time;
+`gaffer_moonray-main` = [`materialx-main`](https://github.com/ilasolomon/gaffer/tree/materialx-main)
++ a MoonRay backend (`IECoreMoonRay`, `GafferMoonRay`), rendering with OpenMoonRay 2026.51. It is
+[`gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/gaffer_moonray) (on Gaffer 1.7.8.0 and
+OpenMoonRay 2026.29) merged onto Gaffer `main` on 2026-12-22. `materialx-main` is merged in from time to time;
 this branch is merged back into it once the backend is usable. Everything that branch adds (MaterialX shading,
 the MaterialX menu and tools, Cycles, RenderMan and Arnold MaterialX support, USD export fixes) is here too
-and is described in [its README](https://github.com/ilasolomon/gaffer/blob/materialx-1.7.8.0/README.md),
+and is described in [its README](https://github.com/ilasolomon/gaffer/blob/materialx-main/README.md),
 including the credit for the MaterialX integration to Alex Fuller
 ([boberfly](https://github.com/boberfly)).
 
@@ -65,9 +70,11 @@ window (`moonray_gui`) instead.
 
 ### How it works ###
 
-MoonRay's dependencies (TBB 2020, USD 23.08, OIIO 2.4, Boost 1.75, Python 3.9) don't mix with Gaffer's
-(oneTBB 2021, USD 26.05, OIIO 3.0, Boost 1.85, Python 3.11) in one process, so the renderer isn't loaded
-into Gaffer. Instead :
+MoonRay's dependencies don't mix with Gaffer's in one process, so the renderer isn't loaded into Gaffer.
+OpenMoonRay 2026.51's VFX Reference Platform 2026 build (oneTBB 2022.3, USD 26.05, OIIO 3.1, OpenVDB 13,
+Boost 1.88, Python 3.13, built as C++17) is much closer to Gaffer `main`'s (oneTBB 2022.3, USD 26.11, OIIO
+3.2, Boost 1.88, Python 3.13, C++20) than 2026.29 was to Gaffer 1.7.8.0, but USD and OIIO still differ.
+Instead :
 
 - **In Gaffer's process**, `IECoreMoonRay` builds the scene with MoonRay's scene library
   (`scene_rdl2`), using **proxy DSOs** for MoonRay's classes : attribute declarations without rendering code.
@@ -298,12 +305,13 @@ scene and in exported USD; the translation happens only inside the backend.
 
 - **The client kit**, built against Gaffer's dependency bundle and installed in one directory, passed to
   SCons as `MOONRAY_ROOT`. Without `MOONRAY_ROOT`, the MoonRay modules are skipped and the build is the
-  same as `materialx-1.7.8.0`. Building it needs a few patches to OpenMoonRay (a GCC 13 include in
-  scene_rdl2, Boost links in arras4_core). The build scripts aren't published yet.
+  same as `materialx-main`. Building it needs a few patches to OpenMoonRay (a `<functional>` include in
+  scene_rdl2, `Boost::headers` links in arras4_core), and its libraries installed to `lib`
+  (`CMAKE_INSTALL_LIBDIR=lib`; Rocky Linux defaults to `lib64`). The build scripts aren't published yet.
 - **A MoonRay build** with `BUILD_MATERIALX_SHADERS=ON`. The backend relies on fixes to OpenMoonRay that
-  are on the `gaffer_moonray` branches of the personal fork
-  [ilasolomon/openmoonray](https://github.com/ilasolomon/openmoonray) and its submodules, **not published
-  yet** : image node `gamma` input, UDIM sampling, `texcoord` v sign, untiled textures (PNG, JPEG) accepted
+  are on the `gaffer_moonray-2026.51` branches of the personal fork
+  [ilasolomon/openmoonray](https://github.com/ilasolomon/openmoonray) and its submodules (`gaffer_moonray`
+  for 2026.29), **not published yet** : image node `gamma` input, UDIM sampling, `texcoord` v sign, untiled textures (PNG, JPEG) accepted
   and read in 1024 pixel tiles, an `ND_viewdirection_vector3` node.
 - **`GAFFERMOONRAY_MOONRAY`** : the command that runs `moonray`. It is called as
   `$GAFFERMOONRAY_MOONRAY -in <scene.rdlb> -out <file.exr> -info` and must render with those arguments.
@@ -320,9 +328,12 @@ scene and in exported USD; the translation happens only inside the backend.
   PATH, with the computation's arguments; its config file and socket are in `/tmp`). With MoonRay in a
   container, that is a script entering the container, which must stop the process there on SIGTERM.
   Unset, `execComp` is looked up on the `PATH`.
-- Linux only. Tested on Linux Mint 22 (glibc 2.39, GCC 13) with the Cortex 10.7.4.0 dependency bundle.
-  With glibc 2.39 the bundle's jemalloc 3.6.0 can crash once MoonRay's libraries are loaded (TLS recursion
-  in `__tls_get_addr`) : rebuild it with `-ftls-model=initial-exec`.
+- Linux only. Built with GCC 14.2.1 in a Rocky Linux 9 container against the 12.0.0a5 dependency bundle,
+  run on Linux Mint 22 (glibc 2.39), with OpenMoonRay 2026.51 (CPU and XPU) in the same container. On
+  2026-12-22 IECoreMoonRayTest (45) and GafferMoonRayTest (42, 3 skipped) pass. With the 1.7.8.0 build
+  (Cortex 10.7.4.0 bundle), the bundle's jemalloc 3.6.0 could crash once MoonRay's libraries were loaded (TLS
+  recursion in `__tls_get_addr`) and was rebuilt with `-ftls-model=initial-exec`; the 12.0.0a5 bundle's
+  unchanged jemalloc hasn't crashed in the tests or the overview render.
 
 Other environment variables :
 
