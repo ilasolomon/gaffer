@@ -898,6 +898,66 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertNotIn( "fuzz", without )
 		self.assertRegex( without, r'\["albedo"\] = Rgb\(0.1800.*, 0.1800.*, 0.1800.*\)' )
 
+	def testMaterialXSheenToFuzz( self ) :
+
+		# Dwa's fuzz is broader than MaterialX's sheens : its roughness and weight
+		# are fitted to each `sheen_bsdf` mode (`checks/moonray_sheen_fit.py`).
+
+		def fuzz( rdla, handle = "surface.material" ) :
+			material = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/{}"\) \{{([^}}]*)\}}'.format( re.escape( handle ) ), rdla ).group( 1 )
+			return tuple(
+				float( re.search( r'\["{}"\] = ([-0-9.e]+)'.format( name ), material ).group( 1 ) )
+				for name in ( "fuzz", "fuzz_roughness" )
+			)
+
+		for parameters, expected in [
+			( {}, ( 0.7204, 0.1532 ) ),
+			( { "weight" : 0.5 }, ( 0.3602, 0.1532 ) ),
+			( { "mode" : "zeltner", "roughness" : 0.5 }, ( 0.6000, 0.0630 ) ),
+			( { "mode" : "zeltner", "weight" : 0.5, "roughness" : 0.2 }, ( 0.1901, 0.0 ) ),
+		] :
+			with self.subTest( parameters = parameters ) :
+				rdla, messages = self.__bsdfGraphRDLA( { "bsdf" : IECoreScene.Shader( "ND_sheen_bsdf", "surface", parameters ) }, [] )
+				self.assertEqual( messages, [] )
+				for value, e in zip( fuzz( rdla ), expected ) :
+					self.assertAlmostEqual( value, e, places = 3 )
+
+		# The surface models use their `sheen_bsdf`'s mode : Conty-Kulla for
+		# standard_surface, Zeltner for OpenPBR.
+
+		fileName = self.temporaryDirectory() / "surfaces.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		for name, shader in {
+			"standard" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "sheen" : 0.5 } ),
+			"openPBR" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface", { "fuzz_weight" : 1.0 } ),
+		}.items() :
+			renderer.object(
+				"/" + name, IECoreScene.SpherePrimitive( 1 ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : IECoreScene.ShaderNetwork( shaders = { name : shader }, output = ( name, "out" ) ) } ) )
+			)
+		renderer.render()
+		del renderer
+		rdla = fileName.read_text()
+		for value, e in zip( fuzz( rdla, "standard" ), ( 0.3602, 0.1532 ) ) :
+			self.assertAlmostEqual( value, e, places = 3 )
+		for value, e in zip( fuzz( rdla, "openPBR" ), ( 0.6000, 0.0630 ) ) :
+			self.assertAlmostEqual( value, e, places = 3 )
+
+		# A connected roughness gets the same curves as MaterialX nodes.
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_sheen_bsdf", "surface" ),
+				"roughness" : IECoreScene.Shader( "ND_image_float", "shader", { "file" : "roughness.png" } ),
+			},
+			[ ( ( "roughness", "out" ), ( "bsdf", "roughness" ) ) ]
+		)
+		self.assertEqual( messages, [] )
+		material = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface.material"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( material, r'\["fuzz"\] = bind\(ND_min_float\(' )
+		self.assertRegex( material, r'\["fuzz_roughness"\] = bind\(ND_min_float\(' )
+		self.assertRegex( rdla, r'ND_max_float\("shader:[0-9a-f]+/bsdf.fuzz.max"\) \{\s*\["in1"\] = bind\(ND_image_float' )
+
 	def testMaterialXBSDFUnsupported( self ) :
 
 		rdla, messages = self.__bsdfGraphRDLA(

@@ -50,6 +50,8 @@
 
 #include "fmt/format.h"
 
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <set>
@@ -519,6 +521,156 @@ void removeMissingInputs( ShaderNetwork *network )
 }
 
 //////////////////////////////////////////////////////////////////////////
+// Sheen
+//////////////////////////////////////////////////////////////////////////
+
+// Float arithmetic on values and connections : constants are folded, and a
+// connected operand gets a MaterialX node. `T` is a struct of a `value` and
+// the `source` it is connected to.
+template<typename T>
+class FloatExpression
+{
+
+	public :
+
+		FloatExpression( ShaderNetwork *network, const string &handleBase, const string &type )
+			:	m_network( network ), m_handleBase( handleBase ), m_type( type )
+		{
+		}
+
+		T constant( float f ) const
+		{
+			return { new FloatData( f ), {} };
+		}
+
+		T add( const T &a, const T &b ) { return binary( "add", a, b, []( float x, float y ) { return x + y; } ); }
+		T subtract( const T &a, const T &b ) { return binary( "subtract", a, b, []( float x, float y ) { return x - y; } ); }
+		T multiply( const T &a, const T &b )
+		{
+			if( isOne( a ) || isOne( b ) )
+			{
+				return isOne( a ) ? b : a;
+			}
+			return binary( "multiply", a, b, []( float x, float y ) { return x * y; } );
+		}
+		T max( const T &a, const T &b ) { return binary( "max", a, b, []( float x, float y ) { return std::max( x, y ); } ); }
+		T min( const T &a, const T &b ) { return binary( "min", a, b, []( float x, float y ) { return std::min( x, y ); } ); }
+
+		T clamp( const T &a, float low, float high )
+		{
+			return min( max( a, constant( low ) ), constant( high ) );
+		}
+
+		// c[0] + c[1] x + c[2] x^2 + ...
+		T polynomial( const T &x, const vector<float> &c )
+		{
+			T result = constant( c.back() );
+			for( auto it = c.rbegin() + 1; it != c.rend(); ++it )
+			{
+				result = add( multiply( result, x ), constant( *it ) );
+			}
+			return result;
+		}
+
+	private :
+
+		static bool isOne( const T &a )
+		{
+			return !a.source && floatValue( a.value.get() ) == 1.0f;
+		}
+
+		template<typename F>
+		T binary( const char *op, const T &a, const T &b, F f )
+		{
+			if( !a.source && !b.source )
+			{
+				return constant( f( floatValue( a.value.get() ), floatValue( b.value.get() ) ) );
+			}
+			const InternedString handle = uniqueHandle( m_network, fmt::format( "{}.{}", m_handleBase, op ) );
+			ShaderPtr shader = new Shader( fmt::format( "ND_{}_float", op ), m_type );
+			const T *operands[2] = { &a, &b };
+			const char *names[2] = { "in1", "in2" };
+			for( int i = 0; i < 2; ++i )
+			{
+				if( !operands[i]->source )
+				{
+					shader->parameters()[names[i]] = new FloatData( floatValue( operands[i]->value.get() ) );
+				}
+			}
+			m_network->addShader( handle, std::move( shader ) );
+			for( int i = 0; i < 2; ++i )
+			{
+				if( operands[i]->source )
+				{
+					m_network->addConnection( { operands[i]->source, { handle, names[i] } } );
+				}
+			}
+			return { nullptr, { handle, InternedString() } };
+		}
+
+		ShaderNetwork *m_network;
+		const string m_handleBase;
+		const string m_type;
+
+};
+
+// Dwa's fuzz is a velvet lobe, sin(theta_h)^(1/roughness), broader than
+// MaterialX's sheens : passed through, it reflects about 2x the light of
+// `sheen_bsdf`'s Conty-Kulla mode (standard_surface's sheen) and 10x its Zeltner
+// mode (OpenPBR's fuzz) at roughness 0.3. `sheenToFuzz()` picks the fuzz
+// roughness and weight that best match each mode's directional albedo, so the
+// sheen reflects about the right light and hides the right part of the base.
+// The lobe shapes still differ. Fitted by `checks/moonray_sheen_fit.py` (the
+// coefficients below) : albedo RMS error 0.016-0.03 for Conty-Kulla from
+// roughness 0.15 (0.13-0.40 passed through; below 0.15 its grazing albedo of
+// one is out of the velvet's reach) and 0.003-0.03 for Zeltner (0.15-0.39).
+struct SheenFit
+{
+	// fuzz_roughness = t ( a + b t ), t = max( roughness - start, 0 ).
+	float start, a, b;
+	// The factor on the fuzz weight : a polynomial in the roughness.
+	vector<float> weight;
+};
+
+const SheenFit g_contyKullaSheen = { 0.07f, 0.6636f, 0.0108f, { 0.8456f, 0.0135f, -1.7805f, 1.4281f } };
+const SheenFit g_zeltnerSheen = { 0.37f, 0.1973f, 2.2076f, { -0.1466f, 3.5163f, -4.8371f, 2.1308f } };
+
+// MoonRay's velvet normalisation steps every 0.05 of roughness
+// (`BsdfFabricVelvet_precomputedNormalizationTable`); the fit assumes it
+// interpolated between the steps. The factor that undoes the step, for a lobe
+// roughness of 0.05 + `fuzzRoughness`, as DwaBaseMaterial makes it.
+float velvetStepCompensation( float fuzzRoughness )
+{
+	static const float g_table[20] = {
+		0.20789f, 0.43665f, 0.62931f, 0.78663f, 0.91573f, 1.02585f, 1.10919f, 1.18676f, 1.25177f, 1.30365f,
+		1.35732f, 1.39961f, 1.43324f, 1.48466f, 1.50755f, 1.53596f, 1.56253f, 1.58541f, 1.60406f, 1.62693f
+	};
+	const float x = std::clamp( 0.05f + fuzzRoughness, 0.05f, 1.0f ) * 20.0f - 1.0f;
+	const int i = std::clamp( (int)floor( x ), 0, 19 );
+	const float interpolated = i < 19 ? g_table[i] + ( x - i ) * ( g_table[i + 1] - g_table[i] ) : g_table[19];
+	return g_table[i] / interpolated;
+}
+
+// The fuzz weight and roughness for a `sheen_bsdf` of `mode`, its weight and
+// roughness as values or connections. Connected inputs get MaterialX nodes
+// named after `handleBase`; a connected roughness skips the step compensation.
+template<typename T>
+std::pair<T, T> sheenToFuzz( ShaderNetwork *network, const string &handleBase, const string &type, const string &mode, const T &weight, const T &roughness )
+{
+	const SheenFit &fit = mode == "zeltner" ? g_zeltnerSheen : g_contyKullaSheen;
+	FloatExpression<T> e( network, handleBase, type );
+	const T r = e.clamp( roughness, 0.0f, 1.0f );
+	const T t = e.max( e.subtract( r, e.constant( fit.start ) ), e.constant( 0.0f ) );
+	const T fuzzRoughness = e.min( e.multiply( t, e.add( e.constant( fit.a ), e.multiply( e.constant( fit.b ), t ) ) ), e.constant( 0.95f ) );
+	T factor = e.clamp( e.polynomial( r, fit.weight ), 0.0f, 1.0f );
+	if( !fuzzRoughness.source )
+	{
+		factor = e.multiply( factor, e.constant( velvetStepCompensation( floatValue( fuzzRoughness.value.get() ) ) ) );
+	}
+	return { e.multiply( weight, factor ), fuzzRoughness };
+}
+
+//////////////////////////////////////////////////////////////////////////
 // Surfaces
 //////////////////////////////////////////////////////////////////////////
 
@@ -561,6 +713,8 @@ struct SurfaceModel
 	const char *subsurfaceColor;
 	const char *subsurfaceRadiusColor;
 	const char *subsurfaceRadiusLength;
+	// The `mode` of the model's `sheen_bsdf`.
+	const char *sheenMode;
 };
 
 CompoundDataPtr defaults( std::initializer_list<std::pair<const char *, DataPtr>> values )
@@ -611,7 +765,8 @@ const SurfaceModel &standardSurface()
 			{ "emission", new FloatData( 0.0f ) }, { "emission_color", new Color3fData( Color3f( 1.0f ) ) },
 			{ "opacity", new Color3fData( Color3f( 1.0f ) ) }, { "thin_walled", new BoolData( false ) },
 		} ),
-		"subsurface", "subsurface_color", "subsurface_radius", "subsurface_scale"
+		"subsurface", "subsurface_color", "subsurface_radius", "subsurface_scale",
+		"conty_kulla"
 	};
 	return g_model;
 }
@@ -653,7 +808,8 @@ const SurfaceModel &openPBRSurface()
 			{ "emission_luminance", new FloatData( 0.0f ) }, { "emission_color", new Color3fData( Color3f( 1.0f ) ) },
 			{ "geometry_opacity", new FloatData( 1.0f ) }, { "geometry_thin_walled", new BoolData( false ) },
 		} ),
-		"subsurface_weight", "subsurface_color", "subsurface_radius_scale", "subsurface_radius"
+		"subsurface_weight", "subsurface_color", "subsurface_radius_scale", "subsurface_radius",
+		"zeltner"
 	};
 	return g_model;
 }
@@ -714,9 +870,13 @@ class SurfaceConverter
 			}
 			if( show( "show_fuzz", m.fuzzWeight ) )
 			{
-				copyFloat( "fuzz", m.fuzzWeight );
+				const auto [weight, roughness] = sheenToFuzz(
+					m_network, m_handle.string() + ".fuzz", m_shader->getType(), m.sheenMode,
+					term( m.fuzzWeight ), term( m.fuzzRoughness )
+				);
+				assign( "fuzz", weight );
 				copyColor( "fuzz_albedo", m.fuzzColor );
-				copyFloat( "fuzz_roughness", m.fuzzRoughness );
+				assign( "fuzz_roughness", roughness );
 			}
 			if( show( "show_emission", m.emissionWeight ) )
 			{
@@ -1389,9 +1549,15 @@ class BSDFConverter
 			{
 				leaf->fuzz = true;
 				params["show_fuzz"] = { new BoolData( true ), {} };
-				params["fuzz"] = weight;
+				static ConstDataPtr g_defaultMode = new StringData( "conty_kulla" );
+				const StringData *mode = runTimeCast<const StringData>( value( h, "mode", g_defaultMode.get() ) );
+				const auto [fuzzWeight, fuzzRoughness] = sheenToFuzz(
+					m_network, h.string() + ".fuzz", m_type, mode ? mode->readable() : "conty_kulla",
+					weight, input( h, "roughness", new FloatData( 0.3f ) )
+				);
+				params["fuzz"] = fuzzWeight;
 				params["fuzz_albedo"] = input( h, "color", new Color3fData( Color3f( 1.0f ) ) );
-				params["fuzz_roughness"] = input( h, "roughness", new FloatData( 0.3f ) );
+				params["fuzz_roughness"] = fuzzRoughness;
 			}
 			else
 			{
