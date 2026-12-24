@@ -48,13 +48,15 @@ namespace IECoreRenderMan::TextureAlgo
 /// path of the converted texture, as RenderMan's DCC plugins do. Conversions
 /// are reused until the source image changes. `<UDIM>` file names are
 /// supported, converting every tile. `environment` makes a lat-long
-/// environment map, for dome lights.
+/// environment map, for dome lights. `sWrap` and `tWrap` are `txmake`'s wrap
+/// modes (`black`, `clamp` or `periodic`), which are stored in the texture.
+/// They don't apply to environment maps, and UDIM tiles are always clamped.
 ///
 /// The cache is in `$GAFFERRENDERMAN_TEXTURE_CACHE`, or in
 /// `gafferRenderManTextures` in the temporary directory if that isn't set.
 /// Set `GAFFERRENDERMAN_TEXTURE_CACHE` to an empty string to turn the
 /// conversion off. If a conversion fails, a warning is emitted and
 /// `fileName` is returned unchanged.
-std::string textureFileName( const std::string &fileName, bool environment = false );
+std::string textureFileName( const std::string &fileName, bool environment = false, const std::string &sWrap = "periodic", const std::string &tWrap = "periodic" );
 
 } // namespace IECoreRenderMan::TextureAlgo

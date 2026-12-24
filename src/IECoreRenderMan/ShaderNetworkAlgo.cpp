@@ -56,6 +56,7 @@
 #include "boost/algorithm/string/predicate.hpp"
 #include "boost/container/flat_map.hpp"
 #include "boost/core/span.hpp"
+#include "boost/filesystem/operations.hpp"
 #include "boost/property_tree/xml_parser.hpp"
 
 #include "fmt/format.h"
@@ -63,6 +64,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <regex>
 #include <unordered_set>
 
@@ -904,9 +906,19 @@ T parameterValue( const Shader *shader, InternedString parameterName, const T &d
 		// PxrTexture's filter enum numbers: 0 == closest, 1 == cubic, 2 == linear.
 		if( boost::starts_with( shader->getName(), "ND_image" ) && parameterName == g_filterTypeParameter )
 		{
+			// A token from USD, or a string from MaterialX documents and Gaffer.
+			std::optional<InternedString> filterType;
 			if( auto d = shader->parametersData()->member<InternedStringData>( parameterName ) )
 			{
-				const InternedString &s = d->readable();
+				filterType = d->readable();
+			}
+			else if( auto d = shader->parametersData()->member<StringData>( parameterName ) )
+			{
+				filterType = InternedString( d->readable() );
+			}
+			if( filterType )
+			{
+				const InternedString &s = *filterType;
 				if( s == g_closestFilterName )
 				{
 					return 0;
@@ -1717,6 +1729,149 @@ void convertTextureColorSpace( const InternedString &handle, const string &autho
 
 const InternedString g_outParameter( "out" );
 
+// Texture wrap modes
+
+const InternedString g_uaddressmodeParameter( "uaddressmode" );
+const InternedString g_vaddressmodeParameter( "vaddressmode" );
+const InternedString g_wrapSParameter( "wrapS" );
+const InternedString g_wrapTParameter( "wrapT" );
+
+// `PxrTexture` has no wrap modes : `txmake` stores them in the texture. Returns
+// the `txmake` mode for a MaterialX `uaddressmode` or `vaddressmode`, or a USD
+// `wrapS` or `wrapT`.
+string txmakeWrapMode( const string &mode, const InternedString &handle )
+{
+	if( mode == "clamp" )
+	{
+		return "clamp";
+	}
+	else if( mode == "constant" || mode == "black" )
+	{
+		return "black";
+	}
+	else if( mode == "mirror" )
+	{
+		IECore::msg(
+			IECore::Msg::Warning, "convertUSDShaders",
+			fmt::format( "Unsupported wrap mode \"mirror\" on shader \"{}\". Using \"periodic\" instead.", handle.string() )
+		);
+	}
+	// `periodic`, USD's `repeat`, and USD's `useMetadata`, which reads the mode
+	// from the image : images converted by `txmake` are periodic unless told
+	// otherwise.
+	return "periodic";
+}
+
+// Converts the `filename` of `pxrTexture` with `txmake`, using the wrap modes of
+// `shader`, the MaterialX or USD texture it replaces. Conversions without wrap
+// modes are left to `convertTextures()`. Returns true if the texture clamps in t,
+// which needs `flipTOnce()` once its manifold is connected.
+bool convertTextureWrapModes( const InternedString &handle, const Shader *shader, InternedString sParameter, InternedString tParameter, const string &defaultMode, Shader *pxrTexture )
+{
+	const auto fileName = pxrTexture->parametersData()->member<StringData>( g_filenameParameter );
+	if( !fileName || fileName->readable().empty() )
+	{
+		return false;
+	}
+
+	const string sWrap = txmakeWrapMode( parameterValue( shader, sParameter, defaultMode ), handle );
+	const string tWrap = txmakeWrapMode( parameterValue( shader, tParameter, defaultMode ), handle );
+	if( sWrap != "periodic" || tWrap != "periodic" )
+	{
+		pxrTexture->parameters()[g_filenameParameter] = new StringData(
+			TextureAlgo::textureFileName( fileName->readable(), /* environment = */ false, sWrap, tWrap )
+		);
+	}
+	// UDIM tiles are always clamped, and need the usual flip.
+	return tWrap == "clamp" && fileName->readable().find( "<UDIM>" ) == string::npos;
+}
+
+const InternedString g_invertTParameter( "invertT" );
+
+// `PxrManifold2D` flips t within each unit square, as `2 * floor( t ) + 1 - t`, so
+// that UDIM tiles stay in place, and `PxrTexture` does the same without a manifold.
+// Outside 0-1 that turns `clamp` upside down : below 0, t clamps to the top edge
+// of the texture. So a texture that clamps in t gets a manifold of its own that
+// flips t once, as `1 - t`. Transformed manifolds are left alone, as RenderMan
+// doesn't combine its transform with that the same way, and a warning is emitted.
+void flipTOnce( ShaderNetwork *network, const InternedString &handle )
+{
+	const ShaderNetwork::Parameter input = network->input( { handle, g_manifoldQParameter } );
+	ShaderPtr manifold;
+	if( !input )
+	{
+		manifold = new Shader( "PxrManifold2D", "osl:shader" );
+	}
+	else
+	{
+		const Shader *inputShader = network->getShader( input.shader );
+		if( boost::starts_with( inputShader->getName(), "ND_texcoord" ) )
+		{
+			// As `convertUSDShaders()` converts it.
+			manifold = new Shader( "PxrManifold2D", "osl:shader" );
+			manifold->parameters()[g_nameUvSetParameter] = new StringData( "st" );
+		}
+		else if( inputShader->getName() == "PxrManifold2D" )
+		{
+			if(
+				parameterValue( inputShader, g_angleParameter, 0.0f ) != 0.0f ||
+				parameterValue( inputShader, g_scaleSParameter, 1.0f ) != 1.0f ||
+				parameterValue( inputShader, g_scaleTParameter, 1.0f ) != 1.0f ||
+				parameterValue( inputShader, g_offsetSParameter, 0.0f ) != 0.0f ||
+				parameterValue( inputShader, g_offsetTParameter, 0.0f ) != 0.0f
+			)
+			{
+				IECore::msg(
+					IECore::Msg::Warning, "convertUSDShaders",
+					fmt::format( "Texture \"{}\" clamps in t but its coordinates are transformed. It will clamp to the wrong edge outside 0-1.", handle.string() )
+				);
+				return;
+			}
+			manifold = inputShader->copy();
+		}
+		else
+		{
+			return;
+		}
+		network->removeConnection( { { input.shader, g_resultQParameter }, { handle, g_manifoldQParameter } } );
+		for( const auto &[source, destination] : { std::pair( g_resultQNParameter, g_manifoldQNParameter ), std::pair( g_resultQradiusParameter, g_manifoldQradiusParameter ) } )
+		{
+			if( network->input( { handle, destination } ) == ShaderNetwork::Parameter( input.shader, source ) )
+			{
+				network->removeConnection( { { input.shader, source }, { handle, destination } } );
+			}
+		}
+	}
+
+	manifold->parameters()[g_invertTParameter] = new IntData( 0 );
+	manifold->parameters()[g_scaleTParameter] = new FloatData( -1.0f );
+	manifold->parameters()[g_offsetTParameter] = new FloatData( 1.0f );
+	const InternedString manifoldHandle = network->addShader( handle.string() + "ClampManifold", std::move( manifold ) );
+	network->addConnection( { { manifoldHandle, g_resultQParameter }, { handle, g_manifoldQParameter } } );
+	network->addConnection( { { manifoldHandle, g_resultQNParameter }, { handle, g_manifoldQNParameter } } );
+	network->addConnection( { { manifoldHandle, g_resultQradiusParameter }, { handle, g_manifoldQradiusParameter } } );
+}
+
+// True if `fileName` names a file that can't be found. `PxrTexture` leaves `resultA`
+// undefined for those, rather than using `missingAlpha`. File names with tokens,
+// like `<UDIM>`, aren't checked.
+bool missingTexture( const string &fileName )
+{
+	if( fileName.empty() || fileName.find( '<' ) != string::npos || fileName.find( '$' ) != string::npos )
+	{
+		return false;
+	}
+	boost::system::error_code ec;
+	return !boost::filesystem::exists( fileName, ec );
+}
+
+// `PxrTexture` outputs for the components of a MaterialX image's `out`, as
+// Gaffer names them in component connections.
+const std::unordered_map<string, InternedString> g_imageComponentOutputs = {
+	{ "out.r", g_resultRParameter }, { "out.g", g_resultGParameter }, { "out.b", g_resultBParameter }, { "out.a", g_resultAParameter },
+	{ "out.x", g_resultRParameter }, { "out.y", g_resultGParameter }, { "out.z", g_resultBParameter }, { "out.w", g_resultAParameter },
+};
+
 const InternedString remapOutputParameterName( const InternedString name, const InternedString shaderName )
 {
 	if ( shaderName == g_usdUVTextureShaderName )
@@ -1747,20 +1902,29 @@ const InternedString remapOutputParameterName( const InternedString name, const 
 		// MaterialX reads the first channel for a float image.
 		return g_resultRParameter;
 	}
-	else if( shaderName == g_mtlxImageColor3Shader )
+	else if( shaderName == g_mtlxImageColor4Shader || shaderName == g_mtlxImageVector4Shader )
 	{
-		return g_resultRGBParameter;
+		// The whole of `out` is put back together by a `combine2` node added
+		// by `convertUSDShaders()`, which connects `resultRGB` and `resultA` to
+		// it. Those are left as they are.
+		const auto it = g_imageComponentOutputs.find( name.string() );
+		if( it != g_imageComponentOutputs.end() )
+		{
+			return it->second;
+		}
+		return name == g_outParameter ? g_resultRGBParameter : name;
 	}
-	else if( shaderName == g_mtlxImageColor4Shader )
-	{
-		return g_resultRGBParameter;
-	}
-	else if( shaderName == g_mtlxImageVector2Shader ||
-				shaderName == g_mtlxImageVector3Shader ||
-				shaderName == g_mtlxImageVector4Shader )
+	else if( shaderName == g_mtlxImageColor3Shader ||
+				shaderName == g_mtlxImageVector2Shader ||
+				shaderName == g_mtlxImageVector3Shader )
 	{
 		// There is resultNG but not suitable from my testing eg.
 		// PxrTexture -> PxrNormalMap is a better fit.
+		const auto it = g_imageComponentOutputs.find( name.string() );
+		if( it != g_imageComponentOutputs.end() && it->second != g_resultAParameter )
+		{
+			return it->second;
+		}
 		return g_resultRGBParameter;
 	}
 	else if( boost::starts_with( shaderName.string(), "UsdPrimvarReader" ) )
@@ -1952,7 +2116,9 @@ void convertUSDUVTextures( ShaderNetwork *network )
 		ShaderPtr imageShader = new Shader( "PxrTexture", "osl:shader" );
 
 		transferUSDParameter( network, handle, shader.get(), g_fileParameter, imageShader.get(), g_filenameParameter, string() );
+		const bool clampT = convertTextureWrapModes( handle, shader.get(), g_wrapSParameter, g_wrapTParameter, "useMetadata", imageShader.get() );
 		transferUSDParameter( network, handle, shader.get(), g_fallbackParameter, imageShader.get(), g_missingColorParameter, Color3f( 0 ) );
+		imageShader->parameters()[g_missingAlphaParameter] = new FloatData( parameterValue( shader.get(), g_fallbackParameter, Color4f( 0, 0, 0, 1 ) )[3] );
 		transferUSDParameter( network, handle, shader.get(), g_scaleParameter, imageShader.get(), g_colorScaleParameter, Color3f( 1 ) );
 		transferUSDParameter( network, handle, shader.get(), g_biasParameter, imageShader.get(), g_colorOffsetParameter, Color3f( 0 ) );
 
@@ -2039,6 +2205,11 @@ void convertUSDUVTextures( ShaderNetwork *network )
 		}
 
 		//convertUSDToManifold( network, handle, { handle, g_stParameter } );
+
+		if( clampT )
+		{
+			flipTOnce( network, handle );
+		}
 
 		replaceUSDShader( network, handle, std::move( imageShader ) );
 	}
@@ -3468,9 +3639,72 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 				newShader = new Shader( "PxrTexture", "osl:shader" );
 
 				transferUSDParameter( shaderNetwork, handle, shader.get(), g_fileParameter, newShader.get(), g_filenameParameter, std::string() );
+				const bool clampT = convertTextureWrapModes( handle, shader.get(), g_uaddressmodeParameter, g_vaddressmodeParameter, "periodic", newShader.get() );
 				//transferUSDParameterRGBA( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingColorParameter, g_missingAlphaParameter, Color4f( 0.0f, 0.0f, 0.0f, 1.0f ) );
 				transferUSDParameter( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingColorParameter, Color3f( 0.0f ) );
+				// `missingColor` is a colour whatever the image's type. `transferUSDParameter()`
+				// only converts colours to it.
+				if( auto d = shader->parametersData()->member<FloatData>( g_defaultParameter ) )
+				{
+					newShader->parameters()[g_missingColorParameter] = new Color3fData( Color3f( d->readable() ) );
+				}
+				else if( auto d = shader->parametersData()->member<V2fData>( g_defaultParameter ) )
+				{
+					newShader->parameters()[g_missingColorParameter] = new Color3fData( Color3f( d->readable().x, d->readable().y, 0.0f ) );
+				}
+				else if( auto d = shader->parametersData()->member<V3fData>( g_defaultParameter ) )
+				{
+					newShader->parameters()[g_missingColorParameter] = new Color3fData( Color3f( d->readable().x, d->readable().y, d->readable().z ) );
+				}
+				else if( auto d = shader->parametersData()->member<Color4fData>( g_defaultParameter ) )
+				{
+					newShader->parameters()[g_missingAlphaParameter] = new FloatData( d->readable().a );
+				}
+				else if( shader->getName() == g_mtlxImageColor4Shader.string() || shader->getName() == g_mtlxImageVector4Shader.string() )
+				{
+					// MaterialX's default `default`.
+					newShader->parameters()[g_missingAlphaParameter] = new FloatData( 0.0f );
+				}
 				transferUSDParameter( shaderNetwork, handle, shader.get(), g_filterTypeParameter, newShader.get(), g_filterParameter, 2 );
+
+				// `PxrTexture` has no four channel output, and `convertToOSLNodes()` can't
+				// connect its colour to a `color4` or `vector4` input. A standard `combine2`
+				// node puts `resultRGB` and `resultA` back together for them.
+				if( shader->getName() == g_mtlxImageColor4Shader.string() || shader->getName() == g_mtlxImageVector4Shader.string() )
+				{
+					const ShaderNetwork::ConnectionRange range = shaderNetwork->outputConnections( handle );
+					vector<ShaderNetwork::Connection> outputs;
+					for( const auto &c : range )
+					{
+						if( c.source.name == g_outParameter )
+						{
+							outputs.push_back( c );
+						}
+					}
+					if( outputs.size() )
+					{
+						const InternedString combineHandle = shaderNetwork->addShader(
+							handle.string() + "Combine",
+							new Shader( shader->getName() == g_mtlxImageColor4Shader.string() ? "ND_combine2_color4CF" : "ND_combine2_vector4VF", "osl:shader" )
+						);
+						for( const auto &c : outputs )
+						{
+							shaderNetwork->removeConnection( c );
+							shaderNetwork->addConnection( { { combineHandle, g_outParameter }, c.destination } );
+						}
+						shaderNetwork->addConnection( { { handle, g_resultRGBParameter }, { combineHandle, g_in1Parameter } } );
+						if( missingTexture( parameterValue( newShader.get(), g_filenameParameter, string() ) ) )
+						{
+							ShaderPtr combine = shaderNetwork->getShader( combineHandle )->copy();
+							combine->parameters()[g_in2Parameter] = new FloatData( parameterValue( newShader.get(), g_missingAlphaParameter, 1.0f ) );
+							shaderNetwork->setShader( combineHandle, std::move( combine ) );
+						}
+						else
+						{
+							shaderNetwork->addConnection( { { handle, g_resultAParameter }, { combineHandle, g_in2Parameter } } );
+						}
+					}
+				}
 
 				// MaterialX only applies `file_colorspace` to colour images.
 				if( shader->getName() == g_mtlxImageColor3Shader.string() || shader->getName() == g_mtlxImageColor4Shader.string() )
@@ -3492,6 +3726,10 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 						shaderNetwork->addConnection( { { texcoordInput.shader, g_resultQNParameter }, { handle, g_manifoldQNParameter } } );
 						shaderNetwork->addConnection( { { texcoordInput.shader, g_resultQradiusParameter }, { handle, g_manifoldQradiusParameter } } );
 					}
+				}
+				if( clampT )
+				{
+					flipTOnce( shaderNetwork, handle );
 				}
 				//transferUSDParameter( shaderNetwork, handle, shader.get(), g_defaultParameter, newShader.get(), g_missingAlphaParameter, 1.0f );
 				//transferUSDParameter( shaderNetwork, handle, shader.get(), g_texcoordParameter, newShader.get(), g_manifoldParameter, V3f( 0.0f ) );

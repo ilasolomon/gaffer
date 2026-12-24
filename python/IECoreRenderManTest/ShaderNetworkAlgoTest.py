@@ -35,9 +35,13 @@
 ##########################################################################
 
 import math
+import os
+import pathlib
+import tempfile
 import unittest
 
 import imath
+import OpenImageIO
 
 import IECore
 import IECoreScene
@@ -281,6 +285,152 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 			else :
 				self.assertEqual( transform.parameters["dispVector"].value, imath.V3f( -0.1, -0.2, 0.3 ) )
 				self.assertFalse( network.input( ( transformInput.shader, "dispVector" ) ) )
+
+	def testConvertMaterialXImageColor4( self ) :
+
+		# `PxrTexture` has no four channel output, so a `combine2` node puts
+		# `resultRGB` and `resultA` back together for `color4` and `vector4`
+		# images. Component connections are made from `PxrTexture` directly.
+
+		# The file must exist : for a missing one, `resultA` is undefined, and the
+		# combine node takes `default`'s alpha instead.
+		temporaryDirectory = tempfile.TemporaryDirectory()
+		self.addCleanup( temporaryDirectory.cleanup )
+		imageFile = str( pathlib.Path( temporaryDirectory.name ) / "test.exr" )
+		OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 4, 4, 4, OpenImageIO.FLOAT ) ).write( imageFile )
+
+		for imageType, combineName in [ ( "color4", "ND_combine2_color4CF" ), ( "vector4", "ND_combine2_vector4VF" ) ] :
+			for fileName in ( imageFile, imageFile + ".missing.exr" ) :
+				with self.subTest( imageType = imageType, fileName = fileName ) :
+
+					network = IECoreScene.ShaderNetwork(
+						shaders = {
+							"image" : IECoreScene.Shader( "ND_image_" + imageType, "shader", { "file" : fileName } ),
+							"multiply" : IECoreScene.Shader( "ND_multiply_{}FA".format( imageType ), "shader" ),
+							"alpha" : IECoreScene.Shader( "ND_multiply_float", "shader" ),
+							"add" : IECoreScene.Shader( "ND_add_{}FA".format( imageType ), "shader" ),
+						},
+						connections = [
+							( ( "image", "out" ), ( "multiply", "in1" ) ),
+							( ( "image", "out.a" if imageType == "color4" else "out.w" ), ( "alpha", "in1" ) ),
+							( ( "multiply", "out" ), ( "add", "in1" ) ),
+							( ( "alpha", "out" ), ( "add", "in2" ) ),
+						],
+						output = "add",
+					)
+
+					IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+					self.assertEqual( network.getShader( "image" ).name, "PxrTexture" )
+					combineInput = network.input( ( "multiply", "in1" ) )
+					self.assertEqual( combineInput.name, "out" )
+					combine = network.getShader( combineInput.shader )
+					self.assertEqual( combine.name, combineName )
+					self.assertEqual( network.input( ( combineInput.shader, "in1" ) ), ( "image", "resultRGB" ) )
+					if fileName == imageFile :
+						self.assertEqual( network.input( ( combineInput.shader, "in2" ) ), ( "image", "resultA" ) )
+					else :
+						self.assertFalse( network.input( ( combineInput.shader, "in2" ) ) )
+						self.assertEqual( combine.parameters["in2"].value, 0.0 )
+					self.assertEqual( network.input( ( "alpha", "in1" ) ), ( "image", "resultA" ) )
+
+	def testConvertMaterialXImageDefault( self ) :
+
+		# `PxrTexture.missingColor` is a colour whatever the type of the image.
+
+		for imageType, default, missingColor, missingAlpha in [
+			( "float", IECore.FloatData( 0.5 ), imath.Color3f( 0.5 ), None ),
+			( "color3", IECore.Color3fData( imath.Color3f( 0.1, 0.2, 0.3 ) ), imath.Color3f( 0.1, 0.2, 0.3 ), None ),
+			( "color4", IECore.Color4fData( imath.Color4f( 0.1, 0.2, 0.3, 0.4 ) ), imath.Color3f( 0.1, 0.2, 0.3 ), 0.4 ),
+			( "color4", None, imath.Color3f( 0 ), 0.0 ),
+			( "vector2", IECore.V2fData( imath.V2f( 0.1, 0.2 ) ), imath.Color3f( 0.1, 0.2, 0 ), None ),
+			( "vector3", IECore.V3fData( imath.V3f( 0.1, 0.2, 0.3 ) ), imath.Color3f( 0.1, 0.2, 0.3 ), None ),
+		] :
+			with self.subTest( imageType = imageType, default = default ) :
+				parameters = { "file" : IECore.StringData( "test.exr" ) }
+				if default is not None :
+					parameters["default"] = default
+				network = IECoreScene.ShaderNetwork(
+					shaders = { "image" : IECoreScene.Shader( "ND_image_" + imageType, "shader", parameters ) },
+					output = "image",
+				)
+				IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+				texture = network.getShader( "image" )
+				self.assertEqual( texture.parameters["missingColor"].value, missingColor )
+				if missingAlpha is not None :
+					self.assertAlmostEqual( texture.parameters["missingAlpha"].value, missingAlpha, places = 6 )
+
+	def testConvertTextureWrapModes( self ) :
+
+		# `PxrTexture` has no wrap modes : `txmake` stores them in the texture.
+		# `clamp` in t also needs a manifold that flips t only once.
+
+		temporaryDirectory = tempfile.TemporaryDirectory()
+		self.addCleanup( temporaryDirectory.cleanup )
+		directory = pathlib.Path( temporaryDirectory.name )
+		previousCache = os.environ.get( "GAFFERRENDERMAN_TEXTURE_CACHE" )
+		def restoreCache() :
+			if previousCache is None :
+				os.environ.pop( "GAFFERRENDERMAN_TEXTURE_CACHE", None )
+			else :
+				os.environ["GAFFERRENDERMAN_TEXTURE_CACHE"] = previousCache
+		self.addCleanup( restoreCache )
+		os.environ["GAFFERRENDERMAN_TEXTURE_CACHE"] = str( directory / "textureCache" )
+
+		imageFile = directory / "test.exr"
+		OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 4, 4, 3, OpenImageIO.FLOAT ) ).write( str( imageFile ) )
+
+		def convert( shaderName, parameters, texcoord = None ) :
+
+			shaders = { "image" : IECoreScene.Shader( shaderName, "shader", dict( parameters, file = IECore.StringData( str( imageFile ) ) ) ) }
+			connections = []
+			if texcoord is not None :
+				shaders["texcoord"] = texcoord
+				connections.append( ( ( "texcoord", "out" if texcoord.name.startswith( "ND_" ) else "result" ), ( "image", "texcoord" if texcoord.name.startswith( "ND_" ) else "st" ) ) )
+			network = IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = "image" )
+			IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+			return network
+
+		def wrapModes( network ) :
+			texture = pathlib.Path( network.getShader( "image" ).parameters["filename"].value )
+			self.assertEqual( texture.suffix, ".tex" )
+			image = OpenImageIO.ImageBuf( str( texture ) )
+			return image.spec().get_string_attribute( "wrapmodes" )
+
+		def manifold( network ) :
+			input = network.input( ( "image", "manifold.Q" ) )
+			return network.getShader( input.shader ) if input else None
+
+		texcoord = IECoreScene.Shader( "ND_texcoord_vector2", "shader" )
+		primvarReader = IECoreScene.Shader( "UsdPrimvarReader_float2", "shader", { "varname" : IECore.InternedStringData( "st" ) } )
+
+		for shaderName, parameters, expectedModes, flipped, texcoordShader in [
+			( "ND_image_color3", { "uaddressmode" : "clamp", "vaddressmode" : "constant" }, "clamp,black", False, texcoord ),
+			( "ND_image_color3", { "uaddressmode" : "constant", "vaddressmode" : "clamp" }, "black,clamp", True, texcoord ),
+			( "ND_image_color3", { "uaddressmode" : "periodic", "vaddressmode" : "clamp" }, "periodic,clamp", True, None ),
+			( "UsdUVTexture", { "wrapS" : IECore.InternedStringData( "clamp" ), "wrapT" : IECore.InternedStringData( "clamp" ) }, "clamp,clamp", True, primvarReader ),
+			( "UsdUVTexture", { "wrapS" : IECore.InternedStringData( "black" ), "wrapT" : IECore.InternedStringData( "repeat" ) }, "black,periodic", False, primvarReader ),
+		] :
+			with self.subTest( shaderName = shaderName, parameters = parameters ) :
+				network = convert( shaderName, parameters, texcoordShader )
+				self.assertEqual( wrapModes( network ), expectedModes )
+				m = manifold( network )
+				if flipped :
+					self.assertEqual( m.name, "PxrManifold2D" )
+					self.assertEqual( m.parameters["invertT"].value, 0 )
+					self.assertEqual( m.parameters["scaleT"].value, -1 )
+					self.assertEqual( m.parameters["offsetT"].value, 1 )
+				elif m is not None :
+					self.assertNotIn( "invertT", m.parameters )
+
+		# Periodic textures are left to the conversion at render time.
+		network = convert( "ND_image_color3", {} )
+		self.assertEqual( network.getShader( "image" ).parameters["filename"].value, str( imageFile ) )
+
+		# Mirror isn't supported.
+		with IECore.CapturingMessageHandler() as mh :
+			network = convert( "ND_image_color3", { "uaddressmode" : "mirror" } )
+		self.assertEqual( [ m.message for m in mh.messages ], [ 'Unsupported wrap mode "mirror" on shader "image". Using "periodic" instead.' ] )
 
 	def testConvertTextureColorSpace( self ) :
 

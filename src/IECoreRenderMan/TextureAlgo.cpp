@@ -127,7 +127,7 @@ shared_ptr<std::mutex> fileMutex( const string &fileName )
 
 // Converts `source` to `destination` unless `destination` is already up to
 // date. Returns true on success.
-bool convert( const fs::path &source, const fs::path &destination, bool environment, bool udim )
+bool convert( const fs::path &source, const fs::path &destination, bool environment, bool udim, const string &sWrap, const string &tWrap )
 {
 	shared_ptr<std::mutex> m = fileMutex( destination.string() );
 	std::lock_guard lock( *m );
@@ -165,9 +165,16 @@ bool convert( const fs::path &source, const fs::path &destination, bool environm
 	}
 	else
 	{
-		// MaterialX's default address mode is `periodic`. UDIM tiles are clamped
-		// so they don't bleed into each other at the tile edges.
-		arguments.insert( arguments.end(), { "-mode", udim ? "clamp" : "periodic" } );
+		// UDIM tiles are clamped so they don't bleed into each other at the tile
+		// edges.
+		if( udim || sWrap == tWrap )
+		{
+			arguments.insert( arguments.end(), { "-mode", udim ? "clamp" : sWrap } );
+		}
+		else
+		{
+			arguments.insert( arguments.end(), { "-smode", sWrap, "-tmode", tWrap } );
+		}
 	}
 	arguments.push_back( source.string() );
 	arguments.push_back( temporary.string() );
@@ -209,7 +216,7 @@ bool convert( const fs::path &source, const fs::path &destination, bool environm
 	return true;
 }
 
-string convertedFileName( const string &fileName, bool environment )
+string convertedFileName( const string &fileName, bool environment, const string &sWrap, const string &tWrap )
 {
 	const fs::path path = fs::absolute( fs::path( fileName ) );
 	if( !convertible( path ) )
@@ -228,6 +235,13 @@ string convertedFileName( const string &fileName, bool environment )
 	IECore::MurmurHash h;
 	h.append( path.parent_path().string() );
 	h.append( environment );
+	// The wrap modes are stored in the texture. Periodic textures keep the
+	// directory they had before wrap modes were supported.
+	if( !environment && ( sWrap != "periodic" || tWrap != "periodic" ) )
+	{
+		h.append( sWrap );
+		h.append( tWrap );
+	}
 	const fs::path destinationDirectory = cache / h.toString();
 	const string sourceName = path.filename().string();
 
@@ -235,7 +249,7 @@ string convertedFileName( const string &fileName, bool environment )
 	if( udimPosition == string::npos )
 	{
 		const fs::path destination = destinationDirectory / ( sourceName + ".tex" );
-		return convert( path, destination, environment, /* udim = */ false ) ? destination.string() : fileName;
+		return convert( path, destination, environment, /* udim = */ false, sWrap, tWrap ) ? destination.string() : fileName;
 	}
 
 	// Convert every tile matching the `<UDIM>` pattern.
@@ -254,7 +268,7 @@ string convertedFileName( const string &fileName, bool environment )
 		{
 			continue;
 		}
-		if( !convert( it->path(), destinationDirectory / ( name + ".tex" ), environment, /* udim = */ true ) )
+		if( !convert( it->path(), destinationDirectory / ( name + ".tex" ), environment, /* udim = */ true, sWrap, tWrap ) )
 		{
 			return fileName;
 		}
@@ -270,11 +284,11 @@ string convertedFileName( const string &fileName, bool environment )
 
 } // namespace
 
-string IECoreRenderMan::TextureAlgo::textureFileName( const string &fileName, bool environment )
+string IECoreRenderMan::TextureAlgo::textureFileName( const string &fileName, bool environment, const string &sWrap, const string &tWrap )
 {
 	if( fileName.empty() )
 	{
 		return fileName;
 	}
-	return convertedFileName( fileName, environment );
+	return convertedFileName( fileName, environment, sWrap, tWrap );
 }

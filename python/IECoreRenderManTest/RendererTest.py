@@ -1069,6 +1069,152 @@ class RendererTest( GafferTest.TestCase ) :
 					len( list( cache.glob( "*/grey.{}.tex".format( extension ) ) ) ), 1
 				)
 
+	def testMaterialXImageWrapModes( self ) :
+
+		# A plane with UVs from -0.5 to 1.5 shows a texture of four colours and
+		# alphas, read through `ND_image` with each wrap mode. `color4` images
+		# keep their alpha.
+
+		cache = self.temporaryDirectory() / "textureCache"
+		os.environ["GAFFERRENDERMAN_TEXTURE_CACHE"] = str( cache )
+
+		# Keyed by image pixel ; the first row is at the top, which is V = 1.
+		texels = { ( 0, 0 ) : ( 1, 0, 0, 0.2 ), ( 1, 0 ) : ( 0, 1, 0, 0.4 ), ( 0, 1 ) : ( 0, 0, 1, 0.6 ), ( 1, 1 ) : ( 1, 1, 1, 0.8 ) }
+		texture = self.temporaryDirectory() / "quarters.exr"
+		image = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 2, 2, 4, OpenImageIO.FLOAT ) )
+		for ( x, y ), texel in texels.items() :
+			image.setpixel( x, y, texel )
+		image.write( str( texture ) )
+
+		def wrap( c, mode ) :
+			if 0 <= c <= 1 :
+				return c
+			return { "periodic" : c % 1, "clamp" : min( max( c, 0 ), 1 ), "constant" : None }[mode]
+
+		def expected( u, v, uMode, vMode, alpha ) :
+			u, v = wrap( u, uMode ), wrap( v, vMode )
+			if u is None or v is None :
+				return ( 0, 0, 0 )
+			texel = texels[( int( u >= 0.5 ), int( v < 0.5 ) )]
+			return ( texel[3], ) * 3 if alpha else texel[:3]
+
+		plane = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ), imath.V2i( 4 ) )
+		plane["uv"] = IECoreScene.PrimitiveVariable(
+			plane["uv"].interpolation,
+			IECore.V2fVectorData( [ uv * 2 - imath.V2f( 0.5 ) for uv in plane["uv"].data ], IECore.GeometricData.Interpretation.UV ),
+			plane["uv"].indices
+		)
+
+		def render( uMode, vMode, alpha ) :
+
+			imageType = "color4" if alpha else "color3"
+			shaders = {
+				"image" : IECoreScene.Shader(
+					"ND_image_" + imageType, "shader",
+					{ "file" : str( texture ), "filtertype" : "closest", "uaddressmode" : uMode, "vaddressmode" : vMode }
+				),
+				"texcoord" : IECoreScene.Shader( "ND_texcoord_vector2", "shader" ),
+				"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "base" : 0.0, "specular" : 0.0, "emission" : 1.0 } ),
+			}
+			connections = [ ( ( "texcoord", "out" ), ( "image", "texcoord" ) ) ]
+			if alpha :
+				# Through a `color4` node, as well as from the image itself.
+				shaders["multiply"] = IECoreScene.Shader( "ND_multiply_color4FA", "shader", { "in2" : 1.0 } )
+				shaders["extract"] = IECoreScene.Shader( "ND_extract_color4", "shader", { "index" : 3 } )
+				shaders["convert"] = IECoreScene.Shader( "ND_convert_float_color3", "shader" )
+				connections += [
+					( ( "image", "out" ), ( "multiply", "in1" ) ),
+					( ( "multiply", "out" ), ( "extract", "in" ) ),
+					( ( "extract", "out" ), ( "convert", "in" ) ),
+					( ( "convert", "out" ), ( "surface", "emission_color" ) ),
+				]
+			else :
+				connections.append( ( ( "image", "out" ), ( "surface", "emission_color" ) ) )
+
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				self.renderer,
+				GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+			)
+			camera = IECoreScene.Camera(
+				parameters = {
+					"resolution" : imath.V2i( 64 ),
+					"projection" : "orthographic",
+					"screenWindow" : imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ),
+				}
+			)
+			renderer.camera( "camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f() )
+			renderer.option( "camera", IECore.StringData( "camera" ) )
+			fileName = str( self.temporaryDirectory() / "{}_{}_{}.exr".format( uMode, vMode, imageType ) )
+			renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+			renderer.object(
+				"plane", plane,
+				renderer.attributes( IECore.CompoundObject( {
+					"mtlx:surface" : IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = "surface" )
+				} ) )
+			).transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+			renderer.render()
+			del renderer
+			return OpenImageIO.ImageBuf( fileName )
+
+		coordinates = [ -0.25, 0.25, 0.75, 1.25 ]
+		for uMode, vMode, alpha in [
+			( "periodic", "periodic", False ),
+			( "clamp", "clamp", False ),
+			( "constant", "constant", False ),
+			( "clamp", "periodic", False ),
+			( "periodic", "clamp", False ),
+			( "clamp", "clamp", True ),
+		] :
+			with self.subTest( uMode = uMode, vMode = vMode, alpha = alpha ) :
+				image = render( uMode, vMode, alpha )
+				for u in coordinates :
+					for v in coordinates :
+						pixel = image.getpixel( int( ( u + 0.5 ) * 32 ), int( ( 1.5 - v ) * 32 ) )
+						for channel, value in enumerate( expected( u, v, uMode, vMode, alpha ) ) :
+							self.assertAlmostEqual( pixel[channel], value, delta = 0.02, msg = f"u {u}, v {v}" )
+
+	def testMaterialXImageMissingAlpha( self ) :
+
+		# `PxrTexture` leaves `resultA` undefined for a missing file, so its
+		# `default` alpha is used directly.
+
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			self.renderer,
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+		)
+		fileName = str( self.temporaryDirectory() / "test.exr" )
+		renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+		renderer.object(
+			"plane",
+			IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) ),
+			renderer.attributes( IECore.CompoundObject( {
+				"mtlx:surface" : IECoreScene.ShaderNetwork(
+					shaders = {
+						"image" : IECoreScene.Shader(
+							"ND_image_color4", "shader",
+							{ "file" : str( self.temporaryDirectory() / "missing.exr" ), "default" : imath.Color4f( 0.1, 0.2, 0.3, 0.4 ) }
+						),
+						"extract" : IECoreScene.Shader( "ND_extract_color4", "shader", { "index" : 3 } ),
+						"convert" : IECoreScene.Shader( "ND_convert_float_color3", "shader" ),
+						"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "base" : 0.0, "specular" : 0.0, "emission" : 1.0 } ),
+					},
+					connections = [
+						( ( "image", "out" ), ( "extract", "in" ) ),
+						( ( "extract", "out" ), ( "convert", "in" ) ),
+						( ( "convert", "out" ), ( "surface", "emission_color" ) ),
+					],
+					output = "surface",
+				)
+			} ) )
+		).transform( imath.M44f().translate( imath.V3f( 0, 0, -2 ) ) )
+		renderer.render()
+		del renderer
+
+		image = OpenImageIO.ImageBuf( fileName )
+		for x, y in [ ( 320, 240 ), ( 300, 220 ), ( 340, 260 ) ] :
+			for channel in range( 3 ) :
+				self.assertAlmostEqual( image.getpixel( x, y )[channel], 0.4, delta = 0.01 )
+
 	def testMaterialXTiledImageUVs( self ) :
 
 		# `ND_tiledimage` stays an OSL shader, whose unconnected `texcoord` would read
