@@ -898,6 +898,47 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertNotIn( "fuzz", without )
 		self.assertRegex( without, r'\["albedo"\] = Rgb\(0.1800.*, 0.1800.*, 0.1800.*\)' )
 
+	def testMaterialXTransparentShadowsMix( self ) :
+
+		# Indirect rays on a transmissive mix see a copy of the whole mix, each
+		# material of it without direct light on its specular lobes.
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_mix_bsdf", "surface", { "mix" : 0.5 } ),
+				"glass" : IECoreScene.Shader( "ND_dielectric_bsdf", "surface", { "scatter_mode" : "RT", "roughness" : imath.V2f( 0 ) } ),
+				"diffuse" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "surface" ),
+			},
+			[
+				( ( "glass", "out" ), ( "bsdf", "fg" ) ),
+				( ( "diffuse", "out" ), ( "bsdf", "bg" ) ),
+			]
+		)
+		self.assertEqual( messages, [] )
+
+		def block( objectName ) :
+			start = re.search( r'\("shader:[0-9a-f]+/{}"\) \{{'.format( re.escape( objectName ) ), rdla ).start()
+			return rdla[start:rdla.index( "\n}", start )]
+
+		self.assertRegex( rdla, r'SphereGeometry\("geometry:/sphere"\), "", RaySwitchMaterial\(' )
+		switch = block( "shadowSwitch" )
+		self.assertRegex( switch, r'\["camera_ray_material"\] = DwaLayerMaterial\("shader:[0-9a-f]+/surface.layer"\)' )
+		for ray in ( "indirect_mirror_ray_material", "indirect_glossy_ray_material", "indirect_diffuse_ray_material" ) :
+			self.assertRegex( switch, r'\["{}"\] = DwaLayerMaterial\("shader:[0-9a-f]+/surface.layerIndirect"\)'.format( ray ) )
+
+		layer = block( "surface.layerIndirect" )
+		self.assertRegex( layer, r'\["mask"\] = 0.5' )
+		for input, material in ( ( "material_A", "surface.material" ), ( "material_B", "surface.material1" ) ) :
+			self.assertRegex( layer, r'\["{}"\] = DwaBaseMaterial\("shader:[0-9a-f]+/{}Indirect"\)'.format( input, re.escape( material ) ) )
+			indirect = block( material + "Indirect" )
+			self.assertRegex( indirect, r'\["specular_lightset"\] = LightSet\("shader:[0-9a-f]+/noDirectLights"\)' )
+			self.assertEqual(
+				re.sub( r'\s*\["specular_lightset"\].*', "", indirect.split( "{", 1 )[1] ),
+				block( material ).split( "{", 1 )[1]
+			)
+		# The camera's mix is left as it is.
+		self.assertNotIn( "specular_lightset", block( "surface.material" ) )
+
 	def testMaterialXSheenToFuzz( self ) :
 
 		# Dwa's fuzz is broader than MaterialX's sheens : its roughness and weight

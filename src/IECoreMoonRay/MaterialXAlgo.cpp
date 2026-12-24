@@ -2162,6 +2162,42 @@ class ShadowPresence
 
 };
 
+// A copy of the material `handle`, and of the DwaBaseMaterials and
+// DwaLayerMaterials it blends, whose DwaBaseMaterials light their specular
+// lobes with `lightSet` only. Their other inputs are shared.
+InternedString unlitSpecularCopy( ShaderNetwork *network, const InternedString &handle, const InternedString &lightSet )
+{
+	const Shader *shader = network->getShader( handle );
+	const bool base = shader->getName() == "DwaBaseMaterial";
+	const InternedString copy = uniqueHandle( network, handle.string() + "Indirect" );
+	network->addShader( copy, shader->copy() );
+
+	const auto range = network->inputConnections( handle );
+	const vector<ShaderNetwork::Connection> connections( range.begin(), range.end() );
+	for( const auto &c : connections )
+	{
+		if( base && c.destination.name == "specular_lightset" )
+		{
+			continue;
+		}
+		ShaderNetwork::Parameter source = c.source;
+		if( !base && ( c.destination.name == "material_A" || c.destination.name == "material_B" ) )
+		{
+			const string &sourceName = network->getShader( source.shader )->getName();
+			if( sourceName == "DwaBaseMaterial" || sourceName == "DwaLayerMaterial" )
+			{
+				source = { unlitSpecularCopy( network, source.shader, lightSet ), source.name };
+			}
+		}
+		network->addConnection( { source, { copy, c.destination.name } } );
+	}
+	if( base )
+	{
+		network->addConnection( { { lightSet, InternedString() }, { copy, "specular_lightset" } } );
+	}
+	return copy;
+}
+
 void addTransparentShadows( ShaderNetwork *network )
 {
 	const ShaderNetwork::Parameter output = network->getOutput();
@@ -2197,21 +2233,15 @@ void addTransparentShadows( ShaderNetwork *network )
 	// the light behind it, ignoring refraction; lighting the specular lobes
 	// again where an indirect ray hits the material counts the light twice (a
 	// dome seen through glass was twice as bright). Indirect rays get a copy
-	// whose specular lobes take no direct light. DwaLayerMaterial has no light
-	// sets (blending drops them), so mixes keep the double count.
+	// whose specular lobes take no direct light. For a mix, every material it
+	// blends is copied that way : DwaLayerMaterial keeps a light set its two
+	// materials share (our MoonRay fork; MoonRay 2026.51 drops them all).
 	ShaderNetwork::Parameter indirectMaterial = output;
-	if( material->getName() == "DwaBaseMaterial" )
+	if( material->getName() == "DwaBaseMaterial" || material->getName() == "DwaLayerMaterial" )
 	{
 		const InternedString lightSetHandle = uniqueHandle( network, "noDirectLights" );
 		network->addShader( lightSetHandle, new Shader( "LightSet", material->getType() ) );
-		const InternedString indirectHandle = uniqueHandle( network, output.shader.string() + "Indirect" );
-		network->addShader( indirectHandle, material->copy() );
-		for( const auto &c : network->inputConnections( output.shader ) )
-		{
-			network->addConnection( { c.source, { indirectHandle, c.destination.name } } );
-		}
-		network->addConnection( { { lightSetHandle, InternedString() }, { indirectHandle, "specular_lightset" } } );
-		indirectMaterial = { indirectHandle, InternedString() };
+		indirectMaterial = { unlitSpecularCopy( network, output.shader, lightSetHandle ), InternedString() };
 	}
 
 	const InternedString switchHandle = uniqueHandle( network, "shadowSwitch" );
