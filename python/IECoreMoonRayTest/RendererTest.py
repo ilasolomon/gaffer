@@ -44,6 +44,7 @@ import time
 import unittest
 
 import imath
+import MaterialX
 
 import IECore
 import IECoreScene
@@ -444,6 +445,74 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( rdla, r'ND_extract_color3\("shader:[0-9a-f]+/separate.outb"\) \{[^}]*\["index"\] = 2' )
 		self.assertRegex( rdla, r'ND_extract_color3\("shader:[0-9a-f]+/separate.outr"\) \{[^}]*\["in"\] = Rgb\(0.1000.*, 0.2000.*, 0.3000.*\)' )
 		self.assertNotIn( "separate3", rdla )
+
+	@unittest.skipIf( MaterialX.getVersionIntegers() < ( 1, 39, 5 ), "MaterialX before 1.39.5 has the old ramp order" )
+	def testMaterialXTopBottomRamps( self ) :
+
+		# MaterialX 1.39.5 put the top values of `ramptb`, `splittb` and `ramp4`
+		# at the top; MoonRay's classes keep the old order, so the top and
+		# bottom inputs are swapped, values and connections alike.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		material = IECoreScene.ShaderNetwork(
+			shaders = {
+				"surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface" ),
+				"ramptb" : IECoreScene.Shader( "ND_ramptb_color3", "shader", { "valuet" : imath.Color3f( 1, 0, 0 ), "valueb" : imath.Color3f( 0, 0, 1 ) } ),
+				"constant" : IECoreScene.Shader( "ND_constant_color3", "shader", { "value" : imath.Color3f( 0, 1, 0 ) } ),
+				"splittb" : IECoreScene.Shader( "ND_splittb_color3", "shader", { "valueb" : imath.Color3f( 0.25 ), "center" : 0.3 } ),
+				"ramp4" : IECoreScene.Shader(
+					"ND_ramp4_color3", "shader",
+					{
+						"valuetl" : imath.Color3f( 0.1 ), "valuetr" : imath.Color3f( 0.2 ),
+						"valuebl" : imath.Color3f( 0.3 ), "valuebr" : imath.Color3f( 0.4 ),
+					}
+				),
+				"multiply1" : IECoreScene.Shader( "ND_multiply_color3", "shader" ),
+				"multiply2" : IECoreScene.Shader( "ND_multiply_color3", "shader" ),
+			},
+			connections = [
+				( ( "constant", "out" ), ( "splittb", "valuet" ) ),
+				( ( "ramptb", "out" ), ( "multiply1", "in1" ) ),
+				( ( "splittb", "out" ), ( "multiply1", "in2" ) ),
+				( ( "multiply1", "out" ), ( "multiply2", "in1" ) ),
+				( ( "ramp4", "out" ), ( "multiply2", "in2" ) ),
+				( ( "multiply2", "out" ), ( "surface", "base_color" ) ),
+			],
+			output = ( "surface", "out" )
+		)
+		renderer.object(
+			"/sphere", IECoreScene.SpherePrimitive( 1 ),
+			renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : material } ) )
+		)
+		renderer.render()
+		del renderer
+
+		rdla = fileName.read_text()
+
+		def block( className, handle ) :
+			m = re.search( r'^{}\("[^"]*/{}"\) \{{[^}}]*\}}'.format( className, handle ), rdla, re.MULTILINE )
+			self.assertIsNotNone( m, className )
+			return m.group( 0 )
+
+		def grey( value ) :
+			return r'Rgb\({0}\d*, {0}\d*, {0}\d*\)'.format( re.escape( value ) )
+
+		ramptb = block( "ND_ramptb_color3", "ramptb" )
+		self.assertRegex( ramptb, r'\["valuet"\] = Rgb\(0, 0, 1\)' )
+		self.assertRegex( ramptb, r'\["valueb"\] = Rgb\(1, 0, 0\)' )
+
+		splittb = block( "ND_splittb_color3", "splittb" )
+		self.assertRegex( splittb, r'\["valuet"\] = ' + grey( "0.25" ) )
+		self.assertRegex( splittb, r'\["valueb"\] = bind\(ND_constant_color3\("[^"]*/constant"\)' )
+		self.assertRegex( splittb, r'\["center"\] = 0.3' )
+
+		ramp4 = block( "ND_ramp4_color3", "ramp4" )
+		self.assertRegex( ramp4, r'\["valuetl"\] = ' + grey( "0.3" ) )
+		self.assertRegex( ramp4, r'\["valuetr"\] = ' + grey( "0.4" ) )
+		self.assertRegex( ramp4, r'\["valuebl"\] = ' + grey( "0.1" ) )
+		self.assertRegex( ramp4, r'\["valuebr"\] = ' + grey( "0.2" ) )
 
 	def testUSDPreviewSurfaceDisplacement( self ) :
 

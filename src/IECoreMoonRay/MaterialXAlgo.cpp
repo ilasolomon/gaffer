@@ -42,6 +42,8 @@
 #include "IECore/NullMessageHandler.h"
 #include "IECore/SimpleTypedData.h"
 
+#include "MaterialXCore/Generated.h"
+
 #include "boost/algorithm/string/case_conv.hpp"
 #include "boost/algorithm/string/join.hpp"
 #include "boost/algorithm/string/predicate.hpp"
@@ -245,6 +247,83 @@ void convertDots( ShaderNetwork *network )
 		}
 		network->removeShader( handle );
 	}
+}
+
+// MaterialX 1.39.5 put the top values of `ramptb`, `splittb` and `ramp4` at the
+// top (v = 1); 1.39.4 had them at the bottom (MaterialX PR 2721). MoonRay's own
+// implementations of these nodes keep the old order, so the top and bottom
+// inputs are swapped to render as Gaffer's MaterialX library (and Cycles and
+// RenderMan) does.
+void convertTopBottomRamps( ShaderNetwork *network )
+{
+#if MATERIALX_MAJOR_VERSION > 1 || ( MATERIALX_MAJOR_VERSION == 1 && ( MATERIALX_MINOR_VERSION > 39 || ( MATERIALX_MINOR_VERSION == 39 && MATERIALX_BUILD_VERSION >= 5 ) ) )
+	static const vector<pair<InternedString, InternedString>> g_twoValues = { { "valuet", "valueb" } };
+	static const vector<pair<InternedString, InternedString>> g_fourValues = { { "valuetl", "valuebl" }, { "valuetr", "valuebr" } };
+
+	vector<pair<InternedString, const vector<pair<InternedString, InternedString>> *>> ramps;
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		const string &name = shader->getName();
+		if( boost::starts_with( name, "ND_ramptb_" ) || boost::starts_with( name, "ND_splittb_" ) )
+		{
+			ramps.push_back( { handle, &g_twoValues } );
+		}
+		else if( boost::starts_with( name, "ND_ramp4_" ) )
+		{
+			ramps.push_back( { handle, &g_fourValues } );
+		}
+	}
+
+	for( const auto &[handle, pairs] : ramps )
+	{
+		ShaderPtr ramp = network->getShader( handle )->copy();
+		CompoundDataMap &parameters = ramp->parameters();
+		for( const auto &[top, bottom] : *pairs )
+		{
+			// Values
+			DataPtr topValue, bottomValue;
+			if( auto it = parameters.find( top ); it != parameters.end() )
+			{
+				topValue = it->second;
+				parameters.erase( it );
+			}
+			if( auto it = parameters.find( bottom ); it != parameters.end() )
+			{
+				bottomValue = it->second;
+				parameters.erase( it );
+			}
+			if( topValue )
+			{
+				parameters[bottom] = topValue;
+			}
+			if( bottomValue )
+			{
+				parameters[top] = bottomValue;
+			}
+
+			// Connections
+			const ShaderNetwork::Parameter topSource = network->input( { handle, top } );
+			const ShaderNetwork::Parameter bottomSource = network->input( { handle, bottom } );
+			if( topSource )
+			{
+				network->removeConnection( { topSource, { handle, top } } );
+			}
+			if( bottomSource )
+			{
+				network->removeConnection( { bottomSource, { handle, bottom } } );
+			}
+			if( topSource )
+			{
+				network->addConnection( { topSource, { handle, bottom } } );
+			}
+			if( bottomSource )
+			{
+				network->addConnection( { bottomSource, { handle, top } } );
+			}
+		}
+		network->setShader( handle, std::move( ramp ) );
+	}
+#endif
 }
 
 // MoonRay's image classes decode sRGB with their `gamma` input, which our
@@ -2007,6 +2086,7 @@ ShaderNetworkPtr convertInternal( const ShaderNetwork *network, bool curves )
 	IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( result.get(), "mtlx:" );
 	convertSeparates( result.get() );
 	convertDots( result.get() );
+	convertTopBottomRamps( result.get() );
 	convertImages( result.get() );
 	if( curves )
 	{
@@ -2114,6 +2194,7 @@ ShaderNetworkPtr MaterialXAlgo::convertDisplacement( const ShaderNetwork *networ
 	IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( result.get(), "mtlx:" );
 	convertSeparates( result.get() );
 	convertDots( result.get() );
+	convertTopBottomRamps( result.get() );
 	convertImages( result.get() );
 	removeMissingInputs( result.get() );
 	if( !convertDisplacementShader( result.get() ) )
