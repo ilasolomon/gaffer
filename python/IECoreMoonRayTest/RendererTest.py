@@ -1946,6 +1946,36 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertIn( 'RdlMeshGeometry("geometry:/meshLight")', self.__block( rdla, "__layer" ) )
 		self.assertNotIn( "meshLight:/meshLight", self.__block( rdla, "__layer" ) )
 
+	def testUSDLightMoonRayParameters( self ) :
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+
+		# `moonray:` parameters of a USD light (USD's `inputs:moonray:<name>`) are
+		# set on the MoonRay light as they are : `moonray:label` names it in light
+		# path expressions (light groups).
+		lights = []
+		for name, type, parameters in [
+			( "/key", "RectLight", { "moonray:label" : "key", "moonray:max_shadow_distance" : 5.0 } ),
+			( "/dome", "DomeLight", { "moonray:label" : "dome" } ),
+			( "/plain", "SphereLight", {} ),
+		] :
+			attributes = renderer.attributes( IECore.CompoundObject( { "light" : IECoreScene.ShaderNetwork(
+				shaders = { "l" : IECoreScene.Shader( type, "light", parameters ) }, output = "l"
+			) } ) )
+			lights.append( renderer.light( name, None, attributes ) )
+
+		renderer.render()
+		del lights
+		del renderer
+
+		rdla = fileName.read_text()
+		block = self.__block( rdla, "light:/key" )
+		self.assertIn( '["label"] = "key"', block )
+		self.assertIn( '["max_shadow_distance"] = 5', block )
+		self.assertIn( '["label"] = "dome"', self.__block( rdla, "light:/dome" ) )
+		self.assertNotIn( '["label"]', self.__block( rdla, "light:/plain" ) )
+
 	def testLightLinking( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"

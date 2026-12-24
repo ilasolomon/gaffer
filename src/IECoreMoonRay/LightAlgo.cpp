@@ -40,6 +40,8 @@
 #include "IECore/SimpleTypedData.h"
 #include "IECore/Spline.h"
 
+#include "boost/algorithm/string/predicate.hpp"
+
 #include "fmt/format.h"
 
 #include <algorithm>
@@ -341,6 +343,19 @@ ShaderPtr IECoreMoonRay::LightAlgo::convertUSDLight( const Shader *usdLight, M44
 		if( className == "EnvLight" && format != "automatic" && format != "latlong" )
 		{
 			msg( Msg::Warning, g_context, fmt::format( "Unsupported DomeLight texture:format \"{}\", using latlong", format ) );
+		}
+	}
+
+	// MoonRay's own light parameters, as USD's renderer-specific inputs
+	// (`inputs:moonray:<name>`) : `moonray:label` names the light in light
+	// path expressions (light groups, `C.*<L.'label'>`). They are set last,
+	// so they win over the converted ones.
+	static const string g_moonRayPrefix = "moonray:";
+	for( const auto &[name, value] : usdLight->parameters() )
+	{
+		if( boost::starts_with( name.string(), g_moonRayPrefix ) && name.string().size() > g_moonRayPrefix.size() )
+		{
+			setParameter( result.get(), name.string().substr( g_moonRayPrefix.size() ).c_str(), value->copy() );
 		}
 	}
 
