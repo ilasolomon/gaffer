@@ -1642,6 +1642,11 @@ const InternedString g_scaleParameter( "scale" );
 const InternedString g_displacementParameter( "displacement" );
 const InternedString g_dispScalarParameter( "dispScalar" );
 const InternedString g_dispAmountParameter( "dispAmount" );
+const InternedString g_dispRemapModeParameter( "dispRemapMode" );
+const InternedString g_dispTypeParameter( "dispType" );
+const InternedString g_dispVectorParameter( "dispVector" );
+const InternedString g_resultXYZParameter( "resultXYZ" );
+const InternedString g_vectorSpaceParameter( "vectorSpace" );
 const InternedString g_bumpScaleParameter( "bumpScale" );
 
 const InternedString g_tangentParameter( "tangent" );
@@ -3500,6 +3505,35 @@ void IECoreRenderMan::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shade
 			newShader = new Shader( "PxrDisplace", "ri:displacement" );
 			transferUSDParameter( shaderNetwork, handle, shader.get(), g_displacementParameter, newShader.get(), g_dispScalarParameter, 0.0f );
 			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_dispAmountParameter, 1.0f );
+		}
+		else if( shader->getName() == "ND_displacement_vector3" )
+		{
+			// MaterialX's vector is along (dPdu, dPdv, N), and is scaled by `scale`.
+			// `PxrDispTransform` takes tangent space vectors to the space `PxrDisplace`'s
+			// `dispVector` expects, in object space units as `PxrDisplace` uses for
+			// `dispScalar`, but only for its Mudbox and ZBrush types : its generic vector
+			// is taken as it is. The ZBrush type has z along the normal, as MaterialX,
+			// but x and y the other way.
+			const V3f zBrushSign( -1.0f, -1.0f, 1.0f );
+			ShaderPtr transform = new Shader( "PxrDispTransform", "osl:shader" );
+			transform->parameters()[g_dispTypeParameter] = new IntData( 4 ); // ZBrush Vector
+			transform->parameters()[g_vectorSpaceParameter] = new IntData( 3 ); // Tangent
+			transform->parameters()[g_dispRemapModeParameter] = new IntData( 1 ); // None
+			transform->parameters()[g_dispVectorParameter] = new V3fData( parameterValue( shader.get(), g_displacementParameter, V3f( 0.0f ) ) * zBrushSign );
+			const InternedString transformHandle = shaderNetwork->addShader( handle.string() + "DispTransform", std::move( transform ) );
+			if( const ShaderNetwork::Parameter input = shaderNetwork->input( { handle, g_displacementParameter } ) )
+			{
+				ShaderPtr sign = new Shader( "ND_multiply_vector3", "osl:shader" );
+				sign->parameters()[g_in2Parameter] = new V3fData( zBrushSign );
+				const InternedString signHandle = shaderNetwork->addShader( handle.string() + "ZBrushSign", std::move( sign ) );
+				shaderNetwork->removeConnection( { input, { handle, g_displacementParameter } } );
+				shaderNetwork->addConnection( { input, { signHandle, g_in1Parameter } } );
+				shaderNetwork->addConnection( { { signHandle, g_outParameter }, { transformHandle, g_dispVectorParameter } } );
+			}
+
+			newShader = new Shader( "PxrDisplace", "ri:displacement" );
+			transferUSDParameter( shaderNetwork, handle, shader.get(), g_scaleParameter, newShader.get(), g_dispAmountParameter, 1.0f );
+			shaderNetwork->addConnection( { { transformHandle, g_resultXYZParameter }, { handle, g_dispVectorParameter } } );
 		}
 
 		if( boost::starts_with( shader->getName(), "ND_texcoord" ) )

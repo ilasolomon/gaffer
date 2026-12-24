@@ -38,6 +38,11 @@
 
 #include "GeometryAlgo.h"
 
+#include "IECoreScene/MeshAlgo.h"
+#include "IECoreScene/MeshPrimitive.h"
+
+#include "tbb/task_arena.h"
+
 #include "fmt/format.h"
 
 using namespace std;
@@ -50,6 +55,37 @@ namespace
 
 const RtUString g_shadeFaceSet( "shade:faceset" );
 
+// Without `N`, RenderMan displaces a polygon mesh along each face's normal, so
+// the faces of a displaced mesh come apart. Its `polygon:smoothdisplacement`
+// option computes smooth normals, but with the opposite winding to ours, so
+// they point inwards. Instead, we give it smooth vertex normals as the `Ndsp`
+// primitive variable that option would add, as Cycles and Arnold displace along
+// smooth normals when there are none.
+IECoreScenePreview::Renderer::ObjectSamples addDisplacementNormals( const IECoreScenePreview::Renderer::ObjectSamples &samples )
+{
+	for( const auto &sample : samples )
+	{
+		const auto *mesh = runTimeCast<const MeshPrimitive>( sample.get() );
+		if( !mesh || mesh->interpolation() != "linear" || mesh->variables.count( "N" ) || mesh->variables.count( "Ndsp" ) )
+		{
+			return samples;
+		}
+	}
+
+	IECoreScenePreview::Renderer::ObjectSamples result;
+	for( const auto &sample : samples )
+	{
+		MeshPrimitivePtr mesh = static_cast<const MeshPrimitive *>( sample.get() )->copy();
+		tbb::this_task_arena::isolate(
+			[&] {
+				mesh->variables["Ndsp"] = MeshAlgo::calculateVertexNormals( mesh.get(), MeshAlgo::NormalWeighting::Angle );
+			}
+		);
+		result.push_back( mesh );
+	}
+	return result;
+}
+
 } // namespace
 
 GeometryPrototypeCache::GeometryPrototypeCache( Session *session )
@@ -57,18 +93,21 @@ GeometryPrototypeCache::GeometryPrototypeCache( Session *session )
 {
 }
 
-GeometryPrototypePtr GeometryPrototypeCache::get( const IECoreScenePreview::Renderer::ObjectSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &sampleTimes, const Attributes *attributes, const std::string &messageContext, const std::vector<int> *faceSet )
+GeometryPrototypePtr GeometryPrototypeCache::get( const IECoreScenePreview::Renderer::ObjectSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &sampleTimes, const Attributes *attributes, const std::string &messageContext, const std::vector<int> *faceSet, const std::string &faceSetName )
 {
 	auto converter = [&] ( const IECoreScenePreview::Renderer::ObjectSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &sampleTimes, const Attributes *attributes, Session *session, GeometryPrototypePtr &result ) {
 
 		riley::DisplacementId displacement;
-		if( auto d = attributes->displacement() )
+		const Displacement *d = faceSet ? attributes->faceSetDisplacement( faceSetName ) : attributes->displacement();
+		if( d )
 		{
 			displacement = d->id();
 		}
 
+		const IECoreScenePreview::Renderer::ObjectSamples convertedSamples = d ? addDisplacementNormals( samples ) : samples;
+
 		RtPrimVarList primVars;
-		const RtUString type = GeometryAlgo::convert( samples, sampleTimes, primVars, messageContext );
+		const RtUString type = GeometryAlgo::convert( convertedSamples, sampleTimes, primVars, messageContext );
 
 		if( !type.Empty() )
 		{
@@ -103,6 +142,7 @@ GeometryPrototypePtr GeometryPrototypeCache::get( const IECoreScenePreview::Rend
 	if( faceSet )
 	{
 		h.append( faceSet->data(), faceSet->size() );
+		h.append( faceSetName );
 	}
 
 	auto [it, inserted] = m_cache.emplace(

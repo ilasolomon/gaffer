@@ -1173,6 +1173,150 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertAlmostEqual( silhouetteWidth( 0.0 ) / undisplaced, 1.0, delta = 0.02 )
 		self.assertAlmostEqual( silhouetteWidth( 0.5 ) / undisplaced, 1.5, delta = 0.05 )
 
+	def __renderAlpha( self, objects ) :
+
+		# `objects` is a list of `( primitive, attributes, transform )`. Renders
+		# them, without a camera, and returns the image.
+
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			self.renderer,
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+		)
+
+		# A new file each time : OpenImageIO caches images by file name.
+		self.__renderCount = getattr( self, "_RendererTest__renderCount", 0 ) + 1
+		fileName = str( self.temporaryDirectory() / "alpha{}.exr".format( self.__renderCount ) )
+		renderer.output( "test", IECoreScene.Output( fileName, "exr", "rgba", {} ) )
+		for i, ( primitive, attributes, transform ) in enumerate( objects ) :
+			attributes = dict( attributes )
+			attributes["ri:displacementbound:sphere"] = IECore.FloatData( 1.0 )
+			renderer.object(
+				"object{}".format( i ), primitive, renderer.attributes( IECore.CompoundObject( attributes ) )
+			).transform( transform * imath.M44f().translate( imath.V3f( 0, 0, -6 ) ) )
+
+		renderer.render()
+		del renderer
+		return OpenImageIO.ImageBuf( fileName )
+
+	@staticmethod
+	def __sphereWidthRatio( radius ) :
+
+		# How much wider a sphere of `radius` looks than one of radius 1, at a
+		# distance of 6 in perspective.
+		apparent = lambda r : r / math.sqrt( 36 - r * r )
+		return apparent( radius ) / apparent( 1 )
+
+	@staticmethod
+	def __coveredRange( image, row = None, column = None ) :
+
+		# First and last covered pixel along a row or a column.
+		if row is not None :
+			covered = [ x for x in range( image.spec().width ) if image.getpixel( x, row )[3] > 0.5 ]
+		else :
+			covered = [ y for y in range( image.spec().height ) if image.getpixel( column, y )[3] > 0.5 ]
+		return ( covered[0], covered[-1] ) if covered else None
+
+	def testMaterialXVectorDisplacement( self ) :
+
+		# MaterialX's vector displacement is along (dPdu, dPdv, N). The plane's u
+		# runs along +X and v along +Y.
+
+		def displacement( vector ) :
+			return { "mtlx:displacement" : IECoreScene.ShaderNetwork(
+				shaders = { "d" : IECoreScene.Shader( "ND_displacement_vector3", "displacement", { "displacement" : vector, "scale" : 1.0 } ) },
+				output = "d",
+			) }
+
+		plane = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ), imath.V2i( 8 ) )
+		sphere = IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 32 ) )
+
+		def ranges( primitive, attributes ) :
+			image = self.__renderAlpha( [ ( primitive, attributes, imath.M44f() ) ] )
+			return (
+				self.__coveredRange( image, row = image.spec().height // 2 ),
+				self.__coveredRange( image, column = image.spec().width // 2 )
+			)
+
+		( x0, x1 ), ( y0, y1 ) = ranges( plane, {} )
+		# x moves the plane right (+X), y moves it up (+Y, which is up the image).
+		( dx0, dx1 ), ( dy0, dy1 ) = ranges( plane, displacement( imath.V3f( 0.5, 0, 0 ) ) )
+		self.assertGreater( dx0, x0 + 2 )
+		self.assertGreater( dx1, x1 + 2 )
+		self.assertEqual( ( dy0, dy1 ), ( y0, y1 ) )
+		( dx0, dx1 ), ( dy0, dy1 ) = ranges( plane, displacement( imath.V3f( 0, 0.5, 0 ) ) )
+		self.assertEqual( ( dx0, dx1 ), ( x0, x1 ) )
+		self.assertLess( dy0, y0 - 2 )
+		self.assertLess( dy1, y1 - 2 )
+
+		# z is along the normal.
+		( s0, s1 ), _ = ranges( sphere, {} )
+		( d0, d1 ), _ = ranges( sphere, displacement( imath.V3f( 0, 0, 0.5 ) ) )
+		self.assertAlmostEqual( ( d1 - d0 ) / ( s1 - s0 ), self.__sphereWidthRatio( 1.5 ), delta = 0.03 )
+
+	def testDisplacementWithoutNormals( self ) :
+
+		# Without `N`, a displaced polygon mesh is displaced along smooth
+		# normals, as in Cycles and Arnold, not along each face's normal, which
+		# would pull the faces apart.
+
+		sphere = IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 32, 16 ) )
+		del sphere["N"]
+		attributes = { "mtlx:displacement" : IECoreScene.ShaderNetwork(
+			shaders = { "d" : IECoreScene.Shader( "ND_displacement_float", "displacement", { "displacement" : 0.5, "scale" : 1.0 } ) },
+			output = "d",
+		) }
+
+		undisplaced = self.__renderAlpha( [ ( sphere, {}, imath.M44f() ) ] )
+		displaced = self.__renderAlpha( [ ( sphere, attributes, imath.M44f() ) ] )
+
+		# The middle row runs along the sphere's equator, an edge between faces.
+		row = displaced.spec().height // 2
+		u0, u1 = self.__coveredRange( undisplaced, row = row )
+		d0, d1 = self.__coveredRange( displaced, row = row )
+		self.assertAlmostEqual( ( d1 - d0 ) / ( u1 - u0 ), self.__sphereWidthRatio( 1.5 ), delta = 0.03 )
+		for x in range( d0 + 1, d1 ) :
+			self.assertGreater( displaced.getpixel( x, row )[3], 0.99 )
+
+	def testFaceSetDisplacement( self ) :
+
+		# Displacement for USD GeomSubsets in the `materialBind` family is
+		# loaded as `<displacementAttribute>:geomSubset:<name>`.
+
+		def displacement( amount ) :
+			return IECoreScene.ShaderNetwork(
+				shaders = { "d" : IECoreScene.Shader( "ND_displacement_float", "displacement", { "displacement" : amount, "scale" : 1.0 } ) },
+				output = "d",
+			)
+
+		sphere = IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 32, 16 ) )
+		# Faces on the right (+X) are in the "right" face set.
+		P = sphere["P"].data
+		faceSet = []
+		offset = 0
+		for n in sphere.verticesPerFace :
+			faceSet.append( 1 if sum( P[sphere.vertexIds[offset+i]].x for i in range( n ) ) > 0 else 0 )
+			offset += n
+		sphere["geomSubset:materialBind"] = IECoreScene.PrimitiveVariable(
+			IECoreScene.PrimitiveVariable.Interpolation.Uniform, IECore.StringVectorData( [ "", "right" ] ), IECore.IntVectorData( faceSet )
+		)
+
+		undisplaced = self.__renderAlpha( [ ( sphere, {}, imath.M44f() ) ] )
+		displaced = self.__renderAlpha( [ (
+			sphere,
+			{
+				"mtlx:displacement" : displacement( 0.1 ),
+				"mtlx:displacement:geomSubset:right" : displacement( 0.5 ),
+			},
+			imath.M44f()
+		) ] )
+
+		row = displaced.spec().height // 2
+		u0, u1 = self.__coveredRange( undisplaced, row = row )
+		d0, d1 = self.__coveredRange( displaced, row = row )
+		centre = ( u0 + u1 ) / 2
+		self.assertAlmostEqual( ( centre - d0 ) / ( centre - u0 ), self.__sphereWidthRatio( 1.1 ), delta = 0.03 )
+		self.assertAlmostEqual( ( d1 - centre ) / ( u1 - centre ), self.__sphereWidthRatio( 1.5 ), delta = 0.03 )
+
 	def testFaceSetMaterials( self ) :
 
 		# USD GeomSubsets in the `materialBind` family are loaded as an indexed

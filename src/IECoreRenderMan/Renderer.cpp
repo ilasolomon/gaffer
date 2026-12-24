@@ -217,7 +217,7 @@ class RenderManRenderer final : public IECoreScenePreview::Renderer
 				IECoreRenderMan::Object::FaceSetPrototypes faceSetPrototypes;
 				for( const auto &faceSet : IECoreRenderMan::Object::faceSets( samples[0].get() ) )
 				{
-					ConstGeometryPrototypePtr faceSetPrototype = m_geometryPrototypeCache->get( samples, times, typedAttributes, /* messageContext = */ name, &faceSet.faces );
+					ConstGeometryPrototypePtr faceSetPrototype = m_geometryPrototypeCache->get( samples, times, typedAttributes, /* messageContext = */ name, &faceSet.faces, faceSet.name );
 					if( !faceSetPrototype )
 					{
 						return nullptr;

@@ -239,6 +239,49 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 		self.assertEqual( network.input( ( "displacement", "dispScalar" ) ), ( "range", "out" ) )
 		self.assertEqual( network.input( ( "displacement", "displacement" ) ), IECoreScene.ShaderNetwork.Parameter() )
 
+	def testConvertMaterialXVectorDisplacement( self ) :
+
+		# MaterialX's vector is along (dPdu, dPdv, N). It goes through a
+		# `PxrDispTransform` in tangent space, whose ZBrush type has x and y the
+		# other way.
+
+		for connected in ( False, True ) :
+
+			vector = imath.V3f( 0.1, 0.2, 0.3 )
+			shaders = { "displacement" : IECoreScene.Shader( "ND_displacement_vector3", "displacement", { "scale" : 0.5 } ) }
+			connections = []
+			if connected :
+				shaders["constant"] = IECoreScene.Shader( "ND_constant_vector3", "shader", { "value" : vector } )
+				connections.append( ( ( "constant", "out" ), ( "displacement", "displacement" ) ) )
+			else :
+				shaders["displacement"].parameters["displacement"] = IECore.V3fData( vector )
+
+			network = IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = "displacement" )
+			IECoreRenderMan.ShaderNetworkAlgo.convertUSDShaders( network )
+
+			displace = network.getShader( "displacement" )
+			self.assertEqual( displace.name, "PxrDisplace" )
+			self.assertEqual( displace.parameters["dispAmount"].value, 0.5 )
+			self.assertNotIn( "displacement", displace.parameters )
+
+			transformInput = network.input( ( "displacement", "dispVector" ) )
+			self.assertEqual( transformInput.name, "resultXYZ" )
+			transform = network.getShader( transformInput.shader )
+			self.assertEqual( transform.name, "PxrDispTransform" )
+			self.assertEqual( transform.parameters["dispType"].value, 4 ) # ZBrush Vector
+			self.assertEqual( transform.parameters["vectorSpace"].value, 3 ) # Tangent
+			self.assertEqual( transform.parameters["dispRemapMode"].value, 1 ) # None
+
+			if connected :
+				signInput = network.input( ( transformInput.shader, "dispVector" ) )
+				sign = network.getShader( signInput.shader )
+				self.assertEqual( sign.name, "ND_multiply_vector3" )
+				self.assertEqual( sign.parameters["in2"].value, imath.V3f( -1, -1, 1 ) )
+				self.assertEqual( network.input( ( signInput.shader, "in1" ) ), ( "constant", "out" ) )
+			else :
+				self.assertEqual( transform.parameters["dispVector"].value, imath.V3f( -0.1, -0.2, 0.3 ) )
+				self.assertFalse( network.input( ( transformInput.shader, "dispVector" ) ) )
+
 	def testConvertTextureColorSpace( self ) :
 
 		# `PxrTexture` returns texels as stored, so sRGB textures must be linearized.

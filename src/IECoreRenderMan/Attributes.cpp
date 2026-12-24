@@ -321,6 +321,37 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, MaterialCache 
 		m_displacement = materialCache->getDisplacement( displacement, displacementName, attributes );
 	}
 
+	// Face set displacements, loaded from USD GeomSubsets as `<displacementAttribute>:geomSubset:<faceSetName>`.
+	// As for the main displacement, the first matching name in `g_displacementAttributeNames` wins.
+	std::map<std::string, std::pair<size_t, std::pair<InternedString, const ShaderNetwork *>>> faceSetDisplacements;
+	if( !volume )
+	{
+		for( const auto &[name, value] : attributes->members() )
+		{
+			const size_t pos = name.string().find( ":geomSubset:" );
+			if( pos == std::string::npos )
+			{
+				continue;
+			}
+			auto shaderNetwork = runTimeCast<const ShaderNetwork>( value.get() );
+			const auto displacementIt = std::find( g_displacementAttributeNames.begin(), g_displacementAttributeNames.end(), InternedString( name.string().substr( 0, pos ) ) );
+			if( !shaderNetwork || displacementIt == g_displacementAttributeNames.end() )
+			{
+				continue;
+			}
+			const size_t priority = displacementIt - g_displacementAttributeNames.begin();
+			auto [it, inserted] = faceSetDisplacements.try_emplace( name.string().substr( pos + 12 ), priority, std::make_pair( name, shaderNetwork ) );
+			if( !inserted && priority < it->second.first )
+			{
+				it->second = { priority, { name, shaderNetwork } };
+			}
+		}
+		for( const auto &[faceSetName, faceSetDisplacement] : faceSetDisplacements )
+		{
+			m_faceSetDisplacements[faceSetName] = materialCache->getDisplacement( faceSetDisplacement.second.second, faceSetDisplacement.second.first, attributes );
+		}
+	}
+
 	m_lightShader = shaderNetworkAttribute( attributes->members(), g_lightAttributeNames ).second;
 	if( m_lightShader && isPxrMeshLight( m_lightShader.get() ) )
 	{
@@ -347,6 +378,11 @@ Attributes::Attributes( const IECore::CompoundObject *attributes, MaterialCache 
 		if( displacement )
 		{
 			displacement->hash( *m_prototypeHash );
+		}
+		for( const auto &[faceSetName, faceSetDisplacement] : faceSetDisplacements )
+		{
+			m_prototypeHash->append( faceSetName );
+			faceSetDisplacement.second.second->hash( *m_prototypeHash );
 		}
 	}
 
@@ -471,6 +507,12 @@ const RtParamList &Attributes::lightInstanceAttributes() const
 const Material *Attributes::material() const
 {
 	return m_material.get();
+}
+
+const Displacement *Attributes::faceSetDisplacement( const std::string &faceSetName ) const
+{
+	auto it = m_faceSetDisplacements.find( faceSetName );
+	return it != m_faceSetDisplacements.end() ? it->second.get() : m_displacement.get();
 }
 
 const Material *Attributes::faceSetMaterial( const std::string &faceSetName ) const

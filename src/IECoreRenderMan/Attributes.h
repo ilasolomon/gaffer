@@ -76,6 +76,11 @@ class Attributes : public IECoreScenePreview::Renderer::AttributesInterface
 		/// if the face set has no material of its own.
 		const Material *faceSetMaterial( const std::string &faceSetName ) const;
 		const Displacement *displacement() const { return m_displacement.get(); }
+		/// Displacement for the faces of a mesh in the material binding face
+		/// set called `faceSetName`, loaded from USD GeomSubsets as
+		/// `<displacementAttribute>:geomSubset:<faceSetName>`. Returns
+		/// `displacement()` if the face set has no displacement of its own.
+		const Displacement *faceSetDisplacement( const std::string &faceSetName ) const;
 
 		const IECoreScene::ShaderNetwork *lightShader() const;
 		/// Material to be assigned to lights. RenderMan uses this to
@@ -97,6 +102,7 @@ class Attributes : public IECoreScenePreview::Renderer::AttributesInterface
 		ConstMaterialPtr m_material;
 		std::map<std::string, ConstMaterialPtr> m_faceSetMaterials;
 		ConstDisplacementPtr m_displacement;
+		std::map<std::string, ConstDisplacementPtr> m_faceSetDisplacements;
 		IECoreScene::ConstShaderNetworkPtr m_lightShader;
 		ConstMaterialPtr m_lightMaterial;
 		IECoreScene::ConstShaderNetworkPtr m_lightFilter;
