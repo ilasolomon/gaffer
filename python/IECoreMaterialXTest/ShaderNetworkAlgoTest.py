@@ -34,7 +34,10 @@
 #
 ##########################################################################
 
+import pathlib
 import unittest
+
+import imath
 
 import IECore
 import IECoreScene
@@ -289,6 +292,74 @@ class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
 		)
 		IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "cycles", True, True )
 		self.assertEqual( network.getOutput(), IECoreScene.ShaderNetwork.Parameter( "surface", "out" ) )
+
+	def testCyclesMultiScatterGGX( self ) :
+
+		# Cycles' microfacet closures only compensate the energy of multiple
+		# scattering with its `multi_ggx` distribution, so MaterialX shaders
+		# calling them are compiled a second time for Cycles, asking for it in
+		# place of the `ggx` the MaterialX graphs keep.
+
+		def network() :
+
+			return IECoreScene.ShaderNetwork(
+				shaders = {
+					"surface" : IECoreScene.Shader( "ND_surface", "surface" ),
+					"mix" : IECoreScene.Shader( "ND_mix_bsdf", "shader", { "mix" : 0.5 } ),
+					"conductor" : IECoreScene.Shader( "ND_conductor_bsdf", "shader", { "distribution" : "ggx" } ),
+					"layer" : IECoreScene.Shader( "ND_layer_bsdf", "shader" ),
+					"dielectric" : IECoreScene.Shader( "ND_dielectric_bsdf", "shader" ),
+					"schlick" : IECoreScene.Shader( "ND_generalized_schlick_bsdf", "shader" ),
+					"diffuse" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "shader" ),
+					"colour" : IECoreScene.Shader( "ND_constant_color3", "shader", { "value" : imath.Color3f( 1, 0.5, 0 ) } ),
+					"standard" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ),
+				},
+				connections = [
+					( ( "colour", "out" ), ( "diffuse", "color" ) ),
+					( ( "dielectric", "out" ), ( "layer", "top" ) ),
+					( ( "schlick", "out" ), ( "layer", "base" ) ),
+					( ( "conductor", "out" ), ( "mix", "fg" ) ),
+					( ( "layer", "out" ), ( "mix", "bg" ) ),
+					( ( "mix", "out" ), ( "surface", "bsdf" ) ),
+					( ( "colour", "out" ), ( "standard", "base_color" ) ),
+				],
+				output = ( "surface", "out" ),
+			)
+
+		def code( shader ) :
+
+			with open( shader.name + ".oso", encoding = "utf-8" ) as f :
+				return f.read()
+
+		cycles = network()
+		with IECore.CapturingMessageHandler() as mh :
+			IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( cycles, "cycles", True, True )
+		self.assertEqual( [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+
+		for handle in ( "conductor", "dielectric", "schlick", "standard" ) :
+			with self.subTest( handle = handle ) :
+				shader = cycles.getShader( handle )
+				self.assertIn( "_cycles_", pathlib.Path( shader.name ).name )
+				self.assertIn( '"multi_ggx"', code( shader ) )
+				# The parameter is still MaterialX's.
+				self.assertIn( "distribution", [ p for p in code( shader ).split() ] )
+
+		# Shaders without microfacet closures are shared with the other renderers.
+		for handle in ( "surface", "mix", "layer", "diffuse", "colour" ) :
+			with self.subTest( handle = handle ) :
+				self.assertNotIn( "_cycles_", cycles.getShader( handle ).name )
+
+		# The parameter value is passed as it is : the shader maps it.
+		self.assertEqual( cycles.getShader( "conductor" ).parameters["distribution"].value, "ggx" )
+
+		# Other renderers are unaffected.
+		for renderer in ( "arnold", "renderman" ) :
+			with self.subTest( renderer = renderer ) :
+				other = network()
+				IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( other, renderer, True, True )
+				for handle in ( "conductor", "dielectric", "schlick", "standard" ) :
+					self.assertNotIn( "_cycles_", other.getShader( handle ).name )
+					self.assertNotIn( '"multi_ggx"', code( other.getShader( handle ) ) )
 
 	def testMistypedOutputNames( self ) :
 

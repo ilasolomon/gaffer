@@ -322,6 +322,87 @@ fs::path arnoldShaderCacheGetter( const std::string &shaderName, size_t &cost )
 
 ShaderSearchPathCache g_arnoldShaderCache( arnoldShaderCacheGetter, 10000 );
 
+// Cycles
+// ======
+//
+// Cycles' OSL microfacet closures (`conductor_bsdf()`, `dielectric_bsdf()`,
+// `generalized_schlick_bsdf()`) lose the energy of multiple scattering with the
+// `ggx` distribution MaterialX asks for, and only compensate it with Cycles'
+// own `multi_ggx` : at roughness 0.5, a gold conductor was 0.7 of MoonRay,
+// RenderMan and Arnold, which compensate it, as MaterialX's GLSL reference
+// does. So shaders with closure outputs are compiled a second time for Cycles,
+// with calls to those closures going through functions that ask for
+// `multi_ggx` instead. The MaterialX graphs keep `ggx`. MaterialX always passes
+// the thin film as the same two keyword arguments.
+const std::string g_cyclesCompatibilityCode = R"(
+string __gafferDistribution( string distribution )
+{
+	return distribution == "ggx" ? "multi_ggx" : distribution;
+}
+closure color __gafferConductorBSDF( normal N, vector U, float roughness_x, float roughness_y, color ior, color extinction, string distribution )
+{
+	return conductor_bsdf( N, U, roughness_x, roughness_y, ior, extinction, __gafferDistribution( distribution ) );
+}
+closure color __gafferConductorBSDF( normal N, vector U, float roughness_x, float roughness_y, color ior, color extinction, string distribution, string label1, float value1, string label2, float value2 )
+{
+	return conductor_bsdf( N, U, roughness_x, roughness_y, ior, extinction, __gafferDistribution( distribution ), "thinfilm_thickness", value1, "thinfilm_ior", value2 );
+}
+closure color __gafferDielectricBSDF( normal N, vector U, color reflection_tint, color transmission_tint, float roughness_x, float roughness_y, float ior, string distribution )
+{
+	return dielectric_bsdf( N, U, reflection_tint, transmission_tint, roughness_x, roughness_y, ior, __gafferDistribution( distribution ) );
+}
+closure color __gafferDielectricBSDF( normal N, vector U, color reflection_tint, color transmission_tint, float roughness_x, float roughness_y, float ior, string distribution, string label1, float value1, string label2, float value2 )
+{
+	return dielectric_bsdf( N, U, reflection_tint, transmission_tint, roughness_x, roughness_y, ior, __gafferDistribution( distribution ), "thinfilm_thickness", value1, "thinfilm_ior", value2 );
+}
+closure color __gafferGeneralizedSchlickBSDF( normal N, vector U, color reflection_tint, color transmission_tint, float roughness_x, float roughness_y, color f0, color f90, float exponent, string distribution )
+{
+	return generalized_schlick_bsdf( N, U, reflection_tint, transmission_tint, roughness_x, roughness_y, f0, f90, exponent, __gafferDistribution( distribution ) );
+}
+closure color __gafferGeneralizedSchlickBSDF( normal N, vector U, color reflection_tint, color transmission_tint, float roughness_x, float roughness_y, color f0, color f90, float exponent, string distribution, string label1, float value1, string label2, float value2 )
+{
+	return generalized_schlick_bsdf( N, U, reflection_tint, transmission_tint, roughness_x, roughness_y, f0, f90, exponent, __gafferDistribution( distribution ), "thinfilm_thickness", value1, "thinfilm_ior", value2 );
+}
+)";
+
+const boost::regex g_dielectricBSDFCall( R"(\bdielectric_bsdf\s*\()" );
+const boost::regex g_generalizedSchlickBSDFCall( R"(\bgeneralized_schlick_bsdf\s*\()" );
+
+fs::path cyclesShaderCacheGetter( const std::string &shaderName, size_t &cost )
+{
+	cost = 1;
+	try
+	{
+		const std::string source = IECoreMaterialX::ShaderNetworkAlgo::convertToOSL( fmt::format( "__mtlx/__{}", shaderName ), shaderName );
+		if( source.empty() )
+		{
+			return {};
+		}
+		std::string cyclesSource = boost::regex_replace( source, g_conductorBSDFCall, "__gafferConductorBSDF(" );
+		cyclesSource = boost::regex_replace( cyclesSource, g_dielectricBSDFCall, "__gafferDielectricBSDF(" );
+		cyclesSource = boost::regex_replace( cyclesSource, g_generalizedSchlickBSDFCall, "__gafferGeneralizedSchlickBSDF(" );
+		if( cyclesSource == source )
+		{
+			// No microfacet closures : the shared shader does.
+			return {};
+		}
+		cyclesSource = g_cyclesCompatibilityCode + cyclesSource;
+		IECore::MurmurHash h;
+		h.append( cyclesSource );
+		return IECoreMaterialX::CompileAlgo::compile( fmt::format( "{}_cycles_{}", shaderName, h.toString().substr( 0, 12 ) ), cyclesSource );
+	}
+	catch( const std::exception &e )
+	{
+		msg(
+			Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo",
+			fmt::format( "Couldn't compile MaterialX shader \"{}\" for Cycles : {}", shaderName, e.what() )
+		);
+		return {};
+	}
+}
+
+ShaderSearchPathCache g_cyclesShaderCache( cyclesShaderCacheGetter, 10000 );
+
 bool hasClosureOutput( const OSL::OSLQuery &query )
 {
 	for( size_t i = 0; i < query.nparams(); ++i )
@@ -1223,6 +1304,17 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 			{
 				path = arnoldPath;
 				query = std::move( arnoldQuery );
+			}
+		}
+
+		if( renderer == g_cyclesRendererName && hasClosureOutput( *query ) )
+		{
+			const fs::path cyclesPath = g_cyclesShaderCache.get( shaderName );
+			auto cyclesQuery = std::make_unique<OSL::OSLQuery>();
+			if( !cyclesPath.empty() && cyclesQuery->open( fs::path( cyclesPath ).replace_extension().generic_string() ) )
+			{
+				path = cyclesPath;
+				query = std::move( cyclesQuery );
 			}
 		}
 
