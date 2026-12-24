@@ -4,14 +4,14 @@
 
 <sub>
 The <a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">asset repository</a>'s own overview
-image staged again in Gaffer `main` and rendered with the same scene, lights and camera in OpenMoonRay 2026.51 (through
-this branch's [MoonRay backend](#moonray-backend)) and Cycles 5.1 (top),
+image staged again in Gaffer <code>main</code> and rendered with the same scene, lights and camera in OpenMoonRay 2026.51 (through
+this branch's <a href="#moonray-backend">MoonRay backend</a>) and Cycles 5.1 (top),
 RenderMan 27.3 and Arnold 7.5 (bottom). The assets keep the standard MaterialX shading graphs that come with them; the
-white cyclorama is a Gaffer mesh with a matte MaterialX `standard_surface`. Lit by three USD rect lights and Gaffer's
+white cyclorama is a Gaffer mesh with a matte MaterialX <code>standard_surface</code>. Lit by three USD rect lights and Gaffer's
 studio HDRI as a dim fill; a 97 mm lens at f/5.6 focused on the lion's face. 1920×1080 (shown at 1280×721) on an Intel
 i9-14900HX (32 threads), at equal noise : MoonRay 64 samples, Cycles 448, RenderMan 234 (fixed, no adaptive sampling),
 Arnold AA 8, each measured from two renders with different seeds at 960×540 (display noise 2.0 to 2.03 code values out
-of 255, `checks/noise_measure.py`). RenderMan's diffuse depth is set to 2, as Arnold's and MoonRay's defaults
+of 255, <code>checks/noise_measure.py</code>). RenderMan's diffuse depth is set to 2, as Arnold's and MoonRay's defaults
 (RenderMan's own default is 1, which loses about 5 % here, where most of the light bounces off the backdrop; Cycles'
 default is 4). Average brightness of the frame against Cycles : MoonRay 0.98, RenderMan 0.99, Arnold 1.00. The times in the images are the wall time of
 Gaffer's render task, with the texture caches already made, one render at a time, each started with the CPU at 45 °C;
@@ -19,7 +19,7 @@ the clock in brackets is the average over the render. On this laptop the clock f
 heats, and times vary by up to 2 times with it, so the ranking is firmer than the ratios : scaled to the same clock,
 Cycles takes about 1.2 times as long as MoonRay, RenderMan 1.8 times and Arnold 1.9 times. Shown through Gaffer's default display transform (ACES 1.0 -
 SDR Video from ACEScg), as in the Viewer. Arnold renders with a watermark because it has no licence here. Made by
-`checks/teapotlion_overview.py`. The asset credits are under the next images.
+<code>checks/teapotlion_overview.py</code>. The asset credits are under the next images.
 </sub>
 
 ![The MaterialX Teapot and Lion rendered in Cycles](resources/readme/teapotlion_cycles.jpg)
@@ -29,18 +29,18 @@ SDR Video from ACEScg), as in the Viewer. Arnold renders with a watermark becaus
 
 <sub>
 The MaterialX Teapot and Lion, rendered from top to bottom in Cycles 5.1, RenderMan 27.3 and Arnold 7.5 on
-[`materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/archive/materialx-1.7.8.0), and in OpenMoonRay 2026.29
-(vectorized CPU mode) on [`gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/archive/gaffer_moonray) (both now archived
-as tags), the branches this one continues on Gaffer `main`. Every surface is shaded by the standard MaterialX shading graphs that come with the assets,
+<a href="https://github.com/ilasolomon/gaffer/tree/archive/materialx-1.7.8.0"><code>materialx-1.7.8.0</code></a>, and in OpenMoonRay 2026.29
+(vectorized CPU mode) on <a href="https://github.com/ilasolomon/gaffer/tree/archive/gaffer_moonray"><code>gaffer_moonray</code></a> (both now archived
+as tags), the branches this one continues on Gaffer <code>main</code>. Every surface is shaded by the standard MaterialX shading graphs that come with the assets,
 read from their USD files as they are : no renderer-specific materials and no changes to the graphs. Lit by
-Gaffer's studio HDRI only (`resources/hdri/studio.exr`, also the background), 1280×640, on an Intel i9-14900HX
+Gaffer's studio HDRI only (<code>resources/hdri/studio.exr</code>, also the background), 1280×640, on an Intel i9-14900HX
 (32 threads). The sampling of each renderer is set so that the three images have about the same noise on the
 assets (measured from two renders with different seeds, on the sRGB image) : Cycles 192 samples and RenderMan 180
 samples, both without adaptive sampling, Arnold AA 8 with its other samples at their defaults, and MoonRay 64 samples
 (pixel samples 8, uniform sampling; a noise of 4.00 against Arnold's 3.80 : MoonRay's uniform sampling goes in squares,
 and 81 samples give 3.61). The render times in
 each image are the wall time of Gaffer's render task, from scene translation to the written image, with each renderer's
-texture cache already made (RenderMan's `txmake` textures, Arnold's and MoonRay's `.tx` files). About 10 s of that is start-up in
+texture cache already made (RenderMan's <code>txmake</code> textures, Arnold's and MoonRay's <code>.tx</code> files). About 10 s of that is start-up in
 Cycles and RenderMan, 20 s in Arnold (a render at 1 sample). Arnold renders
 with a watermark because it has no licence here. The background is the low-resolution HDRI
 (1000×500) seen directly: Cycles and Arnold smooth it, RenderMan and OpenMoonRay show it as blocks. In MoonRay the gold of the lion is more yellow than in the other three.
@@ -49,6 +49,7 @@ MaterialX Teapot and Lion Copyright 2026 NVIDIA Corporation. All rights reserved
 <a href="https://github.com/DigitalProductionExampleLibrary/MaterialXTeapotLion">Digital Production Example Library</a>,
 under the ASWF Digital Assets License v1.1. The Teapot was authored by Davide Di Giannantonio Potente and Andrea Weidlich,
 the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies no endorsement by NVIDIA.
+</sub>
 
 > [!NOTE]
 > **This is a personal project and highly experimental, use at your own risk.**
