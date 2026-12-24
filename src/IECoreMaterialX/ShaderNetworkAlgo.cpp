@@ -501,31 +501,43 @@ void remapOutputConnections( ShaderNetwork *network, InternedString handle, Inte
 	}
 }
 
-std::vector<InternedString> getMtlxNodeParameterNames( const std::string &mxNodeName )
-{
-	mx::FileSearchPath searchPath = mx::FileSearchPath( getenv( "PXR_MTLX_STDLIB_SEARCH_PATHS" ) );
-	mx::FilePathVec libraryFolders = { "libraries" };
+using InputNamesMap = std::unordered_map<std::string, vector<InternedString>>;
 
-	mx::DocumentPtr mxDoc = mx::createDocument();
-	mx::loadLibraries( libraryFolders, searchPath, mxDoc );
-	for( const mx::NodeDefPtr& nodeDef : mxDoc->getNodeDefs() )
-	{
-		if( nodeDef->getName() == mxNodeName )
+// Maps the names of all MaterialX node definitions to the names of their inputs.
+// Loading the libraries takes tens of milliseconds, so it is done once rather
+// than for every node converted.
+const InputNamesMap &nodeDefInputNames()
+{
+	static const InputNamesMap g_inputNames = [] {
+		InputNamesMap result;
+		mx::FileSearchPath searchPath = mx::FileSearchPath( getenv( "PXR_MTLX_STDLIB_SEARCH_PATHS" ) );
+		mx::DocumentPtr mxDoc = mx::createDocument();
+		mx::loadLibraries( { "libraries" }, searchPath, mxDoc );
+		for( const mx::NodeDefPtr &nodeDef : mxDoc->getNodeDefs() )
 		{
-			vector<mx::InputPtr> mxNodeInputs = nodeDef->getActiveInputs();
-			std::vector<InternedString> inputs;
-			inputs.reserve( mxNodeInputs.size() );
-			for( const mx::InputPtr& input : mxNodeInputs )
+			vector<InternedString> &inputs = result[nodeDef->getName()];
+			for( const mx::InputPtr &input : nodeDef->getActiveInputs() )
 			{
 				inputs.push_back( input->getName() );
 			}
-			return inputs;
 		}
+		return result;
+	}();
+	return g_inputNames;
+}
+
+const std::vector<InternedString> &getMtlxNodeParameterNames( const std::string &mxNodeName )
+{
+	const InputNamesMap &inputNames = nodeDefInputNames();
+	const auto it = inputNames.find( mxNodeName );
+	if( it != inputNames.end() )
+	{
+		return it->second;
 	}
 
 	msg( Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo", fmt::format( "Node definition '{}' not found in MaterialX Library.", mxNodeName ) );
-	std::vector<InternedString> empty;
-	return empty;
+	static const std::vector<InternedString> g_empty;
+	return g_empty;
 }
 
 using UV0InputMap = std::unordered_map<std::string, vector<InternedString>>;
@@ -1200,7 +1212,7 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 		ParamMap paramMap;
 		ParamMap outParamMap;
 		StructParamMap structParamMap;
-		vector<InternedString> paramNames = getMtlxNodeParameterNames( shaderName );
+		const vector<InternedString> &paramNames = getMtlxNodeParameterNames( shaderName );
 
 		for( const auto &namedParameter : paramNames )
 		{
