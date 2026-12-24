@@ -46,6 +46,8 @@
 #include "boost/algorithm/string/replace.hpp"
 #include "boost/filesystem.hpp"
 
+#include <mutex>
+
 using namespace std;
 using namespace IECore;
 using namespace OSL;
@@ -134,7 +136,13 @@ std::filesystem::path CompileAlgo::compile( const std::string &shaderName, const
 	}
 	f.close();
 
-	// Compile.
+	// Compile. OSL's compiler keeps global state (its parser and the compiler
+	// being run), so compiling on two threads at once corrupts memory (crashes,
+	// or `std::bad_alloc`, when Cycles compiled several MaterialX closure shaders
+	// for a scene). One compilation at a time.
+
+	static std::mutex g_compileMutex;
+	std::lock_guard<std::mutex> compileLock( g_compileMutex );
 
 	IECoreMaterialX::Private::CapturingErrorHandler errorHandler;
 	OSLCompiler compiler( &errorHandler );
