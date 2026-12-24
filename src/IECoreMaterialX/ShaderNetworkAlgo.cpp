@@ -570,8 +570,14 @@ const UV0InputMap &uv0Inputs()
 // `displacementshader` and `volumeshader` nodes after their type, eg. `outputs:surface`,
 // where the MaterialX node definitions and the OSL shaders generated from them use `out`.
 // When the network output or an output connection names an output that the OSL shader
-// doesn't have, and the shader has just one output, we use that output instead.
-void remapUnknownOutputs( ShaderNetwork *network, const InternedString &handle, const OSL::OSLQuery &query )
+// doesn't have, and the shader has just one output, we use that output instead, but
+// only for those names and the USD names `remapOutputParameterName()` knows. Other
+// names are mistakes in the network : they are reported and left as they are, rather
+// than being connected to whatever the only output is.
+// Defined below.
+const std::unordered_map<string, std::unordered_map<string, string>> &nodeDefOutputTypes();
+
+void remapUnknownOutputs( ShaderNetwork *network, const InternedString &handle, const InternedString &shaderName, const string &nodeDefName, const OSL::OSLQuery &query )
 {
 	InternedString onlyOutput;
 	size_t numOutputs = 0;
@@ -593,18 +599,58 @@ void remapUnknownOutputs( ShaderNetwork *network, const InternedString &handle, 
 		return !name.string().empty() && name.string().find( '.' ) == string::npos && !query.getparam( name.string() );
 	};
 
+	// The MaterialX type of the only output, eg. `surfaceshader`.
+	string outputType;
+	const auto &outputTypes = nodeDefOutputTypes();
+	const auto typesIt = outputTypes.find( nodeDefName );
+	if( typesIt != outputTypes.end() && typesIt->second.size() == 1 )
+	{
+		outputType = typesIt->second.begin()->second;
+	}
+
+	auto isKnownAlias = [&] ( const InternedString &name ) {
+		return
+			remapOutputParameterName( name, shaderName ) == onlyOutput ||
+			( !outputType.empty() && name.string() + "shader" == outputType )
+		;
+	};
+
 	ShaderNetwork::Parameter output = network->getOutput();
 	if( output.shader == handle && isUnknown( output.name ) )
 	{
-		network->setOutput( { handle, onlyOutput } );
+		if( isKnownAlias( output.name ) )
+		{
+			network->setOutput( { handle, onlyOutput } );
+		}
+		else
+		{
+			msg(
+				Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo",
+				fmt::format( "Shader \"{}\" has no output \"{}\" for the network output. The network output is left as it is.", handle.string(), output.name.string() )
+			);
+		}
 	}
 
 	vector<ShaderNetwork::Connection> connections;
 	for( const auto &c : network->outputConnections( handle ) )
 	{
-		if( isUnknown( c.source.name ) )
+		if( !isUnknown( c.source.name ) )
+		{
+			continue;
+		}
+		if( isKnownAlias( c.source.name ) )
 		{
 			connections.push_back( c );
+		}
+		else
+		{
+			msg(
+				Msg::Warning, "IECoreMaterialX::ShaderNetworkAlgo",
+				fmt::format(
+					"Shader \"{}\" has no output \"{}\" for its connection to \"{}.{}\". The connection is left as it is.",
+					handle.string(), c.source.name.string(), c.destination.shader.string(), c.destination.name.string()
+				)
+			);
 		}
 	}
 	for( const auto &c : connections )
@@ -1180,7 +1226,7 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 			}
 		}
 
-		remapUnknownOutputs( network, handle, *query );
+		remapUnknownOutputs( network, handle, shader->getName(), shaderName, *query );
 		candidates[handle] = { shaderName, path, std::move( query ) };
 	}
 

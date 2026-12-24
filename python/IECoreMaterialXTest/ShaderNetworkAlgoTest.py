@@ -290,5 +290,49 @@ class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
 		IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, "cycles", True, True )
 		self.assertEqual( network.getOutput(), IECoreScene.ShaderNetwork.Parameter( "surface", "out" ) )
 
+	def testMistypedOutputNames( self ) :
+
+		# Only the UsdMtlx names (and USD's own, like `result`) are mapped to a
+		# shader's only output. Other names are mistakes, which are reported
+		# rather than connected to whatever the only output is.
+
+		for renderer in ( "cycles", "arnold", "renderman" ) :
+			with self.subTest( renderer = renderer ) :
+
+				network = IECoreScene.ShaderNetwork(
+					shaders = {
+						"constant" : IECoreScene.Shader( "ND_constant_color3", "shader" ),
+						"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ),
+					},
+					connections = [ ( ( "constant", "outt" ), ( "surface", "base_color" ) ) ],
+					output = ( "surface", "outt" ),
+				)
+				with IECore.CapturingMessageHandler() as mh :
+					IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, renderer, True, True )
+
+				self.assertEqual( network.getOutput(), IECoreScene.ShaderNetwork.Parameter( "surface", "outt" ) )
+				self.assertEqual( network.input( ( "surface", "base_color" ) ), IECoreScene.ShaderNetwork.Parameter( "constant", "outt" ) )
+				self.assertEqual(
+					sorted( m.message for m in mh.messages if m.level == IECore.Msg.Level.Warning ),
+					[
+						'Shader "constant" has no output "outt" for its connection to "surface.base_color". The connection is left as it is.',
+						'Shader "surface" has no output "outt" for the network output. The network output is left as it is.',
+					]
+				)
+
+				# A type name that isn't the output's type is a mistake too.
+				network = IECoreScene.ShaderNetwork(
+					shaders = {
+						"constant" : IECoreScene.Shader( "ND_constant_color3", "shader" ),
+						"surface" : IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface" ),
+					},
+					connections = [ ( ( "constant", "surface" ), ( "surface", "base_color" ) ) ],
+					output = ( "surface", "out" ),
+				)
+				with IECore.CapturingMessageHandler() as mh :
+					IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( network, renderer, True, True )
+				self.assertEqual( network.input( ( "surface", "base_color" ) ), IECoreScene.ShaderNetwork.Parameter( "constant", "surface" ) )
+				self.assertEqual( len( [ m for m in mh.messages if m.level == IECore.Msg.Level.Warning ] ), 1 )
+
 if __name__ == "__main__":
 	unittest.main()
