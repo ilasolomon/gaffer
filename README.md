@@ -61,6 +61,9 @@ the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies 
 > [`archive/materialx-1.7.8.0`](https://github.com/ilasolomon/gaffer/tree/archive/materialx-1.7.8.0) and
 > [`archive/gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/archive/gaffer_moonray).
 > See [About this branch](#about-this-branch) below.
+>
+> **To build it**, with MoonRay, follow [Building Gaffer[X]](contrib/gafferx/README.md) : step by step
+> instructions and scripts, from a fresh Linux machine to a running build.
 
 ## About this branch ##
 
@@ -741,7 +744,8 @@ scene and in exported USD; the translation happens only inside the backend.
 - **The client kit**, built against Gaffer's dependency bundle and installed in one directory, passed to
   SCons as `MOONRAY_ROOT`. Without `MOONRAY_ROOT`, the MoonRay modules are skipped. Building it needs a few patches to OpenMoonRay (a `<functional>` include in
   scene_rdl2, `Boost::headers` links in arras4_core), and its libraries installed to `lib`
-  (`CMAKE_INSTALL_LIBDIR=lib`; Rocky Linux defaults to `lib64`). The build scripts aren't published yet.
+  (`CMAKE_INSTALL_LIBDIR=lib`; Rocky Linux defaults to `lib64`). [`contrib/gafferx/buildMoonRayClient.sh`](contrib/gafferx/buildMoonRayClient.sh)
+  builds it (see [Building Gaffer[X]](contrib/gafferx/README.md)).
 - **A MoonRay build** with `BUILD_MATERIALX_SHADERS=ON`. The backend relies on fixes to OpenMoonRay that
   are on the [`gaffer_moonray-2026.51`](https://github.com/ilasolomon/openmoonray/tree/gaffer_moonray-2026.51)
   branch of the personal fork [ilasolomon/openmoonray](https://github.com/ilasolomon/openmoonray) and the branches of
@@ -854,6 +858,10 @@ Gaffer is officially supported and tested on **Linux** (RHEL/Rocky/AlmaLinux 9) 
 
 
 ## Building ##
+
+> [!NOTE]
+> The instructions below are upstream Gaffer's. To build this branch (Gaffer[X], with MaterialX and MoonRay), follow
+> [Building Gaffer[X]](contrib/gafferx/README.md) instead.
 
 [![CI](https://github.com/GafferHQ/gaffer/workflows/CI/badge.svg)](https://github.com/GafferHQ/gaffer/actions?query=workflow%3ACI)
 

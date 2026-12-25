@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026, Gaffer[X] contributors. BSD 3-clause licence (see LICENSE in the Gaffer source).
+#
+# Runs the Gaffer[X] build ($GAFFERX_BUILD/bin/gaffer) with the renderers set up : RenderMan (RMANTREE),
+# Arnold (ARNOLD_ROOT) and MoonRay (the install from buildMoonRay.sh, run through moonray.sh).
+# Any arguments go to gaffer, eg : gafferx gui file.gfr, gafferx test GafferMoonRayTest
+here=$( dirname "$( readlink -f "$0" )" )
+source "$here/../config.sh"
+
+if [ -n "$RENDERMAN_ROOT" ] ; then
+	export RMANTREE=${RMANTREE:-$RENDERMAN_ROOT}
+fi
+if [ -n "$ARNOLD_ROOT" ] ; then
+	export ARNOLD_ROOT
+fi
+if [ -f "$GAFFERX_MOONRAY_INSTALL/scripts/setup.sh" ] ; then
+	export MOONRAY_SETUP=${MOONRAY_SETUP:-$GAFFERX_MOONRAY_INSTALL/scripts/setup.sh}
+	export GAFFERMOONRAY_MOONRAY=${GAFFERMOONRAY_MOONRAY:-$here/moonray.sh}
+	export GAFFERMOONRAY_MOONRAY_GUI=${GAFFERMOONRAY_MOONRAY_GUI:-$here/moonray_gui.sh}
+	export GAFFERMOONRAY_ARRAS_PATH=${GAFFERMOONRAY_ARRAS_PATH:-$here/arras}
+fi
+exec "$GAFFERX_BUILD/bin/gaffer" "$@"

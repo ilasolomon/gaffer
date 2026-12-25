@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026, Gaffer[X] contributors. BSD 3-clause licence (see LICENSE in the Gaffer source).
+#
+# Arras runs `execComp` from the PATH to start a computation (MoonRay's progressive renderer) for a
+# local session : for renders in Gaffer's Viewer. This one runs MoonRay's own execComp through
+# moonray.sh. Gaffer's MoonRay backend puts this folder on the PATH (GAFFERMOONRAY_ARRAS_PATH, set by gafferx).
+MOONRAY_PROGRAM=execComp exec "$( dirname "$( readlink -f "$0" )" )/../moonray.sh" "$@"
