@@ -43,30 +43,60 @@ import GafferScene
 
 # Light path expressions are in MoonRay's syntax : events R(eflection),
 # T(ransmission), V(olume), L(ight), O (emission), B(ackground), and
-# scattering D(iffuse), G(lossy), S (mirror) and s (straight).
-# Data outputs are named as MoonRay names them : `P` and `N` are in
-# camera space, `Wp` is the world position.
+# scattering D(iffuse), G(lossy), S (mirror) and s (straight). `Light_Group`
+# is a template : it collects the light reaching the camera from the lights
+# whose `moonray:label` parameter is `lightgroup`. Set the same label on a
+# group of lights (with a ShaderTweaks on their `light` shader, for instance)
+# and rename it in the LPE.
+#
+# Data outputs are named as MoonRay names them : `P`, `N` and the material
+# `normal` are in camera space, `Wp` is the world position. Material outputs
+# (`shader:`) select lobes by category : D(iffuse), G(lossy), M(irror), and by
+# side : R(eflection, diffuse included), T(ransmission). Without a selector
+# they sum all lobes, so `Color` may exceed 1. `PBR_Validity` is a diagnostic :
+# green is in DWA's physically plausible ranges, red is not.
 moonRayOutputs = [
-	( "Diffuse", "lpe C<RD>.*[LO]" ),
-	( "Diffuse_Direct", "lpe C<RD>[LO]" ),
-	( "Diffuse_Indirect", "lpe C<RD>.+[LO]" ),
-	( "Specular", "lpe C<R[GS]>.*[LO]" ),
-	( "Specular_Direct", "lpe C<R[GS]>[LO]" ),
-	( "Specular_Indirect", "lpe C<R[GS]>.+[LO]" ),
-	( "Transmission", "lpe C<T.>.*[LO]" ),
-	( "Emission", "lpe C[LO]" ),
-	( "Albedo", "color shader:albedo" ),
-	( "Normal_Camera", "normal N" ),
-	( "Position_Camera", "point P" ),
-	( "Position_World", "point Wp" ),
-	( "UV", "uv St" ),
-	( "Motion_Vector", "uv motionvec" ),
-	( "Wireframe", "float wireframe" ),
+	# Light paths
+	( "Diffuse", "diffuse", "lpe C<RD>.*[LO]" ),
+	( "Diffuse_Direct", "diffuseDirect", "lpe C<RD>[LO]" ),
+	( "Diffuse_Indirect", "diffuseIndirect", "lpe C<RD>.+[LO]" ),
+	( "Specular", "specular", "lpe C<R[GS]>.*[LO]" ),
+	( "Specular_Direct", "specularDirect", "lpe C<R[GS]>[LO]" ),
+	( "Specular_Indirect", "specularIndirect", "lpe C<R[GS]>.+[LO]" ),
+	( "Transmission", "transmission", "lpe C<T.>.*[LO]" ),
+	( "Transmission_Direct", "transmissionDirect", "lpe C<T.>[LO]" ),
+	( "Transmission_Indirect", "transmissionIndirect", "lpe C<T.>.+[LO]" ),
+	( "Emission", "emission", "lpe C[LO]" ),
+	( "Light_Group", "lightGroup", "lpe C.*<L.'lightgroup'>" ),
+	# Material
+	( "Albedo", "albedo", "color shader:albedo" ),
+	( "Color", "color", "color shader:color" ),
+	( "Diffuse_Color", "diffuseColor", "color shader:D.color" ),
+	( "Glossy_Color", "glossyColor", "color shader:G.color" ),
+	( "Transmission_Color", "transmissionColor", "color shader:T.color" ),
+	( "Roughness", "roughness", "uv shader:roughness" ),
+	( "Shading_Normal", "shadingNormal", "vector shader:normal" ),
+	( "Material_Emission", "materialEmission", "color shader:emission" ),
+	( "Fresnel_Color", "fresnelColor", "color shader:fresnel.color" ),
+	( "Subsurface_Radius", "subsurfaceRadius", "color shader:SS.radius" ),
+	( "Matte", "matte", "float shader:matte" ),
+	( "PBR_Validity", "pbrValidity", "color shader:pbr_validity" ),
+	# Geometry
+	( "Depth", "depth", "float depth" ),
+	( "Normal_Camera", "normalCamera", "normal N" ),
+	( "Normal_Geometric", "normalGeometric", "normal Ng" ),
+	( "Position_Camera", "positionCamera", "point P" ),
+	( "Position_World", "positionWorld", "point Wp" ),
+	( "UV", "uv", "uv St" ),
+	( "Motion_Vector", "motionVector", "uv motionvec" ),
+	# Render
+	( "Alpha", "alpha", "float alpha" ),
+	( "Sample_Count", "sampleCount", "float weight" ),
+	( "Heat_Map", "heatMap", "float heat_map" ),
+	( "Wireframe", "wireframe", "float wireframe" ),
 ]
 
-for label, data in moonRayOutputs :
-
-	name = "uv" if label == "UV" else label[0].lower() + label[1:].replace( "_", "" )
+for label, name, data in moonRayOutputs :
 
 	GafferScene.Outputs.registerOutput(
 		"Interactive/MoonRay/" + label,
