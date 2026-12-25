@@ -60,6 +60,10 @@ GAFFERX_MOONRAY_PROFILE GAFFERX_MOONRAY_INSTALL GAFFERX_MOONRAY_DEPS ARNOLD_ROOT
 # Call it as : gafferxEnterBox "$@"
 gafferxEnterBox() {
 	if [ -n "${GAFFERX_IN_BOX:-}" ] ; then
+		if [ ! -f /opt/rh/gcc-toolset-14/enable ] ; then
+			echo "No GCC 14 in the box $GAFFERX_BOX : run createBox.sh" >&2
+			exit 1
+		fi
 		source /opt/rh/gcc-toolset-14/enable
 		export CC=gcc CXX=g++
 		_gafferxLinkHostPaths

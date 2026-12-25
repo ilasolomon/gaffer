@@ -46,8 +46,9 @@ host (Mint 22, Ubuntu 24.04...)               Rocky 9 box (distrobox, sees $HOME
   Too many at once can run the machine out of memory : MoonRay's dependency build is the hungriest step.
 - **Disk** : about 30 GB free (MoonRay's work folder alone is 11 GB, the box with its packages a few more,
   and 3 to 4 GB more with CUDA).
-- **Time** : the MoonRay dependency build takes hours, and a first Gaffer build is the next longest step. The
-  client kit took 6 minutes on the reference machine (i9-14900HX, 12 compilers).
+- **Time** : on the reference machine (i9-14900HX, 12 compilers, CPU profile), MoonRay's dependencies took
+  38 minutes, MoonRay 16, Gaffer 8, the client kit 6 and Cortex 4 : a little over an hour in all, from a new
+  user's empty home folder. The XPU profile builds more (CUDA).
 - **Host packages** : distrobox (1.7 or newer) and podman (or docker), git, git-lfs, curl, a C compiler and
   make. On Debian, Ubuntu or Mint :
 
@@ -122,7 +123,7 @@ gaffer/contrib/gafferx/createBox.sh --gpu    # with the CUDA 12.8 toolkit and th
 
 This creates the distrobox `gafferx-rocky9` from the Rocky Linux 9 image. It installs MoonRay's build
 prerequisites (from `openmoonray/building/scripts/install-rocky9-prerequisites.sh` : GCC 14, CMake, X11 and
-OpenGL headers...), plus Inkscape (which draws Gaffer's icons) and libcurl. It runs `sudo` inside the box,
+OpenGL headers...), plus Inkscape (which draws Gaffer's icons), the GLU headers and libcurl. It runs `sudo` inside the box,
 which distrobox allows without a password.
 
 You can do the rest in one go with `gaffer/contrib/gafferx/buildAll.sh` (or `buildAll.sh --no-moonray`),
@@ -134,7 +135,7 @@ the host.
 Skip this step and step 8 to build without MoonRay.
 
 ```bash
-gaffer/contrib/gafferx/buildMoonRay.sh deps      # MoonRay's dependencies : hours
+gaffer/contrib/gafferx/buildMoonRay.sh deps      # MoonRay's dependencies : the longest MoonRay step
 gaffer/contrib/gafferx/buildMoonRay.sh moonray   # MoonRay itself, with its MaterialX shaders
 gaffer/contrib/gafferx/buildMoonRay.sh test      # renders MoonRay's smoke-test scenes
 ```
@@ -244,6 +245,10 @@ gaffer/contrib/gafferx/bin/gafferx test -threads 16 IECoreMoonRayTest GafferMoon
 gaffer/contrib/gafferx/bin/gafferx test -threads 16 IECoreRenderManTest GafferRenderManTest GafferArnoldTest
 ```
 
+On 2026-12-24 the whole guide was followed from GitHub as a new user (an empty home folder, a clean
+environment and a new box), with Arnold and RenderMan and the CPU MoonRay profile : the build and the test
+results were as below. The XPU (GPU) profile has only been built on the reference machine.
+
 Limit the threads (`-threads`) : the Cycles and RenderMan suites render many scenes at once. Results on the
 reference machine (Mint 22, i9-14900HX, 32 GB) : IECoreMaterialXTest, GafferUSDTest, GafferCyclesTest,
 IECoreMoonRayTest, GafferMoonRayTest (3 skipped), IECoreRenderManTest and GafferRenderManTest pass.
@@ -261,6 +266,8 @@ tests that upstream's CI skips too).
 
 ## Troubleshooting ##
 
+- **`git clone` stops with `curl 92 ... HTTP/2 stream ... was not closed cleanly` or `early EOF`** : the
+  connection dropped during a large download. Run the command again (remove the half-made folder first).
 - **Gaffer crashes (SIGSEGV) soon after starting, deep in `__tls_get_addr` / `_dl_update_slotinfo`** : the
   bundle's jemalloc is back (the bundle was unpacked again). Run `buildJemalloc.sh`. To check :
   `objdump -d build/gaffer/lib/libjemalloc.so.1 | grep -c __tls_get_addr` must print 0.
