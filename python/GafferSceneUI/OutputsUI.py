@@ -164,7 +164,7 @@ class OutputsPlugValueWidget( GafferUI.PlugValueWidget ) :
 
 		m = IECore.MenuDefinition()
 
-		registeredOutputs = node.registeredOutputs()
+		registeredOutputs = _menuOrder( node.registeredOutputs() )
 		for name in registeredOutputs :
 			menuPath = name
 			if not menuPath.startswith( "/" ) :
@@ -188,6 +188,28 @@ class OutputsPlugValueWidget( GafferUI.PlugValueWidget ) :
 
 		with Gaffer.UndoScope( self.getPlug().ancestor( Gaffer.ScriptNode ) ) :
 			self.getPlug().node().addOutput( name )
+
+# Orders registered output names for the add menu. Renderers register their
+# outputs when their module is imported, so registration order follows import
+# order. Within each submenu, plain entries such as `Interactive/Beauty` keep
+# their registration order and come first, followed by the submenus (one per
+# renderer) in alphabetical order. Each submenu keeps its own entries in
+# registration order. Top-level menus (`Interactive`, `Batch`) also keep
+# registration order.
+def _menuOrder( names ) :
+
+	topLevel = {}
+	for name in names :
+		topLevel.setdefault( name.strip( "/" ).split( "/" )[0], len( topLevel ) )
+
+	def key( name ) :
+		path = name.strip( "/" ).split( "/" )
+		if len( path ) <= 2 :
+			return ( topLevel[path[0]], 0, "" )
+		return ( topLevel[path[0]], 1, path[1].lower() )
+
+	# `sorted()` is stable, so entries with equal keys keep their registration order.
+	return sorted( names, key = key )
 
 # A widget for representing an individual output.
 class ChildPlugValueWidget( GafferUI.PlugValueWidget ) :
