@@ -390,10 +390,18 @@ void ShaderView::updateScene()
 		SceneCreators::const_iterator it = sc.find( prefixAndName );
 		if( it == sc.end() )
 		{
-			IECore::msg(
-				IECore::Msg::Error, "ShaderView",
-				fmt::format( "SceneCreator \"{}\" not registered", prefixAndName.second )
-			);
+			// Only an error if this type of shader can be previewed at all,
+			// with some other scene. Shaders with no scenes registered for
+			// their prefix (light filters, or renderers without a shader ball)
+			// just aren't previewed.
+			const auto prefixIt = sc.lower_bound( PrefixAndName( prefixAndName.first, "" ) );
+			if( prefixIt != sc.end() && prefixIt->first.first == prefixAndName.first )
+			{
+				IECore::msg(
+					IECore::Msg::Error, "ShaderView",
+					fmt::format( "SceneCreator \"{}\" not registered", prefixAndName.second )
+				);
+			}
 			m_scene = nullptr;
 		}
 		else
