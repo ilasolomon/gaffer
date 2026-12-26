@@ -309,17 +309,18 @@ class RendererTest( GafferTest.TestCase ) :
 			self.assertEqual( className, "RaySwitchMaterial" )
 			switch = block( prefix + "/shadowSwitch" )
 			self.assertIn( '["camera_ray_material"] = DwaBaseMaterial("{}/surface")'.format( prefix ), switch )
-			# Indirect rays see a copy whose specular lobes take no direct
-			# light : the shadow rays of the vertex before have counted it.
+			# Indirect rays see a copy whose transmission lobes take no direct
+			# light : the shadow rays of the vertex before have counted it. The
+			# light set is direct only, so the rest of the path keeps its lights.
 			for ray in ( "indirect_mirror_ray_material", "indirect_glossy_ray_material", "indirect_diffuse_ray_material" ) :
 				self.assertIn( '["{}"] = DwaBaseMaterial("{}/surfaceIndirect")'.format( ray, prefix ), switch )
 			indirect = block( prefix + "/surfaceIndirect" )
-			self.assertIn( '["specular_lightset"] = LightSet("{}/noDirectLights")'.format( prefix ), indirect )
+			self.assertIn( '["transmission_lightset"] = LightSet("{}/noDirectLights")'.format( prefix ), indirect )
 			self.assertEqual(
-				re.sub( r'\s*\["specular_lightset"\].*', "", indirect.split( "{", 1 )[1] ),
+				re.sub( r'\s*\["transmission_lightset"\].*', "", indirect.split( "{", 1 )[1] ),
 				block( prefix + "/surface" ).split( "{", 1 )[1]
 			)
-			self.assertEqual( block( prefix + "/noDirectLights" ).split( "{", 1 )[1].strip(), "" )
+			self.assertEqual( block( prefix + "/noDirectLights" ).split( "{", 1 )[1].strip(), '["direct_only"] = true,' )
 			self.assertIn( '["default_material"] = DwaBaseMaterial("{}/shadowMaterial")'.format( prefix ), switch )
 			shadow = block( prefix + "/shadowMaterial" )
 			if presence == 0.0 :
@@ -931,13 +932,13 @@ class RendererTest( GafferTest.TestCase ) :
 		for input, material in ( ( "material_A", "surface.material" ), ( "material_B", "surface.material1" ) ) :
 			self.assertRegex( layer, r'\["{}"\] = DwaBaseMaterial\("shader:[0-9a-f]+/{}Indirect"\)'.format( input, re.escape( material ) ) )
 			indirect = block( material + "Indirect" )
-			self.assertRegex( indirect, r'\["specular_lightset"\] = LightSet\("shader:[0-9a-f]+/noDirectLights"\)' )
+			self.assertRegex( indirect, r'\["transmission_lightset"\] = LightSet\("shader:[0-9a-f]+/noDirectLights"\)' )
 			self.assertEqual(
-				re.sub( r'\s*\["specular_lightset"\].*', "", indirect.split( "{", 1 )[1] ),
+				re.sub( r'\s*\["transmission_lightset"\].*', "", indirect.split( "{", 1 )[1] ),
 				block( material ).split( "{", 1 )[1]
 			)
 		# The camera's mix is left as it is.
-		self.assertNotIn( "specular_lightset", block( "surface.material" ) )
+		self.assertNotIn( "transmission_lightset", block( "surface.material" ) )
 
 	def testMaterialXSheenToFuzz( self ) :
 

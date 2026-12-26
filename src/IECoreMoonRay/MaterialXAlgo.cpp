@@ -2164,8 +2164,8 @@ class ShadowPresence
 
 // A copy of the material `handle`, and of the DwaBaseMaterials and
 // DwaLayerMaterials it blends, whose DwaBaseMaterials light their specular
-// lobes with `lightSet` only. Their other inputs are shared.
-InternedString unlitSpecularCopy( ShaderNetwork *network, const InternedString &handle, const InternedString &lightSet )
+// transmission lobes with `lightSet` only. Their other inputs are shared.
+InternedString unlitTransmissionCopy( ShaderNetwork *network, const InternedString &handle, const InternedString &lightSet )
 {
 	const Shader *shader = network->getShader( handle );
 	const bool base = shader->getName() == "DwaBaseMaterial";
@@ -2176,7 +2176,7 @@ InternedString unlitSpecularCopy( ShaderNetwork *network, const InternedString &
 	const vector<ShaderNetwork::Connection> connections( range.begin(), range.end() );
 	for( const auto &c : connections )
 	{
-		if( base && c.destination.name == "specular_lightset" )
+		if( base && c.destination.name == "transmission_lightset" )
 		{
 			continue;
 		}
@@ -2186,14 +2186,14 @@ InternedString unlitSpecularCopy( ShaderNetwork *network, const InternedString &
 			const string &sourceName = network->getShader( source.shader )->getName();
 			if( sourceName == "DwaBaseMaterial" || sourceName == "DwaLayerMaterial" )
 			{
-				source = { unlitSpecularCopy( network, source.shader, lightSet ), source.name };
+				source = { unlitTransmissionCopy( network, source.shader, lightSet ), source.name };
 			}
 		}
 		network->addConnection( { source, { copy, c.destination.name } } );
 	}
 	if( base )
 	{
-		network->addConnection( { { lightSet, InternedString() }, { copy, "specular_lightset" } } );
+		network->addConnection( { { lightSet, InternedString() }, { copy, "transmission_lightset" } } );
 	}
 	return copy;
 }
@@ -2230,18 +2230,25 @@ void addTransparentShadows( ShaderNetwork *network )
 	// MoonRay lights a surface only through the shadow rays it sends from
 	// each path vertex, not when an indirect ray reaches a light. Those rays
 	// now pass through the material, so a vertex in front of it already counts
-	// the light behind it, ignoring refraction; lighting the specular lobes
-	// again where an indirect ray hits the material counts the light twice (a
-	// dome seen through glass was twice as bright). Indirect rays get a copy
-	// whose specular lobes take no direct light. For a mix, every material it
-	// blends is copied that way : DwaLayerMaterial keeps a light set its two
-	// materials share (our MoonRay fork; MoonRay 2026.51 drops them all).
+	// the light behind it, ignoring refraction; lighting the transmission
+	// lobes again where an indirect ray hits the material counts the light
+	// twice (a dome seen through glass was twice as bright). Indirect rays get
+	// a copy whose specular transmission lobes take no direct light, through an
+	// empty light set that is `direct_only` : by default MoonRay applies a lobe's
+	// light set to the rest of the path too, which left everything seen through
+	// the glass unlit. Reflections keep their lights : the vertex before
+	// doesn't count those. For a mix, every material it blends is copied that
+	// way : DwaLayerMaterial keeps a light set its two materials share. This
+	// needs our MoonRay fork (gaffer_moonray-2026.51), which adds all three :
+	// `direct_only`, `transmission_lightset` and the shared light sets.
 	ShaderNetwork::Parameter indirectMaterial = output;
 	if( material->getName() == "DwaBaseMaterial" || material->getName() == "DwaLayerMaterial" )
 	{
 		const InternedString lightSetHandle = uniqueHandle( network, "noDirectLights" );
-		network->addShader( lightSetHandle, new Shader( "LightSet", material->getType() ) );
-		indirectMaterial = { unlitSpecularCopy( network, output.shader, lightSetHandle ), InternedString() };
+		ShaderPtr lightSet = new Shader( "LightSet", material->getType() );
+		lightSet->parameters()["direct_only"] = new BoolData( true );
+		network->addShader( lightSetHandle, std::move( lightSet ) );
+		indirectMaterial = { unlitTransmissionCopy( network, output.shader, lightSetHandle ), InternedString() };
 	}
 
 	const InternedString switchHandle = uniqueHandle( network, "shadowSwitch" );
