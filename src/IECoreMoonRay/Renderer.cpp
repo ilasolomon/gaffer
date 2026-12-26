@@ -1166,6 +1166,10 @@ struct LightEntry
 	bool removed = false;
 	// USD's `shadow:enable` : off puts the light in every geometry's ShadowSet.
 	bool castsShadows = true;
+	// The shader the light was made from, so that edits can reset the
+	// parameters an edit removes.
+	ConstShaderNetworkPtr network;
+	bool muted = false;
 };
 
 class MoonRayObject : public Renderer::ObjectInterface
@@ -1178,10 +1182,11 @@ class MoonRayObject : public Renderer::ObjectInterface
 		{
 		}
 
-		static MoonRayObject *lightFilter( MoonRayRenderer *renderer, rdl2::LightFilter *filter )
+		static MoonRayObject *lightFilter( MoonRayRenderer *renderer, rdl2::LightFilter *filter, const ShaderNetwork *network )
 		{
 			MoonRayObject *result = new MoonRayObject( renderer, filter, nullptr );
 			result->m_lightFilter = filter;
+			result->m_lightFilterNetwork = network;
 			return result;
 		}
 
@@ -1208,6 +1213,9 @@ class MoonRayObject : public Renderer::ObjectInterface
 
 	private :
 
+		bool lightAttributes( const MoonRayAttributes *attributes );
+		bool lightFilterAttributes( const MoonRayAttributes *attributes );
+
 		MoonRayRenderer *m_renderer;
 		rdl2::SceneObject *m_object;
 		GeometryEntry *m_entry;
@@ -1215,6 +1223,7 @@ class MoonRayObject : public Renderer::ObjectInterface
 		/// Applied before the transform.
 		M44f m_correction;
 		rdl2::LightFilter *m_lightFilter = nullptr;
+		ConstShaderNetworkPtr m_lightFilterNetwork;
 
 };
 
@@ -1653,6 +1662,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			m_lights.push_back( std::make_unique<LightEntry>() );
 			m_lights.back()->light = light;
 			m_lights.back()->castsShadows = moonRayAttributes->lightCastsShadows();
+			m_lights.back()->network = network;
+			m_lights.back()->muted = moonRayAttributes->lightMuted();
 			m_membershipChanged = true;
 
 			if( meshLightEntry )
@@ -1704,7 +1715,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			{
 				msg( Msg::Warning, g_context, fmt::format( "Light filter \"{}\" : shaders connected to light filters are not supported", name ) );
 			}
-			return MoonRayObject::lightFilter( this, filter );
+			return MoonRayObject::lightFilter( this, filter, network );
 		}
 
 		ObjectInterfacePtr object( const std::string &name, const ObjectSamples &samples, const SampleTimes &times, const AttributesInterface *attributes ) override
@@ -3764,15 +3775,113 @@ void MoonRayObject::transform( const Renderer::TransformSamples &samples, const 
 	}
 }
 
+// Sets `object`'s parameters from `shader`, which replaces `previous` : those
+// `previous` had and `shader` hasn't go back to their defaults. Attributes no
+// shader sets (transforms, light filter lists) are left as they are.
+void updateParameters( rdl2::SceneObject *object, const Shader *shader, const Shader *previous, TextureCache *textureCache )
+{
+	if( previous )
+	{
+		const rdl2::SceneClass &sceneClass = object->getSceneClass();
+		for( const auto &[name, value] : previous->parameters() )
+		{
+			if( shader->parameters().count( name ) )
+			{
+				continue;
+			}
+			const rdl2::Attribute *attribute = nullptr;
+			try
+			{
+				attribute = sceneClass.getAttribute( name.string() );
+			}
+			catch( const std::exception & )
+			{
+				// Not a MoonRay parameter : setParameters() warned about it.
+				continue;
+			}
+			if( attribute->getType() != rdl2::TYPE_SCENE_OBJECT && attribute->getType() != rdl2::TYPE_SCENE_OBJECT_VECTOR && attribute->getType() != rdl2::TYPE_SCENE_OBJECT_INDEXABLE )
+			{
+				object->resetToDefault( attribute );
+			}
+		}
+	}
+	ShaderNetworkAlgo::setParameters( object, shader, textureCache );
+}
+
+bool MoonRayObject::lightAttributes( const MoonRayAttributes *attributes )
+{
+	const ShaderNetwork *network = attributes->lightShader();
+	const Shader *shader = network ? network->outputShader() : nullptr;
+	rdl2::Light *light = m_lightEntry->light;
+	if( !shader || shader->getName() != light->getSceneClass().getName() || attributes->lightCorrection() != m_correction )
+	{
+		// Another type of light, or none : it must be made again.
+		return false;
+	}
+
+	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
+	const ShaderNetwork *previous = m_lightEntry->network.get();
+	const bool muted = attributes->lightMuted();
+	if( !previous || *previous != *network || muted != m_lightEntry->muted )
+	{
+		rdl2::SceneObject::UpdateGuard guard( light );
+		// Muting sets `on`, which the shader may not.
+		light->resetToDefault( "on" );
+		updateParameters( light, shader, previous ? previous->outputShader() : nullptr, m_renderer->textureCache() );
+		if( muted )
+		{
+			light->set( "on", false );
+		}
+	}
+	m_lightEntry->network = network;
+	m_lightEntry->muted = muted;
+	if( attributes->lightCastsShadows() != m_lightEntry->castsShadows )
+	{
+		// ShadowSets are made with the layer.
+		m_lightEntry->castsShadows = attributes->lightCastsShadows();
+		m_renderer->membershipChanged();
+	}
+	return true;
+}
+
+bool MoonRayObject::lightFilterAttributes( const MoonRayAttributes *attributes )
+{
+	const ShaderNetwork *network = attributes->lightFilterShader();
+	const Shader *shader = network ? network->outputShader() : nullptr;
+	if( !shader || shader->getName() != m_lightFilter->getSceneClass().getName() )
+	{
+		return false;
+	}
+
+	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
+	const ShaderNetwork *previous = m_lightFilterNetwork.get();
+	if( !previous || *previous != *network )
+	{
+		rdl2::SceneObject::UpdateGuard guard( m_lightFilter );
+		updateParameters( m_lightFilter, shader, previous ? previous->outputShader() : nullptr, m_renderer->textureCache() );
+	}
+	m_lightFilterNetwork = network;
+	return true;
+}
+
 bool MoonRayObject::attributes( const Renderer::AttributesInterface *attributes )
 {
+	auto moonRayAttributes = static_cast<const MoonRayAttributes *>( attributes );
+	if( m_lightEntry && !m_entry )
+	{
+		// Lights are updated in place while they keep their type.
+		return lightAttributes( moonRayAttributes );
+	}
+	if( m_lightFilter )
+	{
+		return lightFilterAttributes( moonRayAttributes );
+	}
 	if( !m_entry || m_lightEntry )
 	{
-		// Cameras, lights and mesh lights : edits need a new object.
+		// Cameras and mesh lights : edits need a new object.
 		return false;
 	}
 	std::lock_guard<std::mutex> lock( m_renderer->mutex() );
-	auto moonRayAttributes = static_cast<const MoonRayAttributes *>( attributes );
 	if( !m_renderer->sameInstanceAttributes( m_entry, moonRayAttributes ) )
 	{
 		// Another prototype, or none : the object must be made again.

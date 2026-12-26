@@ -1180,6 +1180,48 @@ class RendererTest( GafferTest.TestCase ) :
 			self.assertIn( '["angular_extent"] = 2', sun )
 			self.assertAlmostEqual( float( re.search( r'\["intensity"\] = ([0-9.e+]+)', sun ).group( 1 ) ) / intensity, 1, places = 5 )
 
+	def testLightAttributeEdits( self ) :
+
+		# Lights and light filters keep their object while they keep their type :
+		# parameters an edit drops go back to their defaults, and muting sets `on`.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, str( fileName )
+		)
+
+		def attributes( type, parameters, mute = False ) :
+			return renderer.attributes( IECore.CompoundObject( {
+				"light" : IECoreScene.ShaderNetwork(
+					shaders = { "l" : IECoreScene.Shader( type, "light", parameters ) },
+					output = ( "l", "out" )
+				),
+				"light:mute" : IECore.BoolData( mute ),
+			} ) )
+
+		light = renderer.light( "/light", None, attributes( "DistantLight", { "intensity" : 5.0, "exposure" : 1.0 } ) )
+		light.transform( imath.M44f().translate( imath.V3f( 1, 2, 3 ) ) )
+
+		self.assertTrue( light.attributes( attributes( "DistantLight", { "intensity" : 3.0 } ) ) )
+		self.assertTrue( light.attributes( attributes( "DistantLight", { "intensity" : 3.0 }, mute = True ) ) )
+		# Another type needs a new light.
+		self.assertFalse( light.attributes( attributes( "SphereLight", { "intensity" : 3.0 } ) ) )
+
+		renderer.render()
+		del light
+		del renderer
+
+		rdla = fileName.read_text()
+		start = rdla.index( 'DistantLight("light:/light") {' )
+		block = rdla[start:rdla.index( "\n}", start )]
+		self.assertIn( '["intensity"] = 3', block )
+		self.assertNotIn( "exposure", block )
+		self.assertIn( '["on"] = false', block )
+		# The transform set before the edits stays.
+		self.assertIn( "node_xform", block )
+		# The same object : no second light was made.
+		self.assertEqual( rdla.count( 'DistantLight("light:/light' ), rdla.count( 'DistantLight("light:/light")' ) )
+
 	def testInteractive( self ) :
 
 		# A stand-in for moonray_gui : records its arguments and process id,
