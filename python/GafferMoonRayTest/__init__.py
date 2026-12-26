@@ -40,6 +40,7 @@ from .MoonRayLightFilterTest import MoonRayLightFilterTest
 from .MoonRayOptionsTest import MoonRayOptionsTest
 from .MoonRayAttributesTest import MoonRayAttributesTest
 from .MoonRayRenderTest import MoonRayRenderTest
+from .ViewerTest import ViewerTest
 
 if __name__ == "__main__":
 	import unittest
