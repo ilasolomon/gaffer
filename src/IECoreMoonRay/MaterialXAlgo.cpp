@@ -854,7 +854,10 @@ class SurfaceConverter
 			copyFloat( "diffuse_roughness", m.diffuseRoughness );
 			copyFloat( "metallic", m.metalness );
 			product( "metallic_color", m.baseWeight, m.baseColor );
+			// Both models use `specular_color` twice : the metal's edge colour, and a
+			// tint on the dielectric reflection alone (not its transmission).
 			copyColor( "metallic_edge_color", m.specularColor );
+			copyColor( "specular_tint", m.specularColor );
 			copyFloat( "specular", m.specularWeight );
 			copyFloat( "roughness", m.specularRoughness );
 			copyFloat( "refractive_index", m.specularIOR );
@@ -1510,13 +1513,15 @@ class BSDFConverter
 				const Input tint = input( h, "tint", new Color3fData( Color3f( 1.0f ) ) );
 				params["roughness"] = roughness( h );
 				params["refractive_index"] = { new FloatData( uniformFloat( input( h, "ior", new FloatData( 1.5f ) ), 1.5f, "dielectric_bsdf ior" ) ), {} };
+				// The tint scales the reflection and the transmission alike.
+				const bool tinted = tint.source || colorValue( tint.value.get() ) != Color3f( 1.0f );
 				if( mode == "R" )
 				{
 					leaf->specular = true;
 					params["specular"] = weight;
-					if( tint.source || colorValue( tint.value.get() ) != Color3f( 1.0f ) )
+					if( tinted )
 					{
-						m_unsupported.insert( "dielectric_bsdf tint in reflection" );
+						params["specular_tint"] = tint;
 					}
 				}
 				else
@@ -1525,6 +1530,10 @@ class BSDFConverter
 					params["transmission"] = weight;
 					params["transmission_color"] = tint;
 					params["specular"] = { new FloatData( mode == "RT" ? 1.0f : 0.0f ), {} };
+					if( mode == "RT" && tinted )
+					{
+						params["specular_tint"] = tint;
+					}
 				}
 				thinFilm( h );
 			}
@@ -1780,6 +1789,7 @@ class BSDFConverter
 					{
 						copy( name, name );
 					}
+					copy( "specular_tint", "specular_tint" );
 					result->specular = true;
 				}
 				else
@@ -1809,6 +1819,12 @@ class BSDFConverter
 			{
 				m_unsupported.insert( "more than two dielectric layers" );
 				return;
+			}
+			if( !fromCoat && top.params.count( "specular_tint" ) )
+			{
+				// DwaBase's clearcoat has no reflection tint (`clearcoat_attenuation_color`
+				// is absorption in the coat).
+				m_unsupported.insert( "dielectric_bsdf tint in a coat layer" );
 			}
 			const char **from = fromCoat ? g_coatInputs : g_specularInputs;
 			for( int i = 0; i < 3; ++i )

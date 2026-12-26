@@ -767,6 +767,70 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( material, r'\["roughness"\] = 0.2000' )
 		self.assertNotRegex( material, r'\["specular"\]' ) # On, its default.
 
+	def testMaterialXSpecularTint( self ) :
+
+		# A dielectric's `specular_color` tints its reflection alone : DwaBase's
+		# `specular_tint`. Metals still take it as their edge colour.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		for name, shader in [
+			( "standard", IECoreScene.Shader( "ND_standard_surface_surfaceshader", "surface", { "specular_color" : imath.Color3f( 0.5, 0.75, 1 ) } ) ),
+			( "openPBR", IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface", { "specular_color" : imath.Color3f( 0.5, 0.75, 1 ) } ) ),
+		] :
+			renderer.object(
+				"/" + name, IECoreScene.SpherePrimitive( 1 ),
+				renderer.attributes( IECore.CompoundObject( {
+					"mtlx:surface" : IECoreScene.ShaderNetwork( shaders = { "surface" : shader }, output = ( "surface", "out" ) )
+				} ) )
+			)
+		renderer.render()
+		del renderer
+
+		rdla = fileName.read_text()
+		materials = re.findall( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface"\) \{([^}]*)\}', rdla )
+		self.assertEqual( len( materials ), 2 )
+		for material in materials :
+			self.assertRegex( material, r'\["specular_tint"\] = Rgb\(0.5, 0.75, 1\)' )
+			self.assertRegex( material, r'\["metallic_edge_color"\] = Rgb\(0.5, 0.75, 1\)' )
+
+		# MaterialX's `dielectric_bsdf` tint, in a reflection layer.
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_layer_bsdf", "surface" ),
+				"top" : IECoreScene.Shader( "ND_dielectric_bsdf", "surface", { "tint" : imath.Color3f( 1, 0.5, 0.25 ) } ),
+				"base" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "surface" ),
+			},
+			[
+				( ( "top", "out" ), ( "bsdf", "top" ) ),
+				( ( "base", "out" ), ( "bsdf", "base" ) ),
+			]
+		)
+		self.assertEqual( messages, [] )
+		material = re.search( r'DwaBaseMaterial\("shader:[0-9a-f]+/surface.material"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( material, r'\["specular_tint"\] = Rgb\(1, 0.5, 0.25\)' )
+		self.assertNotRegex( material, r'\["transmission_color"\]' )
+
+		# A second, tinted, dielectric layer becomes the clearcoat, which has no tint.
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_layer_bsdf", "surface" ),
+				"coat" : IECoreScene.Shader( "ND_dielectric_bsdf", "surface", { "tint" : imath.Color3f( 1, 0.5, 0.25 ) } ),
+				"inner" : IECoreScene.Shader( "ND_layer_bsdf", "surface" ),
+				"specular" : IECoreScene.Shader( "ND_dielectric_bsdf", "surface" ),
+				"base" : IECoreScene.Shader( "ND_oren_nayar_diffuse_bsdf", "surface" ),
+			},
+			[
+				( ( "coat", "out" ), ( "bsdf", "top" ) ),
+				( ( "inner", "out" ), ( "bsdf", "base" ) ),
+				( ( "specular", "out" ), ( "inner", "top" ) ),
+				( ( "base", "out" ), ( "inner", "base" ) ),
+			]
+		)
+		self.assertTrue( any( "dielectric_bsdf tint in a coat layer" in m.message for m in messages ), [ m.message for m in messages ] )
+
 	def testMaterialXBSDFSubsurface( self ) :
 
 		rdla, messages = self.__bsdfGraphRDLA(
