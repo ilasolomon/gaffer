@@ -4,4 +4,9 @@
 # Arras runs `execComp` from the PATH to start a computation (MoonRay's progressive renderer) for a
 # local session : for renders in Gaffer's Viewer. This one runs MoonRay's own execComp through
 # moonray.sh. Gaffer's MoonRay backend puts this folder on the PATH (GAFFERMOONRAY_ARRAS_PATH, set by gafferx).
+# Gaffer names a file for the computation's output in GAFFERMOONRAY_ARRAS_LOG, and passes
+# each line on as a message (Arras starts execComp with Gaffer's own stdout otherwise).
+if [ -n "${GAFFERMOONRAY_ARRAS_LOG:-}" ] ; then
+	exec >> "$GAFFERMOONRAY_ARRAS_LOG" 2>&1
+fi
 MOONRAY_PROGRAM=execComp exec "$( dirname "$( readlink -f "$0" )" )/../moonray.sh" "$@"

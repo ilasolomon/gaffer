@@ -572,6 +572,81 @@ namespace
 // The session is local : Arras runs `execComp` from the PATH. With MoonRay in
 // a container, `GAFFERMOONRAY_ARRAS_PATH` names a directory holding an
 // `execComp` that runs the real one in the container.
+// Arras' own messages, from the client library in our process : its default
+// logger prints them all to the terminal, traces included. This one passes
+// them on as messages, to the latest session's handler (Arras logs from its
+// own threads too), traces and debug messages as debug.
+class ArrasLogger : public arras4::log::Logger
+{
+
+	public :
+
+		ArrasLogger()
+			:	Logger( "gaffer" )
+		{
+		}
+
+		static ArrasLogger &instance()
+		{
+			static ArrasLogger *g_logger = [] {
+				auto logger = new ArrasLogger;
+				arras4::log::Logger::setDefault( *logger );
+				return logger;
+			}();
+			return *g_logger;
+		}
+
+		void setMessageHandler( const IECore::MessageHandlerPtr &handler )
+		{
+			std::lock_guard<std::mutex> lock( m_mutex );
+			m_handler = handler;
+		}
+
+		void clearMessageHandler( const IECore::MessageHandler *handler )
+		{
+			std::lock_guard<std::mutex> lock( m_mutex );
+			if( m_handler.get() == handler )
+			{
+				m_handler = nullptr;
+			}
+		}
+
+		void logEvent( const arras4::log::LogEvent &event ) override
+		{
+			log( event.level(), event.message().c_str() );
+		}
+
+	protected :
+
+		void log( Level level, const char *message ) override
+		{
+			const Msg::Level msgLevel =
+				level <= LOG_ERROR ? Msg::Error :
+				level == LOG_WARN ? Msg::Warning :
+				level == LOG_INFO ? Msg::Info : Msg::Debug
+			;
+			IECore::MessageHandlerPtr handler;
+			{
+				std::lock_guard<std::mutex> lock( m_mutex );
+				handler = m_handler;
+			}
+			if( handler )
+			{
+				handler->handle( msgLevel, "Arras", message );
+			}
+			else
+			{
+				msg( msgLevel, "Arras", message );
+			}
+		}
+
+	private :
+
+		std::mutex m_mutex;
+		IECore::MessageHandlerPtr m_handler;
+
+};
+
 class ArrasSession
 {
 
@@ -591,7 +666,7 @@ class ArrasSession
 		ArrasSession( const Settings &settings, const IECore::MessageHandlerPtr &messageHandler )
 			:	m_settings( settings ), m_messageHandler( messageHandler )
 		{
-			arras4::log::Logger::instance().setThreshold( arras4::log::Logger::LOG_WARN );
+			ArrasLogger::instance().setMessageHandler( m_messageHandler );
 
 			// Messages are sent from two threads : the scene and its edits from
 			// ours, credits from Arras' receiving thread. Synchronous sends from
@@ -610,14 +685,36 @@ class ArrasSession
 				}
 			);
 
-			const string id = m_sdk.createSession( sessionDefinition(), "arras:local" );
-			if( id.empty() )
+			// The computation's output : execComp inherits our stdout, so the
+			// `execComp` wrapper on GAFFERMOONRAY_ARRAS_PATH sends it to this file
+			// instead (named in the session's environment), which the log thread
+			// passes on as messages. /tmp is shared with the box MoonRay runs in.
+			static std::atomic<int> g_logCount( 0 );
+			m_logFile = std::filesystem::temp_directory_path() / fmt::format( "gaffermoonray-arras-{}-{}.log", getpid(), g_logCount++ );
+			m_logThread = std::thread( [this] { logLoop(); } );
+
+			string error;
+			try
 			{
-				throw IECore::Exception( "Failed to create an Arras session" );
+				if( m_sdk.createSession( sessionDefinition(), "arras:local" ).empty() )
+				{
+					error = "Failed to create an Arras session";
+				}
+				else if( !m_sdk.waitForEngineReady( 120 ) )
+				{
+					error = "MoonRay's Arras session didn't start";
+				}
 			}
-			if( !m_sdk.waitForEngineReady( 120 ) )
+			catch( ... )
 			{
-				throw IECore::Exception( "MoonRay's Arras session didn't start" );
+				stopLog();
+				throw;
+			}
+			if( !error.empty() )
+			{
+				// The log may say why.
+				stopLog();
+				throw IECore::Exception( error );
 			}
 
 			m_displayThread = std::thread( [this] { displayLoop(); } );
@@ -647,6 +744,8 @@ class ArrasSession
 				m_receiver.reset();
 			}
 			closeDrivers();
+			stopLog();
+			ArrasLogger::instance().clearMessageHandler( m_messageHandler.get() );
 		}
 
 		const Settings &settings() const
@@ -691,6 +790,68 @@ class ArrasSession
 
 	private :
 
+		// Passes each line written to `m_logFile` on as a message, until
+		// `stopLog()`, which reads what is left first.
+		void logLoop()
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			int fd = -1;
+			string pending;
+			char buffer[4096];
+			while( true )
+			{
+				const bool stopping = m_stopLog;
+				if( fd < 0 )
+				{
+					fd = ::open( m_logFile.c_str(), O_RDONLY | O_CLOEXEC );
+				}
+				bool read = false;
+				if( fd >= 0 )
+				{
+					ssize_t n;
+					while( ( n = ::read( fd, buffer, sizeof( buffer ) ) ) > 0 )
+					{
+						read = true;
+						pending.append( buffer, n );
+						size_t start = 0, end;
+						while( ( end = pending.find( '\n', start ) ) != string::npos )
+						{
+							moonrayMessage( pending.substr( start, end - start ), "" );
+							start = end + 1;
+						}
+						pending.erase( 0, start );
+					}
+				}
+				if( stopping )
+				{
+					break;
+				}
+				if( !read )
+				{
+					std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+				}
+			}
+			if( !pending.empty() )
+			{
+				moonrayMessage( pending, "" );
+			}
+			if( fd >= 0 )
+			{
+				::close( fd );
+			}
+		}
+
+		void stopLog()
+		{
+			m_stopLog = true;
+			if( m_logThread.joinable() )
+			{
+				m_logThread.join();
+			}
+			std::error_code ec;
+			std::filesystem::remove( m_logFile, ec );
+		}
+
 		arras4::client::SessionDefinition sessionDefinition() const
 		{
 			arras4::api::Object environment( Json::objectValue );
@@ -703,6 +864,7 @@ class ArrasSession
 					environment[s.substr( 0, i )] = s.substr( i + 1 );
 				}
 			}
+			environment["GAFFERMOONRAY_ARRAS_LOG"] = m_logFile.string();
 			if( const char *p = getenv( "GAFFERMOONRAY_ARRAS_PATH" ) )
 			{
 				if( *p )
@@ -1052,6 +1214,11 @@ class ArrasSession
 
 		const Settings m_settings;
 		IECore::MessageHandlerPtr m_messageHandler;
+
+		// The computation's log (see the constructor).
+		std::filesystem::path m_logFile;
+		std::thread m_logThread;
+		std::atomic<bool> m_stopLog = false;
 
 		bool m_sceneSent = false;
 		int m_syncId = 0;

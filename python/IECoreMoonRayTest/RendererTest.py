@@ -1323,8 +1323,10 @@ class RendererTest( GafferTest.TestCase ) :
 				) } ) )
 			)
 
-		def centre( handle ) :
-			# The centre pixel once it has stopped changing.
+		def centre( handle, previous = None ) :
+			# The centre pixel once it has moved off `previous` (the value
+			# before an edit) and then stopped changing for long enough that a
+			# busy machine pausing between frames doesn't pass for convergence.
 			last = None
 			stableSince = time.time()
 			start = time.time()
@@ -1336,10 +1338,14 @@ class RendererTest( GafferTest.TestCase ) :
 				size = image.dataWindow.size() + imath.V2i( 1 )
 				i = ( size.y // 2 ) * size.x + size.x // 2
 				value = [ image[c][i] for c in image.channelNames() if c in "RGBAZ" ]
+				if previous is not None and value == previous :
+					stableSince = time.time()
+					continue
+				previous = None
 				if value != last :
 					last = value
 					stableSince = time.time()
-				elif time.time() - stableSince > 1.5 :
+				elif time.time() - stableSince > 3 :
 					return value
 			self.fail( "No stable image" )
 
@@ -1380,7 +1386,7 @@ class RendererTest( GafferTest.TestCase ) :
 		del sun
 		sun = light( 6.0 )
 		renderer.render()
-		self.assertAlmostEqual( centre( "moonRayArrasTest:beauty" )[3] / beauty[3], 3, delta = 0.05 )
+		self.assertAlmostEqual( centre( "moonRayArrasTest:beauty", beauty )[3] / beauty[3], 3, delta = 0.05 )
 
 		# Removed objects are hidden.
 		renderer.pause()
