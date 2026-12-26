@@ -44,8 +44,15 @@
 
 #include "fmt/format.h"
 
+#include "OpenImageIO/imageio.h"
+
+#include "tbb/parallel_for.h"
+
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+
+#include <unistd.h>
 
 using namespace std;
 using namespace Imath;
@@ -114,6 +121,144 @@ void transferContribution( const Shader *usdLight, const char *usdName, std::ini
 	{
 		setParameter( shader, name, new BoolData( false ) );
 	}
+}
+
+// Dome textures in other formats than lat-long, which is all MoonRay's
+// EnvLight takes, are resampled into a lat-long image at render time.
+
+std::filesystem::path domeCacheDirectory()
+{
+	std::filesystem::path base;
+	if( const char *x = getenv( "XDG_CACHE_HOME" ); x && *x )
+	{
+		base = x;
+	}
+	else if( const char *h = getenv( "HOME" ); h && *h )
+	{
+		base = std::filesystem::path( h ) / ".cache";
+	}
+	else
+	{
+		base = std::filesystem::temp_directory_path();
+	}
+	return base / "gaffermoonray" / "dome";
+}
+
+// The direction EnvLight shows at lat-long position ( u, v ), v = 0 at the
+// top row : v = 0 is +Y, u = 0 +Z, u = 0.25 +X, u = 0.5 -Z (the same as
+// Gaffer's Cycles domes, `checks/dome_orientation.py`).
+V3f latLongDirection( float u, float v )
+{
+	const float theta = M_PI * v;
+	const float phi = 2.0f * M_PI * u;
+	return V3f( sin( theta ) * sin( phi ), cos( theta ), sin( theta ) * cos( phi ) );
+}
+
+// The position in a mirrored ball image ( x right, y down, 0 to 1 ) that
+// reflects `direction`, for a ball photographed from +Z with +Y up (as
+// Gaffer's Cycles domes read UsdLux's mirroredBall).
+V2f mirroredBallPosition( const V3f &direction )
+{
+	// The ball's normal is halfway between the reflected direction and the
+	// direction back to the camera.
+	V3f n = direction + V3f( 0, 0, 1 );
+	const float length = n.length();
+	n = length > 1e-6f ? n / length : V3f( 1, 0, 0 );
+	return V2f( 0.5f * ( n.x + 1.0f ), 0.5f * ( 1.0f - n.y ) );
+}
+
+// A lat-long copy of the mirrored ball image `source`, in the dome cache;
+// made again when `source` is newer. Empty if it can't be made.
+string latLongFromMirroredBall( const string &source )
+{
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	const fs::path sourcePath( source );
+	const auto sourceTime = fs::last_write_time( sourcePath, ec );
+	if( ec )
+	{
+		msg( Msg::Warning, g_context, fmt::format( "Can't read DomeLight texture \"{}\"", source ) );
+		return string();
+	}
+	fs::path result = domeCacheDirectory() / sourcePath.relative_path();
+	result += ".latlong.exr";
+	if( fs::exists( result, ec ) && fs::last_write_time( result, ec ) >= sourceTime )
+	{
+		return result.string();
+	}
+
+	auto input = OIIO::ImageInput::open( source );
+	if( !input )
+	{
+		msg( Msg::Warning, g_context, fmt::format( "Can't read DomeLight texture \"{}\" : {}", source, OIIO::geterror() ) );
+		return string();
+	}
+	const OIIO::ImageSpec inSpec = input->spec();
+	const int channels = std::min( inSpec.nchannels, 4 );
+	vector<float> in( (size_t)inSpec.width * inSpec.height * channels );
+	if( !input->read_image( 0, 0, 0, channels, OIIO::TypeDesc::FLOAT, in.data() ) )
+	{
+		msg( Msg::Warning, g_context, fmt::format( "Can't read DomeLight texture \"{}\" : {}", source, input->geterror() ) );
+		return string();
+	}
+	input->close();
+
+	// Bilinear, clamped at the borders.
+	auto sample = [&] ( V2f p, float *out ) {
+		const float x = std::clamp( p.x * inSpec.width - 0.5f, 0.0f, (float)inSpec.width - 1.0f );
+		const float y = std::clamp( p.y * inSpec.height - 0.5f, 0.0f, (float)inSpec.height - 1.0f );
+		const int x0 = (int)x, y0 = (int)y;
+		const int x1 = std::min( x0 + 1, inSpec.width - 1 ), y1 = std::min( y0 + 1, inSpec.height - 1 );
+		const float fx = x - x0, fy = y - y0;
+		for( int c = 0; c < channels; ++c )
+		{
+			auto at = [&] ( int px, int py ) { return in[( (size_t)py * inSpec.width + px ) * channels + c]; };
+			out[c] += ( at( x0, y0 ) * ( 1 - fx ) + at( x1, y0 ) * fx ) * ( 1 - fy ) + ( at( x0, y1 ) * ( 1 - fx ) + at( x1, y1 ) * fx ) * fy;
+		}
+	};
+
+	// Twice as wide as high, as tall as the ball, 2 x 2 samples a pixel.
+	const int height = std::max( inSpec.height, 16 );
+	const int width = 2 * height;
+	vector<float> out( (size_t)width * height * channels, 0.0f );
+	tbb::parallel_for( 0, height, [&] ( int y ) {
+		for( int x = 0; x < width; ++x )
+		{
+			float *pixel = &out[( (size_t)y * width + x ) * channels];
+			for( int j = 0; j < 2; ++j )
+			{
+				for( int i = 0; i < 2; ++i )
+				{
+					sample( mirroredBallPosition( latLongDirection( ( x + 0.25f + 0.5f * i ) / width, ( y + 0.25f + 0.5f * j ) / height ) ), pixel );
+				}
+			}
+			for( int c = 0; c < channels; ++c )
+			{
+				pixel[c] *= 0.25f;
+			}
+		}
+	} );
+
+	fs::create_directories( result.parent_path(), ec );
+	// OpenImageIO picks the format from the extension.
+	fs::path temporary = result;
+	temporary.replace_extension( fmt::format( "{}.tmp.exr", getpid() ) );
+	auto output = OIIO::ImageOutput::create( temporary.string() );
+	OIIO::ImageSpec outSpec( width, height, channels, OIIO::TypeDesc::FLOAT );
+	outSpec.attribute( "compression", "zip" );
+	if( !output || !output->open( temporary.string(), outSpec ) || !output->write_image( OIIO::TypeDesc::FLOAT, out.data() ) || !output->close() )
+	{
+		msg( Msg::Warning, g_context, fmt::format( "Can't write \"{}\"", temporary.string() ) );
+		fs::remove( temporary, ec );
+		return string();
+	}
+	fs::rename( temporary, result, ec );
+	if( ec )
+	{
+		fs::remove( temporary, ec );
+		return string();
+	}
+	return result.string();
 }
 
 } // namespace
@@ -331,18 +476,28 @@ ShaderPtr IECoreMoonRay::LightAlgo::convertUSDLight( const Shader *usdLight, M44
 	const string texture = parameterValue( usdLight, "texture:file", string() );
 	if( !texture.empty() )
 	{
+		string mapped = texture;
+		const string format = parameterValue( usdLight, "texture:format", string( "automatic" ) );
+		if( className == "EnvLight" && format == "mirroredBall" )
+		{
+			// Resampled into a lat-long copy, which is what EnvLight reads.
+			const string latLong = latLongFromMirroredBall( texture );
+			if( !latLong.empty() )
+			{
+				mapped = latLong;
+			}
+		}
+		else if( className == "EnvLight" && format != "automatic" && format != "latlong" )
+		{
+			msg( Msg::Warning, g_context, fmt::format( "Unsupported DomeLight texture:format \"{}\", using latlong", format ) );
+		}
 		if( className == "EnvLight" || className == "RectLight" )
 		{
-			setParameter( result.get(), "texture", new StringData( texture ) );
+			setParameter( result.get(), "texture", new StringData( mapped ) );
 		}
 		else
 		{
 			msg( Msg::Warning, g_context, fmt::format( "{} : textures are not supported on spot lights", type ) );
-		}
-		const string format = parameterValue( usdLight, "texture:format", string( "automatic" ) );
-		if( className == "EnvLight" && format != "automatic" && format != "latlong" )
-		{
-			msg( Msg::Warning, g_context, fmt::format( "Unsupported DomeLight texture:format \"{}\", using latlong", format ) );
 		}
 	}
 
