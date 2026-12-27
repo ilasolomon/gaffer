@@ -319,6 +319,10 @@ void convertPrimitiveVariable( const std::string &name, const IECoreScene::Primi
 		case Color3fDataTypeId :
 			attr = convertTypedPrimitiveVariable<Color3fData>( name, primitiveVariable, attributes, ccl::TypeColor, attributeElement );
 			break;
+		case Color4fDataTypeId :
+			// Four packed floats, as Cycles' `float4` attributes are.
+			attr = convertTypedPrimitiveVariable<Color4fData>( name, primitiveVariable, attributes, ccl::TypeRGBA, attributeElement );
+			break;
 
 		// Vectors of float-based data.
 
@@ -339,6 +343,9 @@ void convertPrimitiveVariable( const std::string &name, const IECoreScene::Primi
 			break;
 		case Color3fVectorDataTypeId :
 			attr = convertTypedPrimitiveVariable<Color3fVectorData>( name, primitiveVariable, attributes, ccl::TypeColor, attributeElement );
+			break;
+		case Color4fVectorDataTypeId :
+			attr = convertTypedPrimitiveVariable<Color4fVectorData>( name, primitiveVariable, attributes, ccl::TypeRGBA, attributeElement );
 			break;
 		default :
 			msg(

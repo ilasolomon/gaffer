@@ -151,6 +151,36 @@ class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
 			[ m.message for m in mh.messages ]
 		)
 
+	def testUSDUVTextureWrapModes( self ) :
+
+		# MaterialX's `UsdUVTexture` passes its wrap modes to OSL's `texture()`, which
+		# knows neither "repeat" nor "useMetadata" (the USD default). Its "default"
+		# reads the mode from the file's metadata, and is black without it, as
+		# UsdPreviewSurface specifies for "useMetadata".
+
+		for wrapS, wrapT, expected in [
+			( "repeat", "repeat", ( "periodic", "periodic" ) ),
+			( "useMetadata", "clamp", ( "default", "clamp" ) ),
+			( "black", "mirror", ( "black", "mirror" ) ),
+			( None, None, ( "default", "default" ) ),
+		] :
+			with self.subTest( wrapS = wrapS, wrapT = wrapT ) :
+				parameters = { "file" : "test.png" }
+				for name, value in ( ( "wrapS", wrapS ), ( "wrapT", wrapT ) ) :
+					if value is not None :
+						parameters[name] = IECore.InternedStringData( value )
+				n = IECoreScene.ShaderNetwork(
+					shaders = {
+						"surface" : IECoreScene.Shader( "UsdPreviewSurface", "surface" ),
+						"texture" : IECoreScene.Shader( "UsdUVTexture", "shader", parameters ),
+					},
+					connections = [ ( ( "texture", "rgb" ), ( "surface", "diffuseColor" ) ) ],
+					output = "surface",
+				)
+				IECoreMaterialX.ShaderNetworkAlgo.convertToOSLNodes( n, "cycles", True, True )
+				texture = n.getShader( "texture" )
+				self.assertEqual( ( texture.parameters["wrapS"].value, texture.parameters["wrapT"].value ), expected )
+
 	def testUSDUVTextureColorSpace( self ) :
 
 		def network( sourceColorSpace, fileColorSpace = None ) :
@@ -344,6 +374,13 @@ class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
 				# The parameter is still MaterialX's.
 				self.assertIn( "distribution", [ p for p in code( shader ).split() ] )
 
+		# Cycles 5.1's `dielectric_bsdf()` closure doesn't invert the IOR on back
+		# faces, as MaterialX expects it to, so the Cycles version does.
+		self.assertIn( "backfacing() ? 1.0 / ior : ior", code( cycles.getShader( "dielectric" ) ) )
+		# And a dielectric that only transmits has no Fresnel term : MaterialX
+		# layers the reflection over it.
+		self.assertIn( "generalized_schlick_bsdf( N, U, color( 0 ), transmission_tint", code( cycles.getShader( "dielectric" ) ) )
+
 		# Shaders without microfacet closures are shared with the other renderers.
 		for handle in ( "surface", "mix", "layer", "diffuse", "colour" ) :
 			with self.subTest( handle = handle ) :
@@ -360,6 +397,7 @@ class ShaderNetworkAlgoTest( GafferTest.TestCase ) :
 				for handle in ( "conductor", "dielectric", "schlick", "standard" ) :
 					self.assertNotIn( "_cycles_", other.getShader( handle ).name )
 					self.assertNotIn( '"multi_ggx"', code( other.getShader( handle ) ) )
+					self.assertNotIn( "backfacing()", code( other.getShader( handle ) ) )
 
 	def testMistypedOutputNames( self ) :
 

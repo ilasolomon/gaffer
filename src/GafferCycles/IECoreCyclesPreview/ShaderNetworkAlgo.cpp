@@ -1254,6 +1254,7 @@ const InternedString g_surfaceParameter( "surface" );
 const InternedString g_textureFileParameter( "texture:file" );
 const InternedString g_textureFormatParameter( "texture:format" );
 const InternedString g_texMappingScaleParameter( "tex_mapping__scale" );
+const InternedString g_texMappingXMappingParameter( "tex_mapping__x_mapping" );
 const InternedString g_texMappingYMappingParameter( "tex_mapping__y_mapping" );
 const InternedString g_texMappingZMappingParameter( "tex_mapping__z_mapping" );
 const InternedString g_translationParameter( "translation" );
@@ -1441,9 +1442,21 @@ void transferUSDTextureFile( ShaderNetwork *network, InternedString shaderHandle
 			format = "equirectangular";
 		}
 		imageShader->parameters()[g_projectionParameter] = new StringData( format );
-		imageShader->parameters()[g_texMappingScaleParameter] = new V3fData( V3f( -1.0f, 1.0f, 1.0f ) );
-		imageShader->parameters()[g_texMappingYMappingParameter] = new StringData( "z" );
-		imageShader->parameters()[g_texMappingZMappingParameter] = new StringData( "y" );
+		if( format == "mirror_ball" )
+		{
+			// USD's mirrored ball is photographed from +Z with +Y up, and Cycles' from -Y
+			// with +Z up : Cycles must see ( x, -z, y ). The `mapping` shader added below
+			// has already turned the direction into ( -z, y, x ).
+			imageShader->parameters()[g_texMappingXMappingParameter] = new StringData( "z" );
+			imageShader->parameters()[g_texMappingYMappingParameter] = new StringData( "x" );
+			imageShader->parameters()[g_texMappingZMappingParameter] = new StringData( "y" );
+		}
+		else
+		{
+			imageShader->parameters()[g_texMappingScaleParameter] = new V3fData( V3f( -1.0f, 1.0f, 1.0f ) );
+			imageShader->parameters()[g_texMappingYMappingParameter] = new StringData( "z" );
+			imageShader->parameters()[g_texMappingZMappingParameter] = new StringData( "y" );
+		}
 	}
 	else
 	{
@@ -1527,6 +1540,9 @@ const std::unordered_map<std::string, InternedString> g_resultParameterMap = {
 	{ "ND_geompropvalue_vector2", g_UVParameter },
 	{ "ND_geompropvalue_vector3", g_colorParameter },
 	{ "ND_geompropvalue_vector4", g_colorParameter },
+	{ "ND_geomcolor_float", g_facParameter },
+	{ "ND_geomcolor_color3", g_colorParameter },
+	{ "ND_geomcolor_color4", g_colorParameter },
 	{ "ND_normalmap", g_normalParameter },
 	{ "ND_normalmap_float", g_normalParameter },
 	{ "ND_normalmap_vector2", g_normalParameter },
@@ -2651,8 +2667,17 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 			newShader = new Shader( "disk_light", "cycles:light" );
 			transferUSDLightParameters( shaderNetwork, handle, shader.get(), newShader.get() );
 			transferUSDShapingParameters( shaderNetwork, handle, shader.get(), newShader.get() );
-			const float size = parameterValue( shader.get(), g_radiusParameter, 1.0f ) * 2.0f;
-			newShader->parameters()[g_widthParameter] = new FloatData( size );
+			const float radius = parameterValue( shader.get(), g_radiusParameter, 1.0f );
+			if( newShader->getName() == "spot_light" )
+			{
+				// Cycles' spot light is a sphere. One of the disk's radius has the disk's
+				// intensity along its axis, but not the disk's cosine falloff away from it.
+				newShader->parameters()[g_sizeParameter] = new FloatData( radius );
+			}
+			else
+			{
+				newShader->parameters()[g_widthParameter] = new FloatData( radius * 2.0f );
+			}
 		}
 		else if( shader->getName() == "CylinderLight" )
 		{
@@ -2860,6 +2885,10 @@ void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderN
 		convertMtlxTextures( shaderNetwork );
 	}
 
+	// Four-component primvar readers, whose `attribute` replacement only has a colour
+	// and an alpha output.
+	vector<std::pair<InternedString, bool>> fourComponentReaders;
+
 	for( const auto &[handle, shader] : shaderNetwork->shaders() )
 	{
 		ShaderPtr newShader;
@@ -2884,6 +2913,10 @@ void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderN
 			// Same story for geompropvalue, we swap these for a Cycles `attribute`.
 			newShader = new Shader( "attribute", "cycles:shader" );
 			transferUSDParameter( shaderNetwork, handle, shader.get(), g_geompropParameter, newShader.get(), g_attributeParameter, string() );
+			if( shader->getName() == "ND_geompropvalue_color4" || shader->getName() == "ND_geompropvalue_vector4" )
+			{
+				fourComponentReaders.push_back( { handle, shader->getName() == "ND_geompropvalue_color4" } );
+			}
 		}
 		else if( boost::starts_with( shader->getName(), "ND_texcoord" ) )
 		{
@@ -2987,10 +3020,22 @@ void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderN
 		}
 		else if( boost::starts_with( shader->getName(), "ND_geomcolor" ) )
 		{
-			msg(
-				Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
-				fmt::format( "MaterialX node \"{}\" is not supported in a name-based renderer.", shader->getName() )
-			);
+			// MaterialX's geometry colour is Gaffer's `Cs` primitive variable (USD's
+			// `displayColor`). MaterialX's OSL reads a `color` attribute, which nothing
+			// provides.
+			newShader = new Shader( "attribute", "cycles:shader" );
+			newShader->parameters()[g_attributeParameter] = new StringData( "Cs" );
+			if( parameterValue<int>( shader.get(), g_indexParameter, 0 ) != 0 )
+			{
+				msg(
+					Msg::Warning, "IECoreCycles::ShaderNetworkAlgo",
+					fmt::format( "MaterialX node \"{}\" reads `Cs` whatever its `index`.", handle.string() )
+				);
+			}
+			if( shader->getName() == "ND_geomcolor_color4" )
+			{
+				fourComponentReaders.push_back( { handle, true } );
+			}
 		}
 		/*
 		else if( boost::starts_with( shader->getName(), "ND_normalmap" ) )
@@ -3052,6 +3097,29 @@ void IECoreCycles::ShaderNetworkAlgo::convertMtlxShaders( ShaderNetwork *shaderN
 		if( newShader )
 		{
 			replaceUSDShader( shaderNetwork, handle, std::move( newShader ) );
+		}
+	}
+
+	// Put the four components back together, with a MaterialX `combine2` (compiled to
+	// OSL with the rest), so that color4 and vector4 inputs can take the result.
+	for( const auto &[handle, color] : fourComponentReaders )
+	{
+		const InternedString rgb = color ? g_colorParameter : g_vectorParameter;
+		ShaderNetwork::ConnectionRange range = shaderNetwork->outputConnections( handle );
+		const vector<ShaderNetwork::Connection> outputConnections( range.begin(), range.end() );
+		if( outputConnections.empty() )
+		{
+			continue;
+		}
+		ShaderPtr combine = new Shader( color ? "ND_combine2_color4CF" : "ND_combine2_vector4VF", "mtlx:shader" );
+		const InternedString combineHandle = shaderNetwork->addShader( handle.string() + "Combine", std::move( combine ) );
+		shaderNetwork->addConnection( { { handle, rgb }, { combineHandle, g_in1Parameter } } );
+		shaderNetwork->addConnection( { { handle, g_alphaParameter }, { combineHandle, g_in2Parameter } } );
+		for( auto c : outputConnections )
+		{
+			shaderNetwork->removeConnection( c );
+			c.source = { combineHandle, g_outParameter };
+			shaderNetwork->addConnection( c );
 		}
 	}
 

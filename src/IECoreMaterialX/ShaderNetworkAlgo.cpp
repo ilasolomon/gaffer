@@ -334,6 +334,21 @@ ShaderSearchPathCache g_arnoldShaderCache( arnoldShaderCacheGetter, 10000 );
 // with calls to those closures going through functions that ask for
 // `multi_ggx` instead. The MaterialX graphs keep `ggx`. MaterialX always passes
 // the thin film as the same two keyword arguments.
+//
+// The dielectric's IOR is also inverted on back faces : MaterialX passes it as
+// it is and expects the closure to invert it when a ray leaves the object, as
+// MaterialX's GLSL reference does, but Cycles 5.1's `dielectric_bsdf()` closure
+// doesn't (Cycles' own glass shader inverts it before the closure), so MaterialX
+// glass bent light the wrong way on the way out, like a lens (Cycles fixed its
+// closure in blender/blender PR #162634).
+//
+// And a dielectric that only transmits (MaterialX's `scatter_mode` "T") goes
+// through `generalized_schlick_bsdf()` without a Fresnel term. MaterialX layers
+// the reflection over it (`standard_surface`, `open_pbr_surface`), and the layer
+// takes the reflected energy away from the transmission, as MaterialX's GLSL
+// reference does; Cycles' `dielectric_bsdf()` takes the Fresnel away from its
+// transmission too, so these glasses lost it twice (OpenPBR glass was 0.85 of
+// Arnold). A negative exponent gives Cycles the IOR to refract with.
 const std::string g_cyclesCompatibilityCode = R"(
 string __gafferDistribution( string distribution )
 {
@@ -349,11 +364,22 @@ closure color __gafferConductorBSDF( normal N, vector U, float roughness_x, floa
 }
 closure color __gafferDielectricBSDF( normal N, vector U, color reflection_tint, color transmission_tint, float roughness_x, float roughness_y, float ior, string distribution )
 {
-	return dielectric_bsdf( N, U, reflection_tint, transmission_tint, roughness_x, roughness_y, ior, __gafferDistribution( distribution ) );
+	float eta = backfacing() ? 1.0 / ior : ior;
+	if( reflection_tint == color( 0 ) )
+	{
+		return generalized_schlick_bsdf( N, U, color( 0 ), transmission_tint, roughness_x, roughness_y, color( 0 ), color( 0 ), -eta, __gafferDistribution( distribution ) );
+	}
+	return dielectric_bsdf( N, U, reflection_tint, transmission_tint, roughness_x, roughness_y, eta, __gafferDistribution( distribution ) );
 }
 closure color __gafferDielectricBSDF( normal N, vector U, color reflection_tint, color transmission_tint, float roughness_x, float roughness_y, float ior, string distribution, string label1, float value1, string label2, float value2 )
 {
-	return dielectric_bsdf( N, U, reflection_tint, transmission_tint, roughness_x, roughness_y, ior, __gafferDistribution( distribution ), "thinfilm_thickness", value1, "thinfilm_ior", value2 );
+	float eta = backfacing() ? 1.0 / ior : ior;
+	if( reflection_tint == color( 0 ) )
+	{
+		// The thin film only changes the Fresnel, which a transmission without one doesn't have.
+		return generalized_schlick_bsdf( N, U, color( 0 ), transmission_tint, roughness_x, roughness_y, color( 0 ), color( 0 ), -eta, __gafferDistribution( distribution ) );
+	}
+	return dielectric_bsdf( N, U, reflection_tint, transmission_tint, roughness_x, roughness_y, eta, __gafferDistribution( distribution ), "thinfilm_thickness", value1, "thinfilm_ior", value2 );
 }
 closure color __gafferGeneralizedSchlickBSDF( normal N, vector U, color reflection_tint, color transmission_tint, float roughness_x, float roughness_y, color f0, color f90, float exponent, string distribution )
 {
@@ -837,6 +863,8 @@ const std::vector<std::pair<std::string, std::string>> g_gafferOSLImplementation
 	{ "IM_anisotropic_vdf_genosl", "gaffer/genosl/mx_anisotropic_vdf.osl" },
 	// Backports Cycles 5.2's fix to the `subsurface_bssrdf` closure. Remove with Cycles 5.2.
 	{ "IM_subsurface_bsdf_genosl", "gaffer/genosl/mx_subsurface_bsdf.osl" },
+	// Backports Cycles 5.2's fix to the `subsurface_bssrdf` closure. Remove with Cycles 5.2.
+	{ "IM_subsurface_bsdf_genosl", "gaffer/genosl/mx_subsurface_bsdf.osl" },
 	// Implemented inline by MaterialX with the renderer's `I`, which renderers define differently.
 	{ "IM_viewdirection_vector3_genosl", "gaffer/genosl/mx_viewdirection_vector3.osl" },
 	// MaterialX 1.39.4 has only stubs for these in OSL (constant or zero outputs).
@@ -1104,6 +1132,44 @@ void addColorTransforms( ShaderNetwork *network, const bool usdNodes )
 	}
 }
 
+// `UsdUVTexture` wrap modes, for MaterialX's `UsdUVTexture`. It passes `wrapS` and
+// `wrapT` to `image` as they are, and `image` passes them to OSL's `texture()`, which
+// knows neither "repeat" nor "useMetadata" and reads black outside 0-1 for them. OSL's
+// "default" reads the wrap mode from the file's metadata, and is black without it, as
+// UsdPreviewSurface specifies for "useMetadata" (the USD default).
+const InternedString g_wrapSParameterName( "wrapS" );
+const InternedString g_wrapTParameterName( "wrapT" );
+
+void convertUSDWrapModes( ShaderNetwork *network )
+{
+	ConstShaderNetworkPtr original = network->copy();
+	for( const auto &[handle, shader] : original->shaders() )
+	{
+		if( shader->getName() != "UsdUVTexture" )
+		{
+			continue;
+		}
+		ShaderPtr converted;
+		for( const InternedString &name : { g_wrapSParameterName, g_wrapTParameterName } )
+		{
+			const string mode = stringParameter( shader.get(), name );
+			const string oslMode = mode == "repeat" ? "periodic" : ( mode.empty() || mode == "useMetadata" ) ? "default" : mode;
+			if( oslMode != mode || !shader->parametersData()->member<StringData>( name ) )
+			{
+				if( !converted )
+				{
+					converted = shader->copy();
+				}
+				converted->parameters()[name] = new StringData( oslMode );
+			}
+		}
+		if( converted )
+		{
+			network->setShader( handle, std::move( converted ) );
+		}
+	}
+}
+
 void useGafferOSLImplementations( mx::DocumentPtr mxDoc )
 {
 	for( const auto &[implementationName, file] : g_gafferOSLImplementations )
@@ -1210,6 +1276,10 @@ void IECoreMaterialX::ShaderNetworkAlgo::convertToOSLNodes( ShaderNetwork *netwo
 	}
 
 	addColorTransforms( network, usdNodes );
+	if( usdNodes )
+	{
+		convertUSDWrapModes( network );
+	}
 
 	// Find the shaders with OSL implementations before converting anything, and map
 	// output names that their OSL shaders don't have (see `remapUnknownOutputs()`).

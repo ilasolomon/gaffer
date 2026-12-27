@@ -99,10 +99,25 @@ std::filesystem::path CompileAlgo::compile( const std::string &shaderName, const
 
 	// Start by generating our final desired filename.
 
-	std::filesystem::path directory = std::filesystem::temp_directory_path() / "iecoreMaterialXOSLCode";
-	if( const char *cd = getenv( "IECORE_MATERIALX_CODE_DIRECTORY" ) )
+	// By default, a per-user cache : a directory shared in `/tmp` belongs to the first
+	// user to make it, and other users can't write to it. The file names hold a hash
+	// of the code, so files from earlier sessions can be used again.
+	std::filesystem::path directory;
+	if( const char *cd = getenv( "IECORE_MATERIALX_CODE_DIRECTORY" ); cd && *cd )
 	{
 		directory = cd;
+	}
+	else if( const char *x = getenv( "XDG_CACHE_HOME" ); x && *x )
+	{
+		directory = std::filesystem::path( x ) / "iecoreMaterialXOSLCode";
+	}
+	else if( const char *h = getenv( "HOME" ); h && *h )
+	{
+		directory = std::filesystem::path( h ) / ".cache" / "iecoreMaterialXOSLCode";
+	}
+	else
+	{
+		directory = std::filesystem::temp_directory_path() / "iecoreMaterialXOSLCode";
 	}
 
 	const std::filesystem::path osoFileName = directory / ( shaderName + ".oso" );

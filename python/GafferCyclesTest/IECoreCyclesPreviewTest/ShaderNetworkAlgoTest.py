@@ -174,6 +174,29 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 
 			],
 
+			# DiskLight (with shaping) -> spot_light, a sphere of the disk's radius
+
+			"diskLightToSpotLight" : [
+
+				IECoreScene.Shader(
+					"DiskLight", "light",
+					{
+						"radius" : 0.2,
+						"shaping:cone:angle" : 20.0,
+					}
+				),
+
+				IECoreScene.Shader(
+					"spot_light", "light",
+					expectedLightParameters( {
+						"spot_angle" : 40.0,
+						"spot_smooth" : 0.0,
+						"size" : 0.2,
+					} )
+				),
+
+			],
+
 			# RectLight -> quad_light
 
 			"rectLight" : [
@@ -356,6 +379,13 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 		self.assertEqual( texture.name, "environment_texture" )
 		self.assertEqual( texture.parameters["filename"].value, "myFile.tx" )
 		self.assertEqual( texture.parameters["projection"].value, "mirror_ball" )
+		# USD's mirrored ball is photographed from +Z with +Y up, Cycles' from -Y with +Z up
+		# (after the 90 degree turn the dome's `mapping` shader gives every texture).
+		self.assertEqual(
+			[ texture.parameters["tex_mapping__{}_mapping".format( a )].value for a in "xyz" ],
+			[ "z", "x", "y" ]
+		)
+		self.assertNotIn( "tex_mapping__scale", texture.parameters )
 
 	def testConvertUSDRectLightTextureWithColor( self ) :
 

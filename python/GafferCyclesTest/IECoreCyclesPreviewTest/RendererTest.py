@@ -1456,6 +1456,54 @@ class RendererTest( GafferTest.TestCase ) :
 			}
 		)
 
+	def testCatmullRomCurveEnds( self ) :
+
+		# A non-periodic Catmull-Rom curve only passes through its second to second last
+		# vertices, as in Arnold and RenderMan. A pinned one passes through them all.
+
+		def render( wrap ) :
+
+			curves = IECoreScene.CurvesPrimitive(
+				IECore.IntVectorData( [ 4 ] ), IECore.CubicBasisf.catmullRom(), wrap,
+				IECore.V3fVectorData( [ imath.V3f( x, 0, 0 ) for x in ( -0.75, -0.25, 0.25, 0.75 ) ] )
+			)
+			curves["width"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.Constant, IECore.FloatData( 0.1 ) )
+			curves["Cs"] = IECoreScene.PrimitiveVariable(
+				IECoreScene.PrimitiveVariable.Interpolation.Vertex,
+				IECore.Color3fVectorData( [ imath.Color3f( 1, 0, 0 ), imath.Color3f( 0, 1, 0 ), imath.Color3f( 0, 1, 0 ), imath.Color3f( 1, 0, 0 ) ] )
+			)
+
+			renderer = self.createRenderer( extraOptions = { "cycles:session:samples" : IECore.IntData( 4 ) } )
+			camera = IECoreScene.Camera( parameters = { "resolution" : imath.V2i( 64, 16 ), "projection" : "orthographic" } )
+			camera.setAperture( imath.V2f( 2, 0.5 ) )
+			renderer.camera( "testCamera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform( imath.M44f().translate( imath.V3f( 0, 0, 2 ) ) )
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+			fileName = self.temporaryDirectory() / "curves{}.exr".format( wrap )
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+			network = IECoreScene.ShaderNetwork(
+				shaders = {
+					"attribute" : IECoreScene.Shader( "attribute", "cycles:shader", { "attribute" : "Cs" } ),
+					"emission" : IECoreScene.Shader( "emission", "cycles:surface" ),
+				},
+				connections = [ ( ( "attribute", "color" ), ( "emission", "color" ) ) ],
+				output = "emission",
+			)
+			o = renderer.object( "/curves", curves, renderer.attributes( IECore.CompoundObject( { "cycles:surface" : network } ) ) )
+			renderer.render()
+			del o
+			image = OpenImageIO.ImageBuf( str( fileName ) )
+			# Image x 16 is at -0.5 in the scene, x 32 at 0.
+			return image.getpixel( 16, 8 )[3], image.getpixel( 32, 8 )
+
+		alpha, centre = render( IECoreScene.CurvesPrimitive.Wrap.NonPeriodic )
+		self.assertEqual( alpha, 0 )
+		self.assertGreater( centre[3], 0.5 )
+		# The vertex colour of the kept vertices.
+		self.assertLess( centre[0], 0.05 )
+
+		alpha, centre = render( IECoreScene.CurvesPrimitive.Wrap.Pinned )
+		self.assertGreater( alpha, 0.5 )
+
 	def testCurvesPrimitiveVariableInterpolation( self ) :
 
 		# 3 vertical curves
@@ -3251,6 +3299,81 @@ class RendererTest( GafferTest.TestCase ) :
 				with self.subTest( projection = projection, pixel = ( x, y ) ) :
 					self.assertAlmostEqual( pixel.length(), 1, delta = 0.01 )
 					self.assertTrue( pixel.equalWithAbsError( expected, 0.03 ), "{} != {}".format( pixel, expected ) )
+
+	def testMaterialXGeometryColor( self ) :
+
+		# `geomcolor` reads Gaffer's `Cs` primitive variable (USD's `displayColor`), and
+		# four-component `geompropvalue`s keep their fourth component, although Cycles'
+		# `attribute` node that reads them has only a colour and an alpha output.
+
+		plane = IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -1 ), imath.V2f( 1 ) ) )
+		plane["Cs"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.Constant, IECore.Color3fData( imath.Color3f( 0.2, 0.4, 0.6 ) ) )
+		plane["tint4"] = IECoreScene.PrimitiveVariable( IECoreScene.PrimitiveVariable.Interpolation.Constant, IECore.Color4fData( imath.Color4f( 0.1, 0.3, 0.5, 0.7 ) ) )
+
+		def emission( shaders, connections ) :
+
+			shaders = dict( shaders )
+			shaders["edf"] = IECoreScene.Shader( "ND_uniform_edf", "shader" )
+			shaders["surface"] = IECoreScene.Shader( "ND_surface", "surface" )
+			return IECoreScene.ShaderNetwork(
+				shaders = shaders,
+				connections = connections + [ ( ( "color", "out" ), ( "edf", "color" ) ), ( ( "edf", "out" ), ( "surface", "edf" ) ) ],
+				output = "surface",
+			)
+
+		cases = {
+			"geomcolor" : ( imath.Color3f( 0.2, 0.4, 0.6 ), emission(
+				{ "color" : IECoreScene.Shader( "ND_geomcolor_color3", "shader" ) }, []
+			) ),
+			"color4Rgb" : ( imath.Color3f( 0.1, 0.3, 0.5 ), emission(
+				{
+					"reader" : IECoreScene.Shader( "ND_geompropvalue_color4", "shader", { "geomprop" : "tint4" } ),
+					"color" : IECoreScene.Shader( "ND_convert_color4_color3", "shader" ),
+				},
+				[ ( ( "reader", "out" ), ( "color", "in" ) ) ]
+			) ),
+			"color4Alpha" : ( imath.Color3f( 0.7 ), emission(
+				{
+					"reader" : IECoreScene.Shader( "ND_geompropvalue_color4", "shader", { "geomprop" : "tint4" } ),
+					"extract" : IECoreScene.Shader( "ND_extract_color4", "shader", { "index" : 3 } ),
+					"color" : IECoreScene.Shader( "ND_convert_float_color3", "shader" ),
+				},
+				[ ( ( "reader", "out" ), ( "extract", "in" ) ), ( ( "extract", "out" ), ( "color", "in" ) ) ]
+			) ),
+			"vector4W" : ( imath.Color3f( 0.7 ), emission(
+				{
+					"reader" : IECoreScene.Shader( "ND_geompropvalue_vector4", "shader", { "geomprop" : "tint4" } ),
+					"extract" : IECoreScene.Shader( "ND_extract_vector4", "shader", { "index" : 3 } ),
+					"color" : IECoreScene.Shader( "ND_convert_float_color3", "shader" ),
+				},
+				[ ( ( "reader", "out" ), ( "extract", "in" ) ), ( ( "extract", "out" ), ( "color", "in" ) ) ]
+			) ),
+		}
+
+		for name, ( expected, network ) in cases.items() :
+
+			renderer = self.createRenderer( extraOptions = {
+				"cycles:shadingsystem" : IECore.StringData( "OSL" ),
+				"cycles:session:samples" : IECore.IntData( 1 ),
+			} )
+			camera = IECoreScene.Camera( parameters = { "resolution" : imath.V2i( 16 ), "projection" : "orthographic" } )
+			camera.setAperture( imath.V2f( 1 ) )
+			renderer.camera( "testCamera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+				imath.M44f().translate( imath.V3f( 0, 0, 2 ) )
+			)
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+			fileName = self.temporaryDirectory() / "geometryColor{}.exr".format( name )
+			renderer.output( "testOutput", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+			with IECore.CapturingMessageHandler() as mh :
+				o = renderer.object( "/plane", plane, renderer.attributes( IECore.CompoundObject( { "mtlx:surface" : network } ) ) )
+				renderer.render()
+				del o
+			self.assertEqual( [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+
+			pixel = imath.Color3f( *OpenImageIO.ImageBuf( str( fileName ) ).getpixel( 8, 8 )[:3] )
+			with self.subTest( name = name ) :
+				self.assertTrue( pixel.equalWithAbsError( expected, 0.01 ), "{} != {}".format( pixel, expected ) )
 
 	def testCustomAttributePrecedence( self ) :
 

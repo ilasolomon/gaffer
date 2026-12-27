@@ -57,6 +57,58 @@ using namespace IECoreCycles;
 namespace
 {
 
+// Cycles draws a curve through all of its keys, as USD's "pinned" wrap does. A
+// non-periodic Catmull-Rom curve only passes through its second to second last
+// vertices (the first and last only shape its ends, and Arnold and RenderMan don't
+// draw past them), so those are left out. Returns null if nothing needs leaving out.
+IECoreScene::CurvesPrimitivePtr withoutCatmullRomEnds( const IECoreScene::CurvesPrimitive *curves )
+{
+	if( curves->basis().standardBasis() != StandardCubicBasis::CatmullRom || curves->wrap() != CurvesPrimitive::Wrap::NonPeriodic )
+	{
+		return nullptr;
+	}
+
+	const vector<int> &verticesPerCurve = curves->verticesPerCurve()->readable();
+	IntVectorDataPtr newVerticesPerCurve = new IntVectorData;
+	IntVectorDataPtr kept = new IntVectorData;
+	int offset = 0;
+	for( int n : verticesPerCurve )
+	{
+		const int trim = n >= 4 ? 1 : 0;
+		for( int i = trim; i < n - trim; ++i )
+		{
+			kept->writable().push_back( offset + i );
+		}
+		newVerticesPerCurve->writable().push_back( n - 2 * trim );
+		offset += n;
+	}
+
+	CurvesPrimitivePtr result = new CurvesPrimitive( newVerticesPerCurve.get(), curves->basis(), CurvesPrimitive::Wrap::Pinned );
+	for( const auto &[name, variable] : curves->variables )
+	{
+		if( variable.interpolation == PrimitiveVariable::Constant || variable.interpolation == PrimitiveVariable::Uniform )
+		{
+			result->variables[name] = variable;
+		}
+		else if( variable.interpolation == PrimitiveVariable::Vertex )
+		{
+			// Index the kept vertices, then expand.
+			IntVectorDataPtr indices = kept->copy();
+			if( variable.indices )
+			{
+				const vector<int> &original = variable.indices->readable();
+				for( int &i : indices->writable() )
+				{
+					i = original[i];
+				}
+			}
+			result->variables[name] = PrimitiveVariable( PrimitiveVariable::Vertex, PrimitiveVariable( PrimitiveVariable::Vertex, variable.data, indices ).expandedData() );
+		}
+		// Varying and FaceVarying aren't supported by `convertPrimary()`.
+	}
+	return result;
+}
+
 ccl::Hair *convertPrimary( const IECoreScene::CurvesPrimitive *curve, ccl::Scene *scene )
 {
 	assert( curve->typeId() == IECoreScene::CurvesPrimitive::staticTypeId() );
@@ -150,8 +202,23 @@ ccl::Hair *convertPrimary( const IECoreScene::CurvesPrimitive *curve, ccl::Scene
 	return hair;
 }
 
-ccl::Geometry *convert( const IECoreScenePreview::Renderer::Samples<const IECoreScene::CurvesPrimitive *> &curves, const IECoreScenePreview::Renderer::SampleTimes &times, size_t primarySampleIndex, ccl::Scene *scene )
+ccl::Geometry *convert( const IECoreScenePreview::Renderer::Samples<const IECoreScene::CurvesPrimitive *> &samples, const IECoreScenePreview::Renderer::SampleTimes &times, size_t primarySampleIndex, ccl::Scene *scene )
 {
+	vector<CurvesPrimitivePtr> trimmed;
+	IECoreScenePreview::Renderer::Samples<const IECoreScene::CurvesPrimitive *> curves;
+	for( const auto *sample : samples )
+	{
+		if( CurvesPrimitivePtr t = withoutCatmullRomEnds( sample ) )
+		{
+			trimmed.push_back( t );
+			curves.push_back( t.get() );
+		}
+		else
+		{
+			curves.push_back( sample );
+		}
+	}
+
 	if( ccl::Hair *result = convertPrimary( curves[primarySampleIndex], scene ) )
 	{
 		GeometryAlgo::convertMotion( IECoreScenePreview::Renderer::staticSamplesCast<const IECoreScene::Primitive *>( curves ), primarySampleIndex, *result );
