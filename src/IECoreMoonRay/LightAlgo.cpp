@@ -145,18 +145,18 @@ std::filesystem::path domeCacheDirectory()
 }
 
 // The direction EnvLight shows at lat-long position ( u, v ), v = 0 at the
-// top row : v = 0 is +Y, u = 0 +Z, u = 0.25 +X, u = 0.5 -Z (the same as
-// Gaffer's Cycles domes, `checks/dome_orientation.py`).
+// top row : v = 0 is +Y, u = 0 -Z, u = 0.25 +X, u = 0.5 +Z (the same as
+// Arnold and Gaffer's Cycles domes, `checks/dome_orientation.py`).
 V3f latLongDirection( float u, float v )
 {
 	const float theta = M_PI * v;
 	const float phi = 2.0f * M_PI * u;
-	return V3f( sin( theta ) * sin( phi ), cos( theta ), sin( theta ) * cos( phi ) );
+	return V3f( sin( theta ) * sin( phi ), cos( theta ), -sin( theta ) * cos( phi ) );
 }
 
 // The position in a mirrored ball image ( x right, y down, 0 to 1 ) that
 // reflects `direction`, for a ball photographed from +Z with +Y up (as
-// Gaffer's Cycles domes read UsdLux's mirroredBall).
+// Arnold and Gaffer's Cycles domes read UsdLux's mirroredBall).
 V2f mirroredBallPosition( const V3f &direction )
 {
 	// The ball's normal is halfway between the reflected direction and the
@@ -181,7 +181,8 @@ string latLongFromMirroredBall( const string &source )
 		return string();
 	}
 	fs::path result = domeCacheDirectory() / sourcePath.relative_path();
-	result += ".latlong.exr";
+	// "2" : made with the orientation fixed on 2026-12-26, so earlier copies aren't used.
+	result += ".latlong2.exr";
 	if( fs::exists( result, ec ) && fs::last_write_time( result, ec ) >= sourceTime )
 	{
 		return result.string();

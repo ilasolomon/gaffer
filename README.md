@@ -632,6 +632,15 @@ scene and in exported USD; the translation happens only inside the backend.
   `moonray:adaptive_error`, which instances don't support). Matches Cycles (`checks/moonray_displacement.py` :
   a sphere displaced by 0.25 measures 2.499 units across, 2.500 in Cycles). Unwelded vertices, such as
   the poles of Gaffer's mesh sphere, split apart when displaced, as in any renderer.
+- Volumes (`mtlx:volume`, or a native `moonray:volume`) on VDBs : a VDB loaded from a file becomes a
+  `VdbGeometry` (its `density` grid, else its first float grid) with no surface material. MaterialX `volume`
+  with `anisotropic_vdf` or `absorption_vdf`, and `uniform_edf` emission, becomes `BaseVolume` : extinction =
+  absorption + scattering, albedo = scattering / extinction, and a `geompropvalue` of a grid reads it through
+  an `OpenVdbMap`. Other VDFs (`mix_vdf`, `add_vdf`, ...) aren't supported (warned). The MachineFlesh smoke
+  renders with the hue Cycles, Arnold and RenderMan give it. MoonRay reads the VDB file itself, so VDBs
+  edited in Gaffer (no longer as in their file) aren't rendered (warned).
+- `heighttonormal` and `bump` evaluate their height one pixel over in x and in y, as MaterialX's
+  implementations do (they were stubs in MoonRay's MaterialX shaders) : the same normals as Cycles.
 - `UsdPreviewSurface` and `UsdUVTexture` render natively. A UsdPreviewSurface's `displacement` output
   becomes a NormalDisplacement of its `displacement` input (object space units along the normal), as the
   MaterialX displacement above (`checks/moonray_displacement.py`, USD=1 : the same shapes as the MaterialX
@@ -713,7 +722,8 @@ scene and in exported USD; the translation happens only inside the backend.
 **Batch rendering**
 
 - MoonRay's messages are mapped to Gaffer's levels : fatal and error lines to errors, warnings to warnings,
-  progress and written images to info, the statistics to debug.
+  progress and written images to info, the statistics to debug. When MoonRay fails, one error says how it
+  ended (exit status or signal) with its last 40 lines of output, whatever their level.
 - Cancelling a render stops MoonRay (the launcher has to forward the signal, see below).
 
 **Interactive rendering, in Gaffer's Viewer**
@@ -809,9 +819,8 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
   interactive render, from a MoonRay bug (its orthographic rays take their direction with a point
   transform). Perspective cameras are fine.
 - AOVs : closest-filtered outputs are infinite in empty pixels (not `id` and `instanceID`, which are zero); Cryptomatte is object
-  names only and batch only; camera-visible lights (a dome seen directly) are in no light path expression
-  in MoonRay's default vectorized mode, so passes add up to less than the beauty where the dome shows;
-  `primvar:` outputs need a primvar of the type they ask for.
+  names only and batch only; `primvar:` outputs need a primvar of the type they ask for. (Camera-visible
+  lights are in the light path expressions in vectorized mode too, with the patched MoonRay.)
 - In MoonRay's viewer : moving its camera doesn't move Gaffer's; geometry edits reload the whole scene,
   which takes a while for large scenes (textures are read again).
 - Not translated yet : crop and overscan.
@@ -833,7 +842,7 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
    Arras session.
 4. Production features : AOVs (*done* : LPEs, state and material AOVs, IDs, Cryptomatte), instancing
    (*done* : automatic instancing, point instancers and capsules),
-   light linking (*done*), motion blur (*done*), volumes, denoising.
+   light linking (*done*), motion blur (*done*), volumes (*done* : VDBs, MaterialX and native volume shaders), denoising.
 
 # Gaffer #
 

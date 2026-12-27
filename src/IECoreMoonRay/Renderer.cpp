@@ -47,6 +47,8 @@
 #include "GafferScene/Private/IECoreScenePreview/Procedural.h"
 #include "GafferScene/Private/IECoreScenePreview/Renderer.h"
 
+#include "IECoreVDB/VDBObject.h"
+
 #include "IECoreScene/Camera.h"
 #include "IECoreScene/CurvesPrimitive.h"
 #include "IECoreScene/MeshPrimitive.h"
@@ -85,6 +87,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <cstring>
@@ -153,6 +156,10 @@ const InternedString g_mtlxDisplacementAttributeName( "mtlx:displacement" );
 const vector<InternedString> g_displacementAttributeNames = {
 	g_displacementAttributeName, g_mtlxDisplacementAttributeName, "mtlx:displacement:full", "displacement"
 };
+const InternedString g_volumeAttributeName( "moonray:volume" );
+// In order of preference, for VDBs. MaterialX volumes are converted for each
+// VDB (see `MaterialXAlgo::convertVolume()`).
+const vector<InternedString> g_volumeAttributeNames = { g_volumeAttributeName, "mtlx:volume" };
 const InternedString g_lightAttributeName( "moonray:light" );
 // As the LightFilter node names it.
 const InternedString g_lightFilterAttributeName( "moonray:lightFilter:filter" );
@@ -180,6 +187,7 @@ bool isGeometryAttribute( const InternedString &name )
 		s.compare( 0, g_moonRayPrefix.size(), g_moonRayPrefix ) == 0 &&
 		name != g_surfaceAttributeName &&
 		name != g_displacementAttributeName &&
+		name != g_volumeAttributeName &&
 		name != g_lightAttributeName &&
 		name != g_lightFilterAttributeName
 	;
@@ -206,11 +214,13 @@ bool startsWith( const string &s, const string &prefix )
 // errors and warnings with escape sequences and prefixes them with their
 // level; with `-info` it also prints statistics after a time and memory
 // prefix. Those, and other lines, are debug messages, except the progress
-// and the images written (but not `hiddenOutput`).
-void moonrayMessage( const string &output, const string &hiddenOutput )
+// and the images written (but not `hiddenOutput`). Returns the level used,
+// and the line without escape sequences in `text`.
+Msg::Level moonrayMessage( const string &output, const string &hiddenOutput, string *text = nullptr )
 {
 	static const std::regex g_escape( "\x1b\\[[0-9;]*[A-Za-z]" );
-	static const std::regex g_level( "^\\s*(Fatal|Error|ERROR|Warning|Info|Debug): ?(.*)$" );
+	// MoonRay's logger writes `Warning (lib.render): ...`.
+	static const std::regex g_level( "^\\s*(Fatal|Error|ERROR|Warning|Info|Debug)(?: \\([^)]*\\))?: ?(.*)$" );
 	static const std::regex g_info( "^[0-9]+:[0-9]{2}:[0-9]{2} +[0-9.]+ [KMGT]?B \\| ?(.*)$" );
 
 	string line = std::regex_replace( output, g_escape, "" );
@@ -218,32 +228,115 @@ void moonrayMessage( const string &output, const string &hiddenOutput )
 	{
 		line.pop_back();
 	}
+	if( text )
+	{
+		*text = line;
+	}
 	if( line.empty() )
 	{
-		return;
+		return Msg::Invalid;
 	}
 
 	std::smatch match;
 	if( std::regex_match( line, match, g_level ) )
 	{
 		const string level = match[1];
-		const Msg::Level msgLevel =
+		Msg::Level msgLevel =
 			level == "Fatal" || level == "Error" || level == "ERROR" ? Msg::Error :
 			level == "Warning" ? Msg::Warning :
 			level == "Info" ? Msg::Info : Msg::Debug
 		;
+		// MoonRay's environment light sampling skips the 1x1 level of every
+		// mipmapped map (a workaround in `Distribution.cc`), and says so : it
+		// isn't something to act on.
+		if( msgLevel == Msg::Warning && match.str( 2 ) == "1x1 mip level not supported at present" )
+		{
+			msgLevel = Msg::Debug;
+		}
 		msg( msgLevel, "MoonRay", match.str( 2 ) );
-		return;
+		return msgLevel;
 	}
 
-	string text = line;
+	string message = line;
 	if( std::regex_match( line, match, g_info ) )
 	{
-		text = match.str( 1 );
+		message = match.str( 1 );
 	}
-	const bool info = startsWith( text, "Rendering [" ) || ( startsWith( text, "Wrote " ) && text != "Wrote " + hiddenOutput );
-	msg( info ? Msg::Info : Msg::Debug, "MoonRay", text );
+	const bool info = startsWith( message, "Rendering [" ) || ( startsWith( message, "Wrote " ) && message != "Wrote " + hiddenOutput );
+	const Msg::Level level = info ? Msg::Info : Msg::Debug;
+	msg( level, "MoonRay", message );
+	return level;
 }
+
+// Keeps the last lines of MoonRay's output that were only debug messages,
+// so that when MoonRay fails, what it printed last (an uncaught exception,
+// an assertion, the call stack) can be shown as an error.
+class FailureOutput
+{
+
+	public :
+
+		void add( const string &output, const string &hiddenOutput )
+		{
+			string text;
+			if( moonrayMessage( output, hiddenOutput, &text ) == Msg::Debug )
+			{
+				m_lines.push_back( text );
+				if( m_lines.size() > g_maxLines )
+				{
+					m_lines.pop_front();
+				}
+			}
+		}
+
+		// Describes how the process with `status` (from `waitpid()` or
+		// `pclose()`) ended, and the output kept.
+		string describe( int status ) const
+		{
+			string result;
+			if( status == -1 )
+			{
+				result = "could not be waited for";
+			}
+			else if( WIFSIGNALED( status ) )
+			{
+				result = fmt::format( "was stopped by signal {} ({})", WTERMSIG( status ), strsignal( WTERMSIG( status ) ) );
+			}
+			else if( WIFEXITED( status ) )
+			{
+				const int code = WEXITSTATUS( status );
+				// `sh -c` exits with 128 plus the signal that stopped its command.
+				if( code > 128 && code < 128 + NSIG )
+				{
+					result = fmt::format( "was stopped by signal {} ({})", code - 128, strsignal( code - 128 ) );
+				}
+				else
+				{
+					result = fmt::format( "exited with status {}", code );
+				}
+			}
+			else
+			{
+				result = fmt::format( "ended with status {}", status );
+			}
+
+			if( !m_lines.empty() )
+			{
+				result += ". Its last output was :\n";
+				for( const auto &line : m_lines )
+				{
+					result += "\n" + line;
+				}
+			}
+			return result;
+		}
+
+	private :
+
+		static constexpr size_t g_maxLines = 40;
+		std::deque<string> m_lines;
+
+};
 
 string shellQuote( const string &s )
 {
@@ -297,6 +390,17 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 			{
 				if( ( m_displacement = convertNetwork( attributes, name, context, shaderCache, textureCache, /* displacement = */ true ) ) )
 				{
+					break;
+				}
+			}
+
+			for( const auto &name : g_volumeAttributeNames )
+			{
+				auto network = attributes->member<const ShaderNetwork>( name );
+				if( network && network->getOutput() )
+				{
+					m_volume = network;
+					m_mtlxVolume = name != g_volumeAttributeName;
 					break;
 				}
 			}
@@ -435,6 +539,67 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 			return m_curvesSurface ? m_curvesSurface->asA<rdl2::Material>() : surface();
 		}
 		rdl2::Displacement *displacement() const { return m_displacement ? m_displacement->asA<rdl2::Displacement>() : nullptr; }
+
+		const ShaderNetwork *volumeNetwork() const { return m_volume.get(); }
+
+		// The volume shader for `geometry`, a VdbGeometry with `grids`. MaterialX
+		// networks are converted for each geometry, since they read its grids.
+		// Called with the lock held.
+		rdl2::VolumeShader *volumeShader( rdl2::Geometry *geometry, const vector<string> &grids, rdl2::SceneContext &context, ShaderCache &shaderCache, TextureCache *textureCache ) const
+		{
+			if( !m_volume )
+			{
+				return nullptr;
+			}
+			IECore::MurmurHash h = m_volume->Object::hash();
+			if( m_mtlxVolume )
+			{
+				h.append( geometry->getName() );
+				h.append( geometry->get<rdl2::String>( "density_grid" ) );
+				for( const auto &g : grids )
+				{
+					h.append( g );
+				}
+			}
+			auto it = shaderCache.find( h );
+			if( it != shaderCache.end() )
+			{
+				return it->second ? it->second->asA<rdl2::VolumeShader>() : nullptr;
+			}
+
+			rdl2::SceneObject *result = nullptr;
+			const string prefix = "volume:" + h.toString();
+			if( !m_mtlxVolume )
+			{
+				result = ShaderNetworkAlgo::convert( m_volume.get(), prefix, context, textureCache );
+			}
+			else if( ConstShaderNetworkPtr converted = MaterialXAlgo::convertVolume( m_volume.get(), geometry->get<rdl2::String>( "density_grid" ), grids ) )
+			{
+				result = ShaderNetworkAlgo::convert( converted.get(), prefix, context, textureCache );
+				// The grids are read from the geometry.
+				for( const auto &[handle, shader] : converted->shaders() )
+				{
+					if( shader->getName() != "OpenVdbMap" )
+					{
+						continue;
+					}
+					const string name = prefix + "/" + handle.string();
+					if( context.sceneObjectExists( name ) )
+					{
+						rdl2::SceneObject *map = context.getSceneObject( name );
+						rdl2::SceneObject::UpdateGuard guard( map );
+						map->set( "openvdb_geometry", static_cast<rdl2::SceneObject *>( geometry ) );
+					}
+				}
+			}
+			if( result && !result->isA<rdl2::VolumeShader>() )
+			{
+				msg( Msg::Warning, g_context, fmt::format( "\"{}\" is not a volume shader", result->getSceneClass().getName() ) );
+				result = nullptr;
+			}
+			shaderCache[h] = result;
+			return result ? result->asA<rdl2::VolumeShader>() : nullptr;
+		}
 		const ShaderNetwork *lightShader() const { return m_lightShader.get(); }
 		const ShaderNetwork *lightFilterShader() const { return m_lightFilterShader.get(); }
 		/// Applied before the light's transform.
@@ -535,6 +700,8 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 		mutable rdl2::SceneObject *m_curvesSurface = nullptr;
 		mutable bool m_curvesSurfaceConverted = false;
 		rdl2::SceneObject *m_displacement = nullptr;
+		ConstShaderNetworkPtr m_volume;
+		bool m_mtlxVolume = false;
 		ConstShaderNetworkPtr m_lightShader;
 		ConstShaderNetworkPtr m_lightFilterShader;
 		M44f m_lightCorrection;
@@ -1323,6 +1490,9 @@ struct GeometryEntry
 	ConstMoonRayAttributesPtr attributes;
 	// Curves get their own variant of MaterialX surfaces.
 	bool curves = false;
+	// A VdbGeometry, with these grids, takes a volume shader.
+	bool volume = false;
+	std::vector<std::string> volumeGrids;
 	LightLinks links;
 	bool removed = false;
 };
@@ -1971,6 +2141,11 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			entry->geometry = geometry;
 			entry->curves = curves;
 			entry->instanceable = !deforming && canInstance( samples[0].get() );
+			if( auto vdb = runTimeCast<const IECoreVDB::VDBObject>( samples[0].get() ) )
+			{
+				entry->volume = true;
+				entry->volumeGrids = vdb->gridNames();
+			}
 			entry->attributes = moonRayAttributes;
 			entry->attributes->apply( geometry );
 			GeometryAlgo::convertUserAttributes( moonRayAttributes->userAttributes(), geometry, m_context );
@@ -2623,19 +2798,25 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 						continue;
 					}
 					rdl2::Material *surface = nullptr;
+					rdl2::VolumeShader *volumeShader = nullptr;
 					if( entry->attributes )
 					{
 						surface = entry->curves ?
 							entry->attributes->curvesSurface( m_context, m_shaderCache, textureCache() ) :
 							entry->attributes->surface()
 						;
+						if( entry->volume )
+						{
+							volumeShader = entry->attributes->volumeShader( entry->geometry, entry->volumeGrids, m_context, m_shaderCache, textureCache() );
+						}
 					}
 					// Instancers take their prototypes' sets.
 					const LightLinks &links = entry->prototype || entry->pointPrototypes.size() ? LightLinks() : entry->links;
 					layerContents.push_back( {
-						entry->geometry, surface ? surface : defaultMaterial,
+						// A VdbGeometry with a material renders its bounds as a surface.
+						entry->geometry, entry->volume ? nullptr : ( surface ? surface : defaultMaterial ),
 						entry->attributes ? entry->attributes->displacement() : nullptr,
-						linkedLightSet( links, lightSet ), linkedShadowSet( links, lights, shadowless )
+						linkedLightSet( links, lightSet ), linkedShadowSet( links, lights, shadowless ), volumeShader
 					} );
 				}
 
@@ -2709,6 +2890,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 						assignment.mLightSet = e.lightSet;
 						assignment.mDisplacement = e.displacement;
 						assignment.mShadowSet = e.shadowSet;
+						assignment.mVolumeShader = e.volumeShader;
 						layer->assign( e.geometry, "", assignment );
 					}
 					m_layerContents = std::move( layerContents );
@@ -3421,8 +3603,21 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			if( m_viewerPid > 0 )
 			{
-				int status;
-				if( waitpid( m_viewerPid, &status, WNOHANG ) == m_viewerPid )
+				bool closed = false;
+				{
+					std::lock_guard<std::mutex> reapLock( m_viewerReapMutex );
+					int status;
+					if( !m_viewerReaped && waitpid( m_viewerPid, &status, WNOHANG ) == m_viewerPid )
+					{
+						m_viewerReaped = true;
+						if( !WIFEXITED( status ) || WEXITSTATUS( status ) != 0 )
+						{
+							msg( Msg::Error, g_context, "MoonRay's viewer " + FailureOutput().describe( status ) );
+						}
+					}
+					closed = m_viewerReaped;
+				}
+				if( closed )
 				{
 					// The viewer was closed : open it again.
 					m_viewerPid = 0;
@@ -3514,14 +3709,21 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			m_viewerPid = pid;
 			m_stopOutput = false;
+			{
+				std::lock_guard<std::mutex> reapLock( m_viewerReapMutex );
+				m_viewerReaped = false;
+				m_stopReaping = false;
+			}
 			const int fd = fds[0];
 			const string hiddenOutput = m_viewerOutput;
 			IECore::MessageHandlerPtr handler = m_messageHandler ? m_messageHandler : IECore::MessageHandler::currentHandler();
 			m_outputThread = std::thread(
-				[this, fd, hiddenOutput, handler] {
+				[this, fd, pid, hiddenOutput, handler] {
 					const IECore::MessageHandler::Scope s( handler.get() );
 					string line;
 					char buffer[4096];
+					FailureOutput failureOutput;
+					bool ended = false;
 					while( !m_stopOutput )
 					{
 						pollfd p = { fd, POLLIN, 0 };
@@ -3532,13 +3734,14 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 						const ssize_t n = read( fd, buffer, sizeof( buffer ) );
 						if( n <= 0 )
 						{
+							ended = true;
 							break;
 						}
 						for( ssize_t i = 0; i < n; ++i )
 						{
 							if( buffer[i] == '\n' )
 							{
-								moonrayMessage( line, hiddenOutput );
+								failureOutput.add( line, hiddenOutput );
 								line.clear();
 							}
 							else
@@ -3548,6 +3751,34 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 						}
 					}
 					close( fd );
+					if( !ended )
+					{
+						return;
+					}
+					// The viewer closed its output without being stopped : it was
+					// closed, or it failed. Wait for it, unless `stopViewer()` or
+					// `renderViewer()` does.
+					for( int i = 0; i < 100; ++i )
+					{
+						{
+							std::lock_guard<std::mutex> reapLock( m_viewerReapMutex );
+							if( m_stopReaping || m_viewerReaped )
+							{
+								return;
+							}
+							int status;
+							if( waitpid( pid, &status, WNOHANG ) == pid )
+							{
+								m_viewerReaped = true;
+								if( !WIFEXITED( status ) || WEXITSTATUS( status ) != 0 )
+								{
+									msg( Msg::Error, g_context, "MoonRay's viewer " + failureOutput.describe( status ) );
+								}
+								return;
+							}
+						}
+						std::this_thread::sleep_for( std::chrono::milliseconds( 50 ) );
+					}
 				}
 			);
 		}
@@ -3563,6 +3794,16 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 		void stopViewer()
 		{
+			bool reaped;
+			{
+				std::lock_guard<std::mutex> reapLock( m_viewerReapMutex );
+				m_stopReaping = true;
+				reaped = m_viewerReaped;
+			}
+			if( m_viewerPid > 0 && reaped )
+			{
+				m_viewerPid = 0;
+			}
 			if( m_viewerPid > 0 )
 			{
 				// The launcher may need a moment to stop MoonRay in a container.
@@ -3621,9 +3862,10 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				throw IECore::Exception( "Failed to run MoonRay : " + command );
 			}
 			char buffer[4096];
+			FailureOutput failureOutput;
 			while( fgets( buffer, sizeof( buffer ), pipe ) )
 			{
-				moonrayMessage( buffer, defaultOutputPath.string() );
+				failureOutput.add( buffer, defaultOutputPath.string() );
 			}
 			const int status = pclose( pipe );
 
@@ -3640,6 +3882,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			if( status == -1 || !WIFEXITED( status ) || WEXITSTATUS( status ) != 0 )
 			{
+				const string description = failureOutput.describe( status );
+				msg( Msg::Error, g_context, "MoonRay " + description );
 				throw IECore::Exception( fmt::format( "MoonRay failed (status {}) : {}", status, command ) );
 			}
 
@@ -3750,11 +3994,12 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			rdl2::Displacement *displacement;
 			rdl2::LightSet *lightSet;
 			rdl2::ShadowSet *shadowSet;
+			rdl2::VolumeShader *volumeShader = nullptr;
 			bool operator==( const LayerEntry &other ) const
 			{
 				return
 					geometry == other.geometry && material == other.material && displacement == other.displacement &&
-					lightSet == other.lightSet && shadowSet == other.shadowSet
+					lightSet == other.lightSet && shadowSet == other.shadowSet && volumeShader == other.volumeShader
 				;
 			}
 		};
@@ -3835,6 +4080,11 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		pid_t m_viewerPid = 0;
 		std::thread m_outputThread;
 		std::atomic<bool> m_stopOutput = false;
+		// Guards waiting for the viewer, which the output thread does when
+		// the viewer closes its output.
+		std::mutex m_viewerReapMutex;
+		bool m_viewerReaped = false;
+		bool m_stopReaping = false;
 		bool m_outputsReported = false;
 		// RenderOutputs for `ieDisplay` outputs, by object name.
 		std::map<string, ConstOutputPtr> m_displayRenderOutputs;
@@ -4065,7 +4315,10 @@ bool MoonRayObject::attributes( const Renderer::AttributesInterface *attributes 
 	{
 		m_renderer->applyUserAttributes( m_entry, moonRayAttributes );
 	}
-	if( !previous || previous->surface() != moonRayAttributes->surface() || previous->displacement() != moonRayAttributes->displacement() )
+	if(
+		!previous || previous->surface() != moonRayAttributes->surface() || previous->displacement() != moonRayAttributes->displacement() ||
+		previous->volumeNetwork() != moonRayAttributes->volumeNetwork()
+	)
 	{
 		m_renderer->membershipChanged();
 	}

@@ -553,6 +553,7 @@ class FloatExpression
 			}
 			return binary( "multiply", a, b, []( float x, float y ) { return x * y; } );
 		}
+		T divide( const T &a, const T &b ) { return binary( "divide", a, b, []( float x, float y ) { return y != 0.0f ? x / y : 0.0f; } ); }
 		T max( const T &a, const T &b ) { return binary( "max", a, b, []( float x, float y ) { return std::max( x, y ); } ); }
 		T min( const T &a, const T &b ) { return binary( "min", a, b, []( float x, float y ) { return std::min( x, y ); } ); }
 
@@ -715,6 +716,8 @@ struct SurfaceModel
 	const char *subsurfaceRadiusLength;
 	// The `mode` of the model's `sheen_bsdf`.
 	const char *sheenMode;
+	// OpenPBR's `coat_darkening`, none in standard_surface.
+	const char *coatDarkening = nullptr;
 };
 
 CompoundDataPtr defaults( std::initializer_list<std::pair<const char *, DataPtr>> values )
@@ -803,13 +806,13 @@ const SurfaceModel &openPBRSurface()
 			{ "fuzz_roughness", new FloatData( 0.5f ) },
 			{ "coat_weight", new FloatData( 0.0f ) }, { "coat_color", new Color3fData( Color3f( 1.0f ) ) },
 			{ "coat_roughness", new FloatData( 0.0f ) }, { "coat_roughness_anisotropy", new FloatData( 0.0f ) },
-			{ "coat_ior", new FloatData( 1.6f ) },
+			{ "coat_ior", new FloatData( 1.6f ) }, { "coat_darkening", new FloatData( 1.0f ) },
 			{ "thin_film_weight", new FloatData( 0.0f ) },
 			{ "emission_luminance", new FloatData( 0.0f ) }, { "emission_color", new Color3fData( Color3f( 1.0f ) ) },
 			{ "geometry_opacity", new FloatData( 1.0f ) }, { "geometry_thin_walled", new BoolData( false ) },
 		} ),
 		"subsurface_weight", "subsurface_color", "subsurface_radius_scale", "subsurface_radius",
-		"zeltner"
+		"zeltner", "coat_darkening"
 	};
 	return g_model;
 }
@@ -891,6 +894,7 @@ class SurfaceConverter
 				m_material->parameters()["thin_geometry"] = new BoolData( floatValue( value( m.thinWalled ) ) != 0.0f );
 			}
 			normal( "input_normal", m.normal, nullptr );
+			coatDarkening();
 
 			warnUnsupported();
 
@@ -1110,6 +1114,14 @@ class SurfaceConverter
 		// `bg` * ( 1 - `mix` ) + `fg` * `mix`.
 		Term mixColor( const Term &fg, const Term &bg, const Term &mix, const string &suffix )
 		{
+			if( !mix.source && floatValue( mix.value.get() ) <= 0.0f )
+			{
+				return bg;
+			}
+			if( !mix.source && floatValue( mix.value.get() ) >= 1.0f )
+			{
+				return fg;
+			}
 			if( !fg.source && !bg.source && !mix.source )
 			{
 				const float t = floatValue( mix.value.get() );
@@ -1120,6 +1132,113 @@ class SurfaceConverter
 			setNodeInput( handle, "bg", bg.source ? bg : Term{ new Color3fData( colorValue( bg.value.get() ) ), {} } );
 			setNodeInput( handle, "mix", mix.source ? mix : Term{ new FloatData( floatValue( mix.value.get() ) ), {} } );
 			return { nullptr, { handle, InternedString() } };
+		}
+
+		// `a` `op` `b` per channel, for "multiply", "subtract" and "divide" :
+		// folded when both are values, else a MaterialX node.
+		Term colorOp( const string &op, const Term &a, const Term &b, const string &suffix )
+		{
+			if( !a.source && !b.source )
+			{
+				const Color3f x = colorValue( a.value.get() );
+				const Color3f y = colorValue( b.value.get() );
+				Color3f r;
+				for( int i = 0; i < 3; ++i )
+				{
+					r[i] = op == "multiply" ? x[i] * y[i] : op == "subtract" ? x[i] - y[i] : ( y[i] != 0.0f ? x[i] / y[i] : 0.0f );
+				}
+				return { new Color3fData( r ), {} };
+			}
+			if( op == "multiply" )
+			{
+				for( const auto &[x, y] : { std::make_pair( &a, &b ), std::make_pair( &b, &a ) } )
+				{
+					if( !x->source && colorValue( x->value.get() ) == Color3f( 1.0f ) )
+					{
+						return *y;
+					}
+				}
+			}
+			const InternedString handle = addNode( "ND_" + op + "_color3", suffix );
+			for( const auto &[name, t] : { std::make_pair( "in1", &a ), std::make_pair( "in2", &b ) } )
+			{
+				setNodeInput( handle, name, t->source ? *t : Term{ new Color3fData( colorValue( t->value.get() ) ), {} } );
+			}
+			return { nullptr, { handle, InternedString() } };
+		}
+
+		// What `destination` was given : a value or a connection.
+		Term assigned( const char *destination ) const
+		{
+			for( const auto &c : m_connections )
+			{
+				if( c.destination.name == destination )
+				{
+					return { nullptr, c.source };
+				}
+			}
+			return { m_material->parametersData()->member<Data>( destination ), {} };
+		}
+
+		void reassign( const char *destination, const Term &t )
+		{
+			m_connections.erase(
+				std::remove_if(
+					m_connections.begin(), m_connections.end(),
+					[destination]( const ShaderNetwork::Connection &c ) { return c.destination.name == destination; }
+				),
+				m_connections.end()
+			);
+			m_material->parameters().erase( destination );
+			assign( destination, t );
+		}
+
+		// OpenPBR darkens the base under a coat by the light the coat reflects
+		// back into it : the base is multiplied by `( 1 - K ) / ( 1 - E K )`, K
+		// being the coat's internal reflectance and E the base's albedo, estimated
+		// as in MaterialX's graph, and mixed in by `coat_weight * coat_darkening`.
+		// DwaBaseMaterial's clearcoat only takes its Fresnel off the base (as
+		// `coat_darkening` 0 does), so the colours of everything under it are
+		// multiplied by that factor : the diffuse or subsurface, the metal, the
+		// dielectric reflection and the transmission. Fuzz and emission aren't
+		// darkened, as in OpenPBR.
+		void coatDarkening()
+		{
+			const SurfaceModel &m = m_model;
+			if( !m.coatDarkening )
+			{
+				return;
+			}
+			const Term amount = floatTimesFloat( term( m.coatWeight ), term( m.coatDarkening ), "coatDarkeningAmount" );
+			if( !amount.source && floatValue( amount.value.get() ) <= 0.0f )
+			{
+				return;
+			}
+
+			// K = 1 - ( 1 - F0 ) / ior^2, F0 = ( ( ior - 1 ) / ( ior + 1 ) )^2.
+			FloatExpression<Term> e( m_network, m_handle.string() + ".coatDarkening", m_shader->getType() );
+			const Term one = e.constant( 1.0f );
+			const Term ior = term( m.coatIOR );
+			const Term f0Root = e.divide( e.subtract( ior, one ), e.add( ior, one ) );
+			const Term k = e.subtract( one, e.divide( e.subtract( one, e.multiply( f0Root, f0Root ) ), e.multiply( ior, ior ) ) );
+
+			// E : the metal's `base_color * specular_weight`, mixed by the metalness
+			// with the dielectric's base or subsurface colour.
+			const Term metal = colorTimesFloat( term( m.baseColor ), term( m.specularWeight ), "coatDarkeningMetal" );
+			const Term dielectric = mixColor( term( m.subsurfaceColor ), term( m.baseColor ), term( m.subsurfaceWeight ), "coatDarkeningDielectric" );
+			const Term albedo = mixColor( metal, dielectric, term( m.metalness ), "coatDarkeningAlbedo" );
+
+			const Term white = { new Color3fData( Color3f( 1.0f ) ), {} };
+			const Term denominator = colorOp( "subtract", white, colorTimesFloat( albedo, k, "coatDarkeningEK" ), "coatDarkeningDenominator" );
+			const Term darkening = colorTimesFloat(
+				colorOp( "divide", white, denominator, "coatDarkeningReciprocal" ), e.subtract( one, k ), "coatDarkeningFactor"
+			);
+			const Term factor = mixColor( darkening, white, amount, "coatDarkeningMix" );
+
+			for( const char *destination : { "albedo", "metallic_color", "metallic_edge_color", "specular_tint", "transmission_color" } )
+			{
+				reassign( destination, colorOp( "multiply", assigned( destination ), factor, fmt::format( "coatDarkening.{}", destination ) ) );
+			}
 		}
 
 		// DwaBaseMaterial's subsurface replaces its diffuse : `albedo` is then the
@@ -2401,6 +2520,205 @@ bool convertDisplacementShader( ShaderNetwork *network )
 	return true;
 }
 
+// MaterialX volumes
+// =================
+//
+// MoonRay's BaseVolume describes a medium by its extinction (`attenuation_color`),
+// its scattering albedo (`diffuse_color`), its anisotropy and its emission, where
+// MaterialX's VDFs give absorption and scattering coefficients. A VdbGeometry
+// multiplies the extinction by its density grid, which MaterialX graphs read
+// themselves (with `geompropvalue`) : the extinction is divided by that grid,
+// read by an OpenVdbMap, so that the graph's coefficients are the ones rendered.
+// The grids the graph reads become OpenVdbMaps too. MoonRay evaluates the
+// extinction on a grid baked at the VDB's resolution.
+
+struct VolumeTerm
+{
+	Color3f value;
+	// Connected, for a value only known at render time.
+	ShaderNetwork::Parameter source;
+};
+
+VolumeTerm volumeTerm( const ShaderNetwork *network, const InternedString &handle, const Shader *shader, const InternedString &name, const Color3f &fallback )
+{
+	if( const ShaderNetwork::Parameter source = network->input( { handle, name } ) )
+	{
+		return { Color3f( 1.0f ), source };
+	}
+	return { colorValue( shader->parametersData()->member<Data>( name ), fallback ), {} };
+}
+
+// Adds a MaterialX `<op>_color3` node (or `<op>_color3FA` with a float `b`),
+// unless both terms are constants, which are combined here.
+VolumeTerm volumeOp( ShaderNetwork *network, const string &op, const VolumeTerm &a, const VolumeTerm &b, const string &handleBase, bool floatB = false )
+{
+	if( !a.source && !b.source )
+	{
+		Color3f r;
+		for( int i = 0; i < 3; ++i )
+		{
+			const float x = a.value[i], y = b.value[i];
+			r[i] = op == "add" ? x + y : op == "divide" ? ( y != 0.0f ? x / y : 0.0f ) : std::max( x, y );
+		}
+		return { r, {} };
+	}
+
+	const InternedString handle = uniqueHandle( network, handleBase );
+	ShaderPtr shader = new Shader( "ND_" + op + "_color3" + ( floatB ? "FA" : "" ), "mtlx:shader" );
+	shader->parameters()["in1"] = new Color3fData( a.value );
+	if( floatB )
+	{
+		shader->parameters()["in2"] = new FloatData( b.value[0] );
+	}
+	else
+	{
+		shader->parameters()["in2"] = new Color3fData( b.value );
+	}
+	network->addShader( handle, std::move( shader ) );
+	if( a.source )
+	{
+		network->addConnection( { a.source, { handle, "in1" } } );
+	}
+	if( b.source )
+	{
+		network->addConnection( { b.source, { handle, "in2" } } );
+	}
+	return { Color3f( 1.0f ), { handle, InternedString() } };
+}
+
+void setVolumeInput( ShaderNetwork *network, const InternedString &handle, const InternedString &name, const VolumeTerm &term )
+{
+	ShaderPtr shader = network->getShader( handle )->copy();
+	shader->parameters()[name] = new Color3fData( term.source ? Color3f( 1.0f ) : term.value );
+	network->setShader( handle, std::move( shader ) );
+	if( term.source )
+	{
+		network->addConnection( { term.source, { handle, name } } );
+	}
+}
+
+void removeInputConnections( ShaderNetwork *network, const InternedString &handle )
+{
+	const auto range = network->inputConnections( handle );
+	const vector<ShaderNetwork::Connection> connections( range.begin(), range.end() );
+	for( const auto &c : connections )
+	{
+		network->removeConnection( c );
+	}
+}
+
+ShaderPtr openVdbMap( const string &grid, const Color3f &defaultValue )
+{
+	ShaderPtr map = new Shader( "OpenVdbMap", "mtlx:shader" );
+	map->parameters()["grid_name"] = new StringData( grid );
+	map->parameters()["vdb_source"] = new IntData( 1 ); // from OpenVdbGeometry
+	map->parameters()["interpolation"] = new IntData( 1 ); // box (trilinear)
+	map->parameters()["default_value"] = new Color3fData( defaultValue );
+	return map;
+}
+
+bool convertVolumeShader( ShaderNetwork *network, const string &densityGrid, const std::vector<string> &grids )
+{
+	const InternedString handle = network->getOutput().shader;
+	const ConstShaderPtr volume = network->getShader( handle );
+	if( volume->getName() != "ND_volume" )
+	{
+		msg( Msg::Warning, g_context, fmt::format( "MaterialX volume \"{}\" isn't supported by MoonRay, ignoring the network", volume->getName() ) );
+		return false;
+	}
+
+	// The grids the graph reads. Collected first : the network can't be
+	// changed while its shaders or connections are iterated.
+	vector<std::pair<InternedString, ConstShaderPtr>> gridReaders;
+	for( const auto &[shaderHandle, shader] : network->shaders() )
+	{
+		if( !boost::starts_with( shader->getName(), "ND_geompropvalue_" ) )
+		{
+			continue;
+		}
+		const string grid = stringValue( shader->parametersData()->member<Data>( "geomprop" ) );
+		if( std::find( grids.begin(), grids.end(), grid ) != grids.end() )
+		{
+			gridReaders.push_back( { shaderHandle, shader } );
+		}
+	}
+	for( const auto &[shaderHandle, shader] : gridReaders )
+	{
+		removeInputConnections( network, shaderHandle );
+		network->setShader(
+			shaderHandle,
+			openVdbMap( stringValue( shader->parametersData()->member<Data>( "geomprop" ) ), colorValue( shader->parametersData()->member<Data>( "default" ) ) )
+		);
+	}
+
+	VolumeTerm absorption = { Color3f( 0.0f ), {} };
+	VolumeTerm scattering = { Color3f( 0.0f ), {} };
+	VolumeTerm anisotropy = { Color3f( 0.0f ), {} };
+	if( const ShaderNetwork::Parameter vdfSource = network->input( { handle, "vdf" } ) )
+	{
+		const ConstShaderPtr vdf = network->getShader( vdfSource.shader );
+		if( vdf->getName() != "ND_anisotropic_vdf" && vdf->getName() != "ND_absorption_vdf" )
+		{
+			msg( Msg::Warning, g_context, fmt::format( "MaterialX VDF \"{}\" isn't supported by MoonRay, ignoring the network. Only `anisotropic_vdf` and `absorption_vdf` are.", vdf->getName() ) );
+			return false;
+		}
+		absorption = volumeTerm( network, vdfSource.shader, vdf.get(), "absorption", Color3f( 0.0f ) );
+		if( vdf->getName() == "ND_anisotropic_vdf" )
+		{
+			scattering = volumeTerm( network, vdfSource.shader, vdf.get(), "scattering", Color3f( 0.0f ) );
+			anisotropy = volumeTerm( network, vdfSource.shader, vdf.get(), "anisotropy", Color3f( 0.0f ) );
+		}
+	}
+
+	VolumeTerm emission = { Color3f( 0.0f ), {} };
+	if( const ShaderNetwork::Parameter edfSource = network->input( { handle, "edf" } ) )
+	{
+		const ConstShaderPtr edf = network->getShader( edfSource.shader );
+		if( edf->getName() == "ND_uniform_edf" )
+		{
+			emission = volumeTerm( network, edfSource.shader, edf.get(), "color", Color3f( 1.0f ) );
+		}
+		else
+		{
+			msg( Msg::Warning, g_context, fmt::format( "MaterialX EDF \"{}\" isn't supported in a MoonRay volume, ignoring it. Only `uniform_edf` is.", edf->getName() ) );
+		}
+	}
+
+	removeInputConnections( network, handle );
+	ShaderPtr baseVolume = new Shader( "BaseVolume", volume->getType() );
+	baseVolume->parameters()["attenuation_intensity"] = new FloatData( 1.0f );
+	baseVolume->parameters()["attenuation_factor"] = new FloatData( 1.0f );
+	baseVolume->parameters()["emission_intensity"] = new FloatData( 1.0f );
+	baseVolume->parameters()["anisotropy"] = new FloatData( anisotropy.source ? 1.0f : anisotropy.value[0] );
+	network->setShader( handle, std::move( baseVolume ) );
+
+	const string base = handle.string() + ".";
+	const VolumeTerm extinction = volumeOp( network, "add", absorption, scattering, base + "extinction" );
+	const VolumeTerm albedo = volumeOp(
+		network, "divide", scattering,
+		volumeOp( network, "max", extinction, { Color3f( 1e-6f ), {} }, base + "extinctionNonZero", /* floatB = */ true ),
+		base + "albedo"
+	);
+
+	const InternedString densityHandle = uniqueHandle( network, base + "density" );
+	network->addShader( densityHandle, openVdbMap( densityGrid, Color3f( 0.0f ) ) );
+	const VolumeTerm density = volumeOp(
+		network, "max", { Color3f( 1.0f ), { densityHandle, InternedString() } }, { Color3f( 1e-4f ), {} },
+		base + "densityNonZero", /* floatB = */ true
+	);
+	const VolumeTerm attenuation = volumeOp( network, "divide", extinction, density, base + "attenuation" );
+
+	setVolumeInput( network, handle, "attenuation_color", attenuation );
+	setVolumeInput( network, handle, "diffuse_color", albedo );
+	setVolumeInput( network, handle, "emission_color", emission );
+	if( anisotropy.source )
+	{
+		network->addConnection( { anisotropy.source, { handle, "anisotropy" } } );
+	}
+
+	return true;
+}
+
 } // namespace
 
 ShaderNetworkPtr MaterialXAlgo::convertDisplacement( const ShaderNetwork *network )
@@ -2417,6 +2735,26 @@ ShaderNetworkPtr MaterialXAlgo::convertDisplacement( const ShaderNetwork *networ
 	convertImages( result.get() );
 	removeMissingInputs( result.get() );
 	if( !convertDisplacementShader( result.get() ) )
+	{
+		return nullptr;
+	}
+	return result;
+}
+
+ShaderNetworkPtr MaterialXAlgo::convertVolume( const ShaderNetwork *network, const std::string &densityGrid, const std::vector<std::string> &grids )
+{
+	if( !network->outputShader() )
+	{
+		return nullptr;
+	}
+	ShaderNetworkPtr result = network->copy();
+	IECoreScene::ShaderNetworkAlgo::addComponentConnectionAdapters( result.get(), "mtlx:" );
+	convertSeparates( result.get() );
+	convertDots( result.get() );
+	convertTopBottomRamps( result.get() );
+	convertImages( result.get() );
+	removeMissingInputs( result.get() );
+	if( !convertVolumeShader( result.get(), densityGrid, grids ) )
 	{
 		return nullptr;
 	}

@@ -1511,7 +1511,7 @@ libraries = {
 			"CPPDEFINES" : moonRayDefines,
 			"LIBPATH" : [ "$MOONRAY_ROOT/lib" ],
 			"LIBS" : [
-				"GafferScene", "IECoreScene$CORTEX_LIB_SUFFIX",
+				"GafferScene", "IECoreScene$CORTEX_LIB_SUFFIX", "IECoreVDB$CORTEX_LIB_SUFFIX", "openvdb$VDB_LIB_SUFFIX",
 				"scene_rdl2", "render_logging", "render_util", "common_math", "common_platform",
 				# Arras client, for interactive renders shown in Gaffer.
 				"sdk", "client_api", "client_local", "client_receiver", "mcrt_messages", "message_api",

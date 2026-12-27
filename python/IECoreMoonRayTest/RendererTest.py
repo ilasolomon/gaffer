@@ -831,6 +831,84 @@ class RendererTest( GafferTest.TestCase ) :
 		)
 		self.assertTrue( any( "dielectric_bsdf tint in a coat layer" in m.message for m in messages ), [ m.message for m in messages ] )
 
+	def testMaterialXCoatDarkening( self ) :
+
+		# OpenPBR darkens the base under a coat by `( 1 - K ) / ( 1 - E K )`, mixed
+		# in by `coat_weight * coat_darkening`. DwaBase's clearcoat doesn't, so the
+		# colours under it are multiplied by the factor.
+
+		def rgb( material, name ) :
+			m = re.search( r'\["{}"\] = Rgb\(([^,]+), ([^,]+), ([^)]+)\)'.format( name ), material )
+			return imath.Color3f( *[ float( x ) for x in m.groups() ] ) if m else imath.Color3f( 1 )
+
+		red = imath.Color3f( 0.8, 0.1, 0.1 )
+		ior = 1.6
+		f0 = ( ( ior - 1 ) / ( ior + 1 ) ) ** 2
+		k = 1 - ( 1 - f0 ) / ior ** 2
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		cases = [
+			( "full", { "base_color" : red, "coat_weight" : 1.0 }, 1.0 ),
+			( "half", { "base_color" : red, "coat_weight" : 1.0, "coat_darkening" : 0.5 }, 0.5 ),
+			( "none", { "base_color" : red, "coat_weight" : 1.0, "coat_darkening" : 0.0 }, 0.0 ),
+			( "noCoat", { "base_color" : red }, 0.0 ),
+		]
+		with IECore.CapturingMessageHandler() as mh :
+			for name, parameters, amount in cases :
+				renderer.object(
+					"/" + name, IECoreScene.SpherePrimitive( 1 ),
+					renderer.attributes( IECore.CompoundObject( {
+						"mtlx:surface" : IECoreScene.ShaderNetwork(
+							shaders = { "surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface", parameters ) },
+							output = ( "surface", "out" )
+						)
+					} ) )
+				)
+
+			# A connected base colour gets MaterialX nodes for the factor.
+			renderer.object(
+				"/connected", IECoreScene.SpherePrimitive( 1 ),
+				renderer.attributes( IECore.CompoundObject( {
+					"mtlx:surface" : IECoreScene.ShaderNetwork(
+						shaders = {
+							"surface" : IECoreScene.Shader( "ND_open_pbr_surface_surfaceshader", "surface", { "coat_weight" : 1.0 } ),
+							"combine" : IECoreScene.Shader( "ND_combine3_color3", "shader", { "in1" : 0.8, "in2" : 0.1, "in3" : 0.1 } ),
+						},
+						connections = [ ( ( "combine", "out" ), ( "surface", "base_color" ) ) ],
+						output = ( "surface", "out" )
+					)
+				} ) )
+			)
+			renderer.render()
+			del renderer
+
+		self.assertEqual( mh.messages, [] )
+		rdla = fileName.read_text()
+		materials = dict( re.findall( r'DwaBaseMaterial\("(shader:[0-9a-f]+/surface)"\) \{([^}]*)\}', rdla ) )
+		self.assertEqual( len( materials ), 5 )
+
+		for name, parameters, amount in cases :
+			factor = imath.Color3f( *[ 1 + amount * ( ( 1 - k ) / ( 1 - c * k ) - 1 ) for c in red ] )
+			matches = [ m for m in materials.values() if abs( rgb( m, "albedo" )[0] - 0.8 * factor[0] ) < 1e-4 and abs( rgb( m, "specular_tint" )[0] - factor[0] ) < 1e-4 ]
+			# Without darkening, "none" and "noCoat" have the same colours.
+			self.assertEqual( len( matches ), 2 if amount == 0 else 1, name )
+			for parameter, expected in [
+				( "albedo", red * factor ), ( "metallic_color", red * factor ), ( "metallic_edge_color", factor ),
+				( "specular_tint", factor ), ( "transmission_color", factor ),
+			] :
+				for i in range( 3 ) :
+					self.assertAlmostEqual( rgb( matches[0], parameter )[i], expected[i], places = 4, msg = f"{name} {parameter}" )
+
+		connected = [ m for m in materials.values() if re.search( r'\["albedo"\] = bind\(', m ) ]
+		self.assertEqual( len( connected ), 1 )
+		for parameter in ( "albedo", "metallic_color" ) :
+			self.assertRegex( connected[0], r'\["{}"\] = bind\(ND_multiply_color3\("shader:[0-9a-f]+/surface.coatDarkening.{}"'.format( parameter, parameter ) )
+		# White ones take the factor itself.
+		for parameter in ( "metallic_edge_color", "specular_tint", "transmission_color" ) :
+			self.assertRegex( connected[0], r'\["{}"\] = bind\(ND_multiply_color3FA\("shader:[0-9a-f]+/surface.coatDarkeningFactor"'.format( parameter ) )
+		self.assertRegex( rdla, r'ND_divide_color3\("shader:[0-9a-f]+/surface.coatDarkeningReciprocal"' )
+
 	def testMaterialXBSDFSubsurface( self ) :
 
 		rdla, messages = self.__bsdfGraphRDLA(
@@ -2593,6 +2671,266 @@ class RendererTest( GafferTest.TestCase ) :
 		del renderer
 		self.assertFalse( cache.exists() )
 		self.assertEqual( [ m.message for m in mh.messages if m.context == "IECoreMoonRay::TextureCache" ], [] )
+
+	@staticmethod
+	def __smokeVolume( absorption = imath.V3f( 0.1 ), scattering = imath.V3f( 0.4, 0.3, 0.2 ), emission = None ) :
+
+		# A MaterialX volume reading the VDB's density, as USD exports from Houdini do.
+		shaders = {
+			"volume" : IECoreScene.Shader( "ND_volume", "volume" ),
+			"vdf" : IECoreScene.Shader( "ND_anisotropic_vdf", "shader", { "absorption" : absorption, "anisotropy" : 0.3 } ),
+			"density" : IECoreScene.Shader( "ND_geompropvalue_float", "shader", { "geomprop" : "density", "default" : 0.0 } ),
+			"scattering" : IECoreScene.Shader( "ND_multiply_vector3FA", "shader", { "in1" : scattering } ),
+		}
+		connections = [
+			( ( "vdf", "out" ), ( "volume", "vdf" ) ),
+			( ( "density", "out" ), ( "scattering", "in2" ) ),
+			( ( "scattering", "out" ), ( "vdf", "scattering" ) ),
+		]
+		if emission is not None :
+			shaders["edf"] = IECoreScene.Shader( "ND_uniform_edf", "shader", { "color" : emission } )
+			connections.append( ( ( "edf", "out" ), ( "volume", "edf" ) ) )
+		return IECoreScene.ShaderNetwork( shaders = shaders, connections = connections, output = ( "volume", "out" ) )
+
+	def testVDBMaterialXVolume( self ) :
+
+		# A VDB is a VdbGeometry reading its file. Its MaterialX volume becomes a BaseVolume
+		# whose extinction is divided by the density grid, which MoonRay multiplies it by,
+		# and the `geompropvalue` reading the grid an OpenVdbMap on the geometry.
+
+		import IECoreVDB
+
+		vdbFileName = pathlib.Path( os.environ["GAFFER_ROOT"] ) / "python" / "GafferVDBTest" / "data" / "smoke.vdb"
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		with IECore.CapturingMessageHandler() as mh :
+			renderer.object(
+				"/smoke", IECoreVDB.VDBObject( str( vdbFileName ) ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:volume" : self.__smokeVolume( emission = imath.Color3f( 0.5, 0, 0 ) ) } ) )
+			)
+			renderer.render()
+			del renderer
+
+		self.assertEqual( mh.messages, [] )
+		rdla = fileName.read_text()
+
+		geometry = self.__block( rdla, "geometry:/smoke" )
+		self.assertIn( 'VdbGeometry("geometry:/smoke")', rdla )
+		self.assertIn( '["model"] = "{}"'.format( vdbFileName ), geometry )
+		# "density", the default, which the file leaves out.
+		self.assertNotIn( '["density_grid"]', geometry )
+
+		volumeName = re.search( r'BaseVolume\("(volume:[0-9a-f]+/volume)"\)', rdla ).group( 1 )
+		volume = self.__block( rdla, volumeName )
+		self.assertIn( '["anisotropy"] = 0.3', volume )
+		self.assertIn( '["emission_color"] = Rgb(0.5, 0, 0)', volume )
+		self.assertIn( 'ND_divide_color3("{}.attenuation")'.format( volumeName ), volume )
+		self.assertIn( 'ND_divide_color3("{}.albedo")'.format( volumeName ), volume )
+
+		# The extinction is divided by the density grid.
+		attenuation = self.__block( rdla, volumeName + ".attenuation" )
+		self.assertIn( 'ND_max_color3FA("{}.densityNonZero")'.format( volumeName ), attenuation )
+		maps = re.findall( r'OpenVdbMap\("([^"]+)"\)', rdla )
+		self.assertEqual( len( set( maps ) ), 2 )
+		for m in set( maps ) :
+			block = self.__block( rdla, m )
+			self.assertIn( '["grid_name"] = "density"', block )
+			self.assertIn( '["openvdb_geometry"] = VdbGeometry("geometry:/smoke")', block )
+			self.assertIn( '["vdb_source"] = "from OpenVdbGeometry"', block )
+
+		# The volume is assigned to the geometry.
+		# With the volume, and no material : MoonRay would render the VDB's bounds as a surface.
+		layer = self.__block( rdla, "__layer" )
+		self.assertIn( '{{VdbGeometry("geometry:/smoke"), "", undef(), LightSet("__lightSet"), undef(), BaseVolume("{}")'.format( volumeName ), layer )
+
+	def testVDBUnsupportedVolume( self ) :
+
+		import IECoreVDB
+
+		vdbFileName = pathlib.Path( os.environ["GAFFER_ROOT"] ) / "python" / "GafferVDBTest" / "data" / "smoke.vdb"
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		with IECore.CapturingMessageHandler() as mh :
+			renderer.object(
+				"/smoke", IECoreVDB.VDBObject( str( vdbFileName ) ),
+				renderer.attributes( IECore.CompoundObject( { "mtlx:volume" : IECoreScene.ShaderNetwork(
+					shaders = {
+						"volume" : IECoreScene.Shader( "ND_volume", "volume" ),
+						"vdf" : IECoreScene.Shader( "ND_mix_vdf", "shader" ),
+					},
+					connections = [ ( ( "vdf", "out" ), ( "volume", "vdf" ) ) ],
+					output = ( "volume", "out" )
+				) } ) )
+			)
+			renderer.render()
+			del renderer
+
+		self.assertEqual( len( mh.messages ), 1 )
+		self.assertIn( '"ND_mix_vdf" isn\'t supported by MoonRay', mh.messages[0].message )
+		self.assertNotIn( "BaseVolume(", fileName.read_text() )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testBatchRenderVDBVolume( self ) :
+
+		import IECoreVDB
+
+		vdbFileName = pathlib.Path( os.environ["GAFFER_ROOT"] ) / "python" / "GafferVDBTest" / "data" / "smoke.vdb"
+		imageFileName = self.temporaryDirectory() / "test.exr"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "" )
+		renderer.output( "beauty", IECoreScene.Output( str( imageFileName ), "exr", "rgba", {} ) )
+		renderer.option( "camera", IECore.StringData( "/camera" ) )
+		renderer.option( "moonray:pixel_samples", IECore.IntData( 2 ) )
+
+		camera = IECoreScene.Camera()
+		camera.setProjection( "perspective" )
+		camera.setFocalLength( 35 )
+		camera.setAperture( imath.V2f( 36, 24 ) )
+		camera.setResolution( imath.V2i( 64, 48 ) )
+		camera.setClippingPlanes( imath.V2f( 0.1, 1000 ) )
+		renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+			imath.M44f().translate( imath.V3f( 0, 0, 5 ) )
+		)
+
+		# The smoke is about 100 units high : scale it into view.
+		renderer.object(
+			"/smoke", IECoreVDB.VDBObject( str( vdbFileName ) ),
+			renderer.attributes( IECore.CompoundObject( { "mtlx:volume" : self.__smokeVolume( emission = imath.Color3f( 2, 0, 0 ) ) } ) )
+		).transform( imath.M44f().translate( imath.V3f( 0.3, -1.6, 0 ) ) * imath.M44f().scale( imath.V3f( 0.04 ) ) )
+
+		light = IECoreScene.ShaderNetwork(
+			shaders = { "l" : IECoreScene.Shader( "EnvLight", "moonray:light", { "intensity" : 0.5 } ) },
+			output = ( "l", "out" )
+		)
+		renderer.light( "/light", None, renderer.attributes( IECore.CompoundObject( { "moonray:light" : light } ) ) )
+
+		with IECore.CapturingMessageHandler() as mh :
+			renderer.render()
+			del renderer
+		self.assertEqual( [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+
+		image = IECore.Reader.create( str( imageFileName ) ).read()
+		dimensions = image.dataWindow.size() + imath.V2i( 1 )
+		alpha = image["A"]
+		red = image["R"]
+		green = image["G"]
+		# The smoke covers part of the image, glowing red, and the corners are empty.
+		covered = [ i for i in range( len( alpha ) ) if alpha[i] > 0.05 ]
+		self.assertGreater( len( covered ), len( alpha ) // 20 )
+		self.assertLess( len( covered ), len( alpha ) )
+		self.assertTrue( any( red[i] > green[i] + 0.01 for i in covered ) )
+		self.assertEqual( alpha[0], 0 )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testCameraVisibleLightInLPEs( self ) :
+
+		# In vector mode, MoonRay left lights seen by camera rays out of
+		# the light path AOVs.
+
+		for execMode in ( "scalar", "vector" ) :
+			with self.subTest( execMode = execMode ) :
+				imageFileName = self.temporaryDirectory() / "test{}.exr".format( execMode )
+				renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "" )
+				self.__addScene( renderer, imageFileName )
+				renderer.output( "emission", IECoreScene.Output( str( imageFileName ), "exr", "lpe C[LO]", {} ) )
+				renderer.option( "moonray:process:execMode", IECore.StringData( execMode ) )
+				light = IECoreScene.ShaderNetwork(
+					shaders = { "l" : IECoreScene.Shader( "EnvLight", "moonray:light", { "intensity" : 0.5, "visible_in_camera" : True } ) },
+					output = ( "l", "out" )
+				)
+				renderer.light( "/visibleLight", None, renderer.attributes( IECore.CompoundObject( { "moonray:light" : light } ) ) )
+				renderer.render()
+				del renderer
+
+				image = IECore.Reader.create( str( imageFileName ) ).read()
+				channel = [ c for c in image.keys() if c.startswith( "emission" ) and c.endswith( "R" ) ][0]
+				# The light, seen in the corner, is all of it.
+				self.assertAlmostEqual( image["R"][0], 0.5, delta = 0.01 )
+				self.assertAlmostEqual( image[channel][0], image["R"][0], delta = 1e-4 )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testLightSeenThroughVolumeInLPEs( self ) :
+
+		# A light seen through a volume is in `C[LO]` without the volume's own
+		# light, which `CV.*[LO]` has : MoonRay added the volume's radiance to the
+		# light's paths too, counting it twice.
+
+		import IECoreVDB
+
+		vdbFileName = pathlib.Path( os.environ["GAFFER_ROOT"] ) / "python" / "GafferVDBTest" / "data" / "smoke.vdb"
+		for execMode in ( "scalar", "vector" ) :
+			with self.subTest( execMode = execMode ) :
+				imageFileName = self.temporaryDirectory() / "test{}.exr".format( execMode )
+				renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "" )
+				renderer.output( "beauty", IECoreScene.Output( str( imageFileName ), "exr", "rgba", {} ) )
+				renderer.output( "seen", IECoreScene.Output( str( imageFileName ), "exr", "lpe C[LO]", {} ) )
+				renderer.output( "volume", IECoreScene.Output( str( imageFileName ), "exr", "lpe CV.*[LO]", {} ) )
+				renderer.option( "camera", IECore.StringData( "/camera" ) )
+				renderer.option( "moonray:pixel_samples", IECore.IntData( 2 ) )
+				renderer.option( "moonray:process:execMode", IECore.StringData( execMode ) )
+
+				camera = IECoreScene.Camera()
+				camera.setProjection( "perspective" )
+				camera.setFocalLength( 35 )
+				camera.setAperture( imath.V2f( 36, 24 ) )
+				camera.setResolution( imath.V2i( 32, 24 ) )
+				camera.setClippingPlanes( imath.V2f( 0.1, 1000 ) )
+				renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+					imath.M44f().translate( imath.V3f( 0, 0, 5 ) )
+				)
+
+				renderer.object(
+					"/smoke", IECoreVDB.VDBObject( str( vdbFileName ) ),
+					renderer.attributes( IECore.CompoundObject( { "mtlx:volume" : self.__smokeVolume() } ) )
+				).transform( imath.M44f().translate( imath.V3f( 0.3, -1.6, 0 ) ) * imath.M44f().scale( imath.V3f( 0.04 ) ) )
+
+				light = IECoreScene.ShaderNetwork(
+					shaders = { "l" : IECoreScene.Shader( "EnvLight", "moonray:light", { "intensity" : 0.5, "visible_in_camera" : True } ) },
+					output = ( "l", "out" )
+				)
+				renderer.light( "/light", None, renderer.attributes( IECore.CompoundObject( { "moonray:light" : light } ) ) )
+				renderer.render()
+				del renderer
+
+				image = IECore.Reader.create( str( imageFileName ) ).read()
+				seen = image[ [ c for c in image.keys() if c.startswith( "seen" ) and c.endswith( "R" ) ][0] ]
+				volume = image[ [ c for c in image.keys() if c.startswith( "volume" ) and c.endswith( "R" ) ][0] ]
+				beauty = image["R"]
+				# There is smoke, and nothing else : the light seen and the
+				# volume's light add up to the beauty.
+				self.assertGreater( max( volume ), 0.01 )
+				for i in range( len( beauty ) ) :
+					self.assertAlmostEqual( seen[i] + volume[i], beauty[i], delta = 1e-3 + 1e-3 * beauty[i] )
+
+	def testFailureOutputIsReported( self ) :
+
+		# What MoonRay printed last is shown as an error when it fails.
+
+		script = self.temporaryDirectory() / "failingMoonRay.sh"
+		script.write_text( "#!/bin/sh\necho 'terminate called after throwing an instance of std::runtime_error'\necho '  what():  something broke'\nkill -ABRT $$\n" )
+		script.chmod( 0o755 )
+
+		previous = os.environ.get( "GAFFERMOONRAY_MOONRAY" )
+		os.environ["GAFFERMOONRAY_MOONRAY"] = str( script )
+		try :
+			messageHandler = IECore.CapturingMessageHandler()
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "", messageHandler
+			)
+			renderer.output( "beauty", IECoreScene.Output( str( self.temporaryDirectory() / "test.exr" ), "exr", "rgba", {} ) )
+			with self.assertRaisesRegex( Exception, "MoonRay failed" ) :
+				renderer.render()
+			del renderer
+		finally :
+			if previous is None :
+				del os.environ["GAFFERMOONRAY_MOONRAY"]
+			else :
+				os.environ["GAFFERMOONRAY_MOONRAY"] = previous
+
+		errors = [ m.message for m in messageHandler.messages if m.level == IECore.Msg.Level.Error ]
+		self.assertEqual( len( errors ), 1 )
+		self.assertIn( "was stopped by signal 6", errors[0] )
+		self.assertIn( "what():  something broke", errors[0] )
+		self.assertIn( "terminate called after throwing", errors[0] )
 
 if __name__ == "__main__":
 	unittest.main()

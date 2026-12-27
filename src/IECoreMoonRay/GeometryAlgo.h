@@ -42,6 +42,8 @@
 
 #include "IECoreScene/PointInstancer.h"
 
+#include "IECoreVDB/VDBObject.h"
+
 #include "scene_rdl2/scene/rdl2/rdl2.h"
 
 #include <utility>
@@ -57,9 +59,13 @@ namespace GeometryAlgo
 bool canConvert( const IECore::Object *object );
 
 /// Creates an rdl2 Geometry named `name` from a Cortex primitive (mesh,
-/// curves, points or sphere). Returns nullptr and warns for unsupported
+/// curves, points or sphere) or a VDB (a VdbGeometry reading its file). Returns nullptr and warns for unsupported
 /// objects. The caller must hold any lock protecting `context`.
 scene_rdl2::rdl2::Geometry *convert( const IECore::Object *object, const std::string &name, scene_rdl2::rdl2::SceneContext &context );
+
+/// The grid a VdbGeometry made from `vdb` takes its density from : "density",
+/// or else the first float grid. Empty if there is none.
+std::string densityGrid( const IECoreVDB::VDBObject *vdb );
 
 /// Deformation blur : gives `geometry`, converted from the first motion
 /// sample, the positions of `end`, the last sample, at MoonRay's second

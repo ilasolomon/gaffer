@@ -38,6 +38,9 @@
 
 #include "IECoreScene/ShaderNetwork.h"
 
+#include <string>
+#include <vector>
+
 namespace IECoreMoonRay
 {
 
@@ -63,6 +66,14 @@ IECoreScene::ShaderNetworkPtr convertForCurves( const IECoreScene::ShaderNetwork
 /// VectorDisplacement as its output. Returns null, with a warning, for other
 /// networks.
 IECoreScene::ShaderNetworkPtr convertDisplacement( const IECoreScene::ShaderNetwork *network );
+
+/// Converts a MaterialX volume network (`ND_volume`, with `anisotropic_vdf` or
+/// `absorption_vdf` and `uniform_edf`) for a VdbGeometry whose density comes
+/// from `densityGrid`, to one with MoonRay's BaseVolume as its output. The
+/// `geompropvalue` nodes reading one of `grids` become OpenVdbMaps, whose
+/// `openvdb_geometry` the caller sets. Returns null, with a warning, for
+/// other networks.
+IECoreScene::ShaderNetworkPtr convertVolume( const IECoreScene::ShaderNetwork *network, const std::string &densityGrid, const std::vector<std::string> &grids );
 
 } // namespace MaterialXAlgo
 

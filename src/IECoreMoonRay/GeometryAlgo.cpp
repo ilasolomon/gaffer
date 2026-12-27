@@ -43,6 +43,8 @@
 #include "IECoreScene/PointsPrimitive.h"
 #include "IECoreScene/SpherePrimitive.h"
 
+#include "IECoreVDB/VDBObject.h"
+
 #include "IECore/MessageHandler.h"
 #include "IECore/SimpleTypedData.h"
 #include "IECore/VectorTypedData.h"
@@ -686,13 +688,60 @@ void GeometryAlgo::convertInstanceUserAttributes( const std::vector<const UserAt
 	::convertUserAttributes( variables, geometry, context );
 }
 
+namespace
+{
+
+// MoonRay reads the file itself, so the VDB must be as it was loaded.
+rdl2::Geometry *convertVDB( const IECoreVDB::VDBObject *vdb, const string &name, rdl2::SceneContext &context )
+{
+	if( !vdb->unmodifiedFromFile() || vdb->fileName().empty() )
+	{
+		msg( Msg::Warning, g_context, fmt::format( "\"{}\" : MoonRay can only render a VDB read from a file, unmodified", name ) );
+		return nullptr;
+	}
+
+	const string densityGrid = GeometryAlgo::densityGrid( vdb );
+	if( densityGrid.empty() )
+	{
+		msg( Msg::Warning, g_context, fmt::format( "\"{}\" : VDB \"{}\" has no float grid for MoonRay's density", name, vdb->fileName() ) );
+		return nullptr;
+	}
+
+	auto geometry = context.createSceneObject( "VdbGeometry", name )->asA<rdl2::Geometry>();
+	rdl2::SceneObject::UpdateGuard guard( geometry );
+	geometry->set( "model", vdb->fileName() );
+	geometry->set( "density_grid", densityGrid );
+	return geometry;
+}
+
+} // namespace
+
+string GeometryAlgo::densityGrid( const IECoreVDB::VDBObject *vdb )
+{
+	const vector<string> names = vdb->gridNames();
+	if( std::find( names.begin(), names.end(), "density" ) != names.end() )
+	{
+		return "density";
+	}
+	for( const auto &n : names )
+	{
+		openvdb::GridBase::ConstPtr grid = vdb->findGrid( n );
+		if( grid && grid->isType<openvdb::FloatGrid>() )
+		{
+			return n;
+		}
+	}
+	return "";
+}
+
 bool GeometryAlgo::canConvert( const IECore::Object *object )
 {
 	return
 		runTimeCast<const MeshPrimitive>( object ) ||
 		runTimeCast<const CurvesPrimitive>( object ) ||
 		runTimeCast<const PointsPrimitive>( object ) ||
-		runTimeCast<const SpherePrimitive>( object )
+		runTimeCast<const SpherePrimitive>( object ) ||
+		runTimeCast<const IECoreVDB::VDBObject>( object )
 	;
 }
 
@@ -713,6 +762,10 @@ rdl2::Geometry *GeometryAlgo::convert( const IECore::Object *object, const std::
 	else if( auto sphere = runTimeCast<const SpherePrimitive>( object ) )
 	{
 		return convertSphere( sphere, name, context );
+	}
+	else if( auto vdb = runTimeCast<const IECoreVDB::VDBObject>( object ) )
+	{
+		return convertVDB( vdb, name, context );
 	}
 	return nullptr;
 }
