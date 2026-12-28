@@ -178,6 +178,11 @@ class _UpstreamChangedWidget( GafferUI.PlugValueWidget ) :
 
 	def _updateFromValues( self, values, exception ) :
 
+		if not values and exception is None :
+			# A background update has started : keep showing the last result
+			# until it is done, rather than hiding the warning meanwhile.
+			return
+
 		changed = values[0] if values and exception is None else False
 		if isinstance( changed, list ) :
 			text = "Changed upstream since loaded : {}. Reload them to update (edits are lost).".format(
