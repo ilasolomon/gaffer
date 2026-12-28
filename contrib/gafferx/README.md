@@ -257,6 +257,30 @@ IECoreMoonRayTest, GafferMoonRayTest (3 skipped), IECoreRenderManTest and Gaffer
 GafferArnoldTest has 1 failure without an Arnold licence (the watermark), and GafferSceneTest 2 (OpenGL shader
 tests that upstream's CI skips too).
 
+## 12. Package it ##
+
+```bash
+gaffer/contrib/gafferx/packageGafferX.sh                 # into build/package
+```
+
+makes `gafferx-<version>-moonray-linux.tar.gz` : a folder that runs from wherever it is unpacked, like
+Gaffer's own downloads (`bin/gaffer`, no `gafferx` launcher needed). It holds the Gaffer build, the MoonRay
+client kit's libraries (in `lib/`), and MoonRay in `moonray/` : the renderer, the run-time part of its
+dependencies, NVIDIA's CUDA run-time and GCC's `libatomic`, the scripts from `bin/` and a `setup.sh` that works
+from the package's own location. `startup/Gaffer/gafferxMoonRay.py` points Gaffer's MoonRay backend at it.
+RenderMan and Arnold are not in it : set `RMANTREE` / `ARNOLD_ROOT` to use them, as with Gaffer.
+
+`buildJemalloc.sh` links jemalloc against the host's glibc, so it loads only where glibc is as new. Build it the
+same way in the box and pass it as `GAFFERX_JEMALLOC=<path to libjemalloc.so.1>` : the package then needs
+glibc 2.34 (Rocky / RHEL 9, Ubuntu 22.04, Debian 12 and later). The script prints the newest glibc version any
+library in the package needs. Where it runs, the system needs the usual desktop libraries Gaffer needs (OpenGL
+and GLU, X11 / xcb, fontconfig, xkbcommon).
+
+On 2026-12-28 the package (929 MB) was unpacked in a clean Rocky 9 container (no network, none of the build
+folders) with Rocky's own desktop libraries : IECoreMoonRayTest, IECoreMaterialXTest, GafferMoonRayTest
+(3 skipped) and GafferCyclesTest passed, MoonRay batch and Viewer renders included. Python's `ssl` module
+doesn't load (the dependency bundle's Python wants OpenSSL 1.1), in the package as in the build.
+
 ## Updating ##
 
 | After | Run again |
