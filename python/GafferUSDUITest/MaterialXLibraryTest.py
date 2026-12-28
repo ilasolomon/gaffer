@@ -207,7 +207,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		library["parent"].setValue( "/" )
 		self.assertEqual( library["out"].childNames( "/" ), IECore.InternedStringVectorData( [ "asset", "mtl" ] ) )
 
-	def __mtlxFile( self, fileName, red = "1, 0, 0", names = ( "red", "green" ), look = True ) :
+	def __mtlxFile( self, fileName, red = "1, 0, 0", names = ( "red", "green" ), look = True, texture = "texture.png" ) :
 
 		fileName = self.temporaryDirectory() / fileName
 		fileName.parent.mkdir( parents = True, exist_ok = True )
@@ -216,7 +216,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 <materialx version="1.39">
   <nodegraph name="{a}Graph">
     <image name="tex" type="color3">
-      <input name="file" type="filename" value="texture.png" />
+      <input name="file" type="filename" value="{texture}" />
     </image>
     <multiply name="tint" type="color3">
       <input name="in1" type="color3" nodename="tex" />
@@ -240,7 +240,7 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
   {look}
 </materialx>
 """.format(
-				red = red, a = names[0], b = names[1],
+				red = red, a = names[0], b = names[1], texture = texture,
 				look = '<look name="default"><materialassign name="ma1" material="{}" geom="/a" /></look>'.format( names[0] ) if look else ""
 			) )
 
@@ -533,6 +533,66 @@ class MaterialXLibraryTest( GafferUITest.TestCase ) :
 		self.assertEqual( library.getName(), "MaterialXLibrary" )
 		self.assertEqual( library["out"].childNames( "/mtl" ), IECore.InternedStringVectorData( [ "red", "green" ] ) )
 		self.assertNotIn( "MaterialXContainer", library )
+
+	def testRelinkFile( self ) :
+
+		import shutil
+
+		fileName = self.__mtlxFile( "asset/materials/library.mtlx", look = False, texture = "../textures/<UDIM>.png" )
+		( self.temporaryDirectory() / "asset" / "textures" ).mkdir()
+		( self.temporaryDirectory() / "asset" / "textures" / "1001.png" ).touch()
+
+		script = Gaffer.ScriptNode()
+		script["library"] = GafferUSDUI.MaterialXLibrary.create()
+		library = script["library"]
+		row = GafferUSDUI.MaterialXLibrary.addFiles( library, [ fileName ] )[0]
+		fileBox = GafferUSDUI.MaterialXLibrary.fileBox( library, row )
+
+		texture = fileBox["red"]["tex"]["parameters"]["file"]
+		self.assertEqual( texture.getValue(), ( self.temporaryDirectory() / "asset" / "textures" / "<UDIM>.png" ).as_posix() )
+
+		# Edited, then the asset folder is moved.
+		fileBox["red"]["tint"]["parameters"]["in2"].setValue( imath.Color3f( 0.5, 0, 0 ) )
+		fileBox["green"]["green_surface"]["parameters"]["coat_affect_color"].setValue( 0.5 )
+		shutil.move( self.temporaryDirectory() / "asset", self.temporaryDirectory() / "moved" )
+		movedFileName = ( self.temporaryDirectory() / "moved" / "materials" / "library.mtlx" ).as_posix()
+
+		row["fileName"].setValue( movedFileName )
+		self.assertIn( "Relink", GafferUSDUI.MaterialXLibrary.fileStatus( library, row ) )
+
+		with Gaffer.UndoScope( script ) :
+			relinked, missing = GafferUSDUI.MaterialXLibrary.relinkFile( library, row )
+		self.assertEqual( missing, [] )
+		self.assertEqual( [ r[0] for r in relinked ], [ texture ] )
+		self.assertEqual( texture.getValue(), ( self.temporaryDirectory() / "moved" / "textures" / "<UDIM>.png" ).as_posix() )
+		self.assertEqual( GafferUSDUI.MaterialXLibrary.fileStatus( library, row ), "" )
+		self.assertIn( movedFileName, Gaffer.Metadata.value( fileBox["red"], "description" ) )
+
+		# The edits are kept : the same nodes, not a reload.
+		self.assertTrue( GafferUSDUI.MaterialXLibrary.fileBox( library, row ).isSame( fileBox ) )
+		self.assertEqual( fileBox["red"]["tint"]["parameters"]["in2"].getValue(), imath.Color3f( 0.5, 0, 0 ) )
+		self.assertEqual( self.__network( library["out"], "/mtl/red" ).getShader( "tex" ).parameters["file"].value, texture.getValue() )
+
+		script.undo()
+		self.assertIn( "Relink", GafferUSDUI.MaterialXLibrary.fileStatus( library, row ) )
+		script.redo()
+
+		# A texture found nowhere is left alone, and reported.
+		texture.setValue( ( self.temporaryDirectory() / "moved" / "materials" / "lost.png" ).as_posix() )
+		shutil.move( self.temporaryDirectory() / "moved", self.temporaryDirectory() / "again" )
+		row["fileName"].setValue( ( self.temporaryDirectory() / "again" / "materials" / "library.mtlx" ).as_posix() )
+		with IECore.CapturingMessageHandler() as mh :
+			relinked, missing = GafferUSDUI.MaterialXLibrary.relinkFile( library, row )
+		self.assertEqual( relinked, [] )
+		self.assertEqual( [ m[0] for m in missing ], [ texture ] )
+		self.assertEqual( texture.getValue(), ( self.temporaryDirectory() / "moved" / "materials" / "lost.png" ).as_posix() )
+		self.assertEqual( len( mh.messages ), 1 )
+		self.assertIn( "lost.png", mh.messages[0].message )
+
+		# Not loaded, there's nothing to relink.
+		row2 = Gaffer.Plug()
+		with self.assertRaisesRegex( RuntimeError, "isn't loaded" ) :
+			GafferUSDUI.MaterialXLibrary.relinkFile( library, row2 )
 
 	def testFilesWidget( self ) :
 

@@ -283,6 +283,70 @@ def removeFile( box, row ) :
 
 	box["files"].removeChild( row )
 
+## Points the materials loaded for `row` at the file its row names now,
+# keeping the edits made to them : for when the asset folder has moved.
+# Absolute paths in their string parameters (textures, mostly) that point
+# where the old file was are changed to the same place relative to the new
+# file, where that exists. Returns `( relinked, missing )`, the paths changed
+# and those that exist neither where they were nor at the new place, each a
+# list of `( plug, oldValue, newValue )`.
+def relinkFile( box, row ) :
+
+	loaded = fileBox( box, row )
+	if loaded is None :
+		raise RuntimeError( "The file isn't loaded yet. Reload it instead." )
+
+	oldFileName = Gaffer.Metadata.value( loaded, "materialXLibrary:fileName" )
+	newFileName = row["fileName"].getValue()
+	if not os.path.isfile( newFileName ) :
+		raise RuntimeError( 'File "{}" does not exist'.format( newFileName ) )
+
+	oldDirectory = os.path.dirname( oldFileName )
+	newDirectory = os.path.dirname( newFileName )
+
+	relinked = []
+	missing = []
+	plugs = [ p for node in Gaffer.Node.RecursiveRange( loaded ) for p in Gaffer.StringPlug.RecursiveRange( node ) ]
+	for plug in plugs :
+		if plug.direction() != Gaffer.Plug.Direction.In or plug.getInput() is not None or Gaffer.MetadataAlgo.readOnly( plug ) :
+			continue
+		value = plug.getValue()
+		if not value or not os.path.isabs( value ) :
+			continue
+		newValue = pathlib.Path( os.path.normpath( os.path.join( newDirectory, os.path.relpath( value, oldDirectory ) ) ) ).as_posix()
+		if newValue == value :
+			continue
+		if __pathExists( newValue ) :
+			plug.setValue( newValue )
+			relinked.append( ( plug, value, newValue ) )
+		elif not __pathExists( value ) :
+			missing.append( ( plug, value, newValue ) )
+
+	Gaffer.Metadata.registerValue( loaded, "materialXLibrary:fileName", newFileName )
+	for b in [ loaded ] + list( loaded.children( Gaffer.Box ) ) :
+		description = Gaffer.Metadata.value( b, "description" )
+		if description :
+			Gaffer.Metadata.registerValue( b, "description", description.replace( "`{}`".format( oldFileName ), "`{}`".format( newFileName ) ) )
+
+	for plug, value, newValue in missing :
+		IECore.msg(
+			IECore.Msg.Level.Warning, "MaterialXLibrary",
+			'{} : "{}" not found, nor "{}"'.format( plug.relativeName( box ), value, newValue )
+		)
+
+	return relinked, missing
+
+## True if `path` exists, or for a texture path with a UDIM or UV tile token,
+# if a tile does.
+def __pathExists( path ) :
+
+	if re.search( r"<UDIM>|<UVTILE>|<u>|<v>|<U>|<V>|%\(UDIM\)d", path ) :
+		import glob
+		pattern = re.sub( r"<UDIM>|<UVTILE>|<u>|<v>|<U>|<V>|%\(UDIM\)d", "*", glob.escape( path ) )
+		return bool( glob.glob( pattern ) )
+
+	return os.path.exists( path )
+
 ## Loads every file again.
 def reloadAll( box ) :
 
@@ -317,7 +381,10 @@ def fileStatus( box, row ) :
 	if loaded is None :
 		return "Not loaded. Reload to load it."
 	if Gaffer.Metadata.value( loaded, "materialXLibrary:fileName" ) != fileName :
-		return "The path changed since loaded. Reload to load the new file (edits are lost)."
+		return (
+			"The path changed since loaded. Relink to point the materials' textures at the new folder, "
+			"keeping the edits, or Reload to load the new file (edits are lost)."
+		)
 	if not os.path.isfile( fileName ) :
 		return "The file no longer exists."
 	if __checksum( fileName ) != Gaffer.Metadata.value( loaded, "materialXLibrary:checksum" ) :
@@ -590,6 +657,7 @@ class _FilesWidget( GafferUI.Widget ) :
 		self.visibilityChangedSignal().connect( Gaffer.WeakMethod( self.__visibilityChanged ) )
 
 		self.__statusImages = {}
+		self.__relinkButtons = {}
 		self.__rebuild()
 
 	## The rows' warnings, `{ rowName : message }`, for testing.
@@ -616,12 +684,19 @@ class _FilesWidget( GafferUI.Widget ) :
 	def __rebuild( self ) :
 
 		self.__statusImages = {}
+		self.__relinkButtons = {}
 		rows = []
 		for row in self.__node["files"] :
 			with GafferUI.ListContainer( GafferUI.ListContainer.Orientation.Horizontal, spacing = 4 ) as rowWidget :
 				GafferUI.BoolPlugValueWidget( row["enabled"] )
 				GafferUI.PlugValueWidget.create( row["fileName"] )._qtWidget().setMinimumWidth( 250 )
 				self.__statusImages[row.getName()] = GafferUI.Image( "warningSmall.png" )
+				relinkButton = GafferUI.Button(
+					"Relink", hasFrame = False,
+					toolTip = "The path changed since the file was loaded : point the materials' textures at the new folder, keeping the edits."
+				)
+				relinkButton.clickedSignal().connect( functools.partial( Gaffer.WeakMethod( self.__relinkClicked ), row = row ) )
+				self.__relinkButtons[row.getName()] = relinkButton
 				reloadButton = GafferUI.Button( image = "refresh.png", hasFrame = False, toolTip = "Load the file again. Edits to its materials are lost." )
 				reloadButton.clickedSignal().connect( functools.partial( Gaffer.WeakMethod( self.__reloadClicked ), row = row ) )
 				removeButton = GafferUI.Button( image = "deleteSmall.png", hasFrame = False, toolTip = "Remove the file and its materials." )
@@ -640,6 +715,10 @@ class _FilesWidget( GafferUI.Widget ) :
 			status = fileStatus( self.__node, row )
 			image.setToolTip( status )
 			image.setVisible( bool( status ) )
+			loaded = fileBox( self.__node, row )
+			self.__relinkButtons[row.getName()].setVisible(
+				loaded is not None and Gaffer.Metadata.value( loaded, "materialXLibrary:fileName" ) != row["fileName"].getValue()
+			)
 
 	def __scriptNode( self ) :
 
@@ -670,6 +749,19 @@ class _FilesWidget( GafferUI.Widget ) :
 				return
 
 		self.__do( "Reload File", lambda : reloadFile( self.__node, row ) )
+
+	def __relinkClicked( self, button, row ) :
+
+		def relink() :
+			relinked, missing = relinkFile( self.__node, row )
+			if missing :
+				raise RuntimeError(
+					"Relinked {} paths. {} were found neither where they were nor in the new folder :\n\n{}".format(
+						len( relinked ), len( missing ), "\n".join( m[1] for m in missing )
+					)
+				)
+
+		self.__do( "Relink File", relink )
 
 	def __removeClicked( self, button, row ) :
 
