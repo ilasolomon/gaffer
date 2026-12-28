@@ -205,6 +205,56 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertRegex( rdla, r'\["albedo"\] = bind\(CheckerboardMap\("shader:[0-9a-f]+/c"\), Rgb\(1, 1, 1\)\)' )
 		self.assertRegex( rdla, r'\["roughness"\] = bind\(CheckerboardMap\("shader:[0-9a-f]+/c"\), 1\)' )
 
+	def testComponentConnections( self ) :
+
+		# A connection from one channel of a map (Gaffer's `out.r` for a colour
+		# into a float) goes through an RgbToFloatMap that picks the channel,
+		# rather than MoonRay's average of the three. One per source and channel.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		messageHandler = IECore.CapturingMessageHandler()
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, str( fileName ), messageHandler
+		)
+
+		material = IECoreScene.ShaderNetwork(
+			shaders = {
+				"layer" : IECoreScene.Shader( "DwaLayerMaterial", "moonray:surface" ),
+				"a" : IECoreScene.Shader( "DwaBaseMaterial", "moonray:surface", { "roughness" : 0.5 } ),
+				"b" : IECoreScene.Shader( "DwaBaseMaterial", "moonray:surface" ),
+				"c" : IECoreScene.Shader( "CheckerboardMap", "moonray:shader" ),
+			},
+			connections = [
+				( ( "a", "out" ), ( "layer", "material_A" ) ),
+				( ( "b", "out" ), ( "layer", "material_B" ) ),
+				( ( "c", "out.g" ), ( "layer", "mask" ) ),
+				( ( "c", "out.g" ), ( "a", "roughness" ) ),
+				( ( "c", "out.b" ), ( "b", "metallic" ) ),
+				( ( "c", "out" ), ( "b", "albedo" ) ),
+			],
+			output = ( "layer", "out" )
+		)
+		renderer.object(
+			"/sphere", IECoreScene.SpherePrimitive( 1 ),
+			renderer.attributes( IECore.CompoundObject( { "moonray:surface" : material } ) )
+		)
+		renderer.render()
+		del renderer
+
+		self.assertEqual( [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+		rdla = fileName.read_text()
+		self.assertEqual( len( re.findall( r'^RgbToFloatMap\(', rdla, re.M ) ), 2 )
+		green = re.search( r'RgbToFloatMap\("(shader:[0-9a-f]+/c\.out\.g)"\) \{(.*?)\n\}', rdla, re.S )
+		blue = re.search( r'RgbToFloatMap\("(shader:[0-9a-f]+/c\.out\.b)"\) \{(.*?)\n\}', rdla, re.S )
+		for match, mode in [ ( green, "g" ), ( blue, "b" ) ] :
+			self.assertRegex( match.group( 2 ), r'\["input"\] = bind\(CheckerboardMap\("shader:[0-9a-f]+/c"\), Rgb\(1, 1, 1\)\)' )
+			self.assertIn( '["mode"] = "{}"'.format( mode ), match.group( 2 ) )
+		self.assertIn( '["mask"] = bind(RgbToFloatMap("{}"), 1)'.format( green.group( 1 ) ), rdla )
+		self.assertIn( '["roughness"] = bind(RgbToFloatMap("{}"), 1)'.format( green.group( 1 ) ), rdla )
+		self.assertIn( '["metallic"] = bind(RgbToFloatMap("{}"), 1)'.format( blue.group( 1 ) ), rdla )
+		# A whole output is bound as it is.
+		self.assertRegex( rdla, r'\["albedo"\] = bind\(CheckerboardMap\("shader:[0-9a-f]+/c"\), Rgb\(1, 1, 1\)\)' )
+
 	def testMaterialXSurface( self ) :
 
 		fileName = self.temporaryDirectory() / "test.rdla"

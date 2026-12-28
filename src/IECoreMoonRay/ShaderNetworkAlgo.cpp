@@ -99,6 +99,52 @@ void setBoundValue( rdl2::SceneObject *object, const rdl2::Attribute &attribute 
 
 using ObjectMap = std::unordered_map<InternedString, rdl2::SceneObject *>;
 
+// The channel of a connection from one component of a map's output (`out.r`,
+// `out.g`, `out.b`, or `x`, `y`, `z` for vector outputs), or -1.
+int componentIndex( const string &name )
+{
+	const size_t dot = name.rfind( '.' );
+	const string component = dot == string::npos ? name : name.substr( dot + 1 );
+	if( component == "r" || component == "x" )
+	{
+		return 0;
+	}
+	else if( component == "g" || component == "y" )
+	{
+		return 1;
+	}
+	else if( component == "b" || component == "z" )
+	{
+		return 2;
+	}
+	return -1;
+}
+
+// MoonRay maps have a single colour output, and a Float bound to one takes the
+// average of its channels. A connection from one channel (`out.r`, the way
+// Gaffer connects a colour to a float) goes through MoonRay's own RgbToFloatMap,
+// which picks the channel. One per source and channel.
+rdl2::SceneObject *channelMap( rdl2::SceneObject *source, int channel, const ShaderNetwork::Parameter &sourceParameter, const std::string &namePrefix, rdl2::SceneContext &context, ObjectMap &converted )
+{
+	const InternedString key( sourceParameter.shader.string() + "." + sourceParameter.name.string() );
+	auto it = converted.find( key );
+	if( it != converted.end() )
+	{
+		return it->second;
+	}
+
+	rdl2::SceneObject *object = context.createSceneObject( "RgbToFloatMap", namePrefix + "/" + key.string() );
+	{
+		rdl2::SceneObject::UpdateGuard guard( object );
+		const rdl2::Attribute *input = findAttribute( object, "input" );
+		object->setBinding( *input, source );
+		setBoundValue( object, *input );
+		object->set( rdl2::AttributeKey<rdl2::Int>( *findAttribute( object, "mode" ) ), channel );
+	}
+	converted[key] = object;
+	return object;
+}
+
 rdl2::SceneObject *convertWalk( const ShaderNetwork::Parameter &outputParameter, const ShaderNetwork *network, const std::string &namePrefix, rdl2::SceneContext &context, ObjectMap &converted, TextureCache *textureCache )
 {
 	auto it = converted.find( outputParameter.shader );
@@ -141,9 +187,18 @@ rdl2::SceneObject *convertWalk( const ShaderNetwork::Parameter &outputParameter,
 			msg( Msg::Warning, g_context, fmt::format( "{} has no parameter \"{}\" (connected from \"{}\")", shader->getName(), connection.destination.name.string(), connection.source.shader.string() ) );
 			continue;
 		}
-		if( !connection.source.name.string().empty() && connection.source.name != "out" && connection.source.name != "result" )
+		const string &sourceName = connection.source.name.string();
+		if( !sourceName.empty() && sourceName != "out" && sourceName != "result" )
 		{
-			msg( Msg::Warning, g_context, fmt::format( "Connection from \"{}.{}\" : MoonRay shaders have a single output, using it", connection.source.shader.string(), connection.source.name.string() ) );
+			const int channel = componentIndex( sourceName );
+			if( channel >= 0 && source->isA<rdl2::Map>() )
+			{
+				source = channelMap( source, channel, connection.source, namePrefix, context, converted );
+			}
+			else
+			{
+				msg( Msg::Warning, g_context, fmt::format( "Connection from \"{}.{}\" : MoonRay shaders have a single output, using it", connection.source.shader.string(), sourceName ) );
+			}
 		}
 		inputs.push_back( { attribute, source } );
 	}
