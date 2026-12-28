@@ -120,6 +120,78 @@ def Scope "mtl"
 		self.assertNotIn( node.getName(), script )
 		self.assertTrue( script["options"]["in"].getInput().isSame( script["reader"]["out"] ) )
 
+	def testEditSelectedMaterialsAfterSelectedNode( self ) :
+
+		# reader -> options -> attributes, focus on `attributes`. With
+		# `reader` selected in the Graph Editor, the node goes after it, and
+		# the focus stays where it is.
+
+		script = self.__script()
+		script["attributes"] = GafferScene.StandardAttributes()
+		script["attributes"]["in"].setInput( script["options"]["out"] )
+		script.setFocus( script["attributes"] )
+		script.selection().clear()
+		script.selection().add( script["reader"] )
+
+		GafferSceneUI.ScriptNodeAlgo.setSelectedPaths( script, IECore.PathMatcher( [ "/mtl/red" ] ) )
+		node = GafferUSDUI.EditMaterialsUI._editSelectedMaterials( script["attributes"]["out"], script )
+		self.assertTrue( node["in"].getInput().isSame( script["reader"]["out"] ) )
+		self.assertTrue( script["options"]["in"].getInput().isSame( node["out"] ) )
+		self.assertTrue( script["attributes"]["in"].getInput().isSame( script["options"]["out"] ) )
+		self.assertTrue( script.getFocus().isSame( script["attributes"] ) )
+		self.assertEqual( list( script.selection() ), [ node ] )
+
+		# The new node is selected, so the next materials are added to it,
+		# and the menu says so.
+		GafferSceneUI.ScriptNodeAlgo.setSelectedPaths( script, IECore.PathMatcher( [ "/mtl/blue" ] ) )
+		editor = GafferSceneUI.HierarchyView( script )
+		editor.settings()["in"].setInput( script["attributes"]["out"] )
+		listing = editor.sceneListing()
+		menuDefinition = IECore.MenuDefinition()
+		listing.columnContextMenuSignal()( listing.getColumns()[0], listing, menuDefinition )
+		self.assertIn( "/Add to Edit Materials", [ p for p, i in menuDefinition.items() ] )
+		del editor, listing
+		self.waitForIdle( 1000 )
+
+		self.assertTrue( GafferUSDUI.EditMaterialsUI._editSelectedMaterials( script["attributes"]["out"], script ).isSame( node ) )
+		self.assertEqual( node.locations(), [ "/mtl/red", "/mtl/blue" ] )
+		self.assertEqual( len( script.children( GafferUSD.EditMaterials ) ), 1 )
+
+		# A selected node that isn't a scene node is ignored : the node goes
+		# after the viewed one.
+		script.selection().clear()
+		script["box"] = Gaffer.Node()
+		script.selection().add( script["box"] )
+		node2 = GafferUSDUI.EditMaterialsUI._editSelectedMaterials( script["attributes"]["out"], script )
+		self.assertFalse( node2.isSame( node ) )
+		self.assertTrue( node2["in"].getInput().isSame( script["attributes"]["out"] ) )
+		self.assertTrue( script.getFocus().isSame( node2 ) )
+
+		# Materials that aren't in the selected node's output.
+		script.selection().clear()
+		script["empty"] = GafferScene.Sphere()
+		script.selection().add( script["empty"] )
+		with self.assertRaisesRegex( RuntimeError, "aren't in the output of \"empty\"" ) :
+			GafferUSDUI.EditMaterialsUI._editSelectedMaterials( script["attributes"]["out"], script )
+
+	def testEditSelectedMaterialsWithEditorsOpen( self ) :
+
+		# Editors viewing the node connect their own settings nodes to its
+		# output. Those have no parent, and keep their connections.
+
+		script = self.__script()
+		editor = GafferSceneUI.HierarchyView( script )
+		editor.settings()["in"].setInput( script["reader"]["out"] )
+
+		GafferSceneUI.ScriptNodeAlgo.setSelectedPaths( script, IECore.PathMatcher( [ "/mtl/red", "/mtl/blue" ] ) )
+		node = GafferUSDUI.EditMaterialsUI._editSelectedMaterials( script["reader"]["out"], script )
+		self.assertEqual( node.locations(), [ "/mtl/blue", "/mtl/red" ] )
+		self.assertTrue( script["options"]["in"].getInput().isSame( node["out"] ) )
+		self.assertTrue( editor.settings()["in"].getInput().isSame( script["reader"]["out"] ) )
+
+		del editor
+		self.waitForIdle( 1000 )
+
 	def testAddSelectedMaterialsButton( self ) :
 
 		script = self.__script()
@@ -156,6 +228,11 @@ def Scope "mtl"
 		GafferSceneUI.ScriptNodeAlgo.setSelectedPaths( script, IECore.PathMatcher( [ "/mtl/red" ] ) )
 		self.assertTrue( menuItems( script["reader"] )["/Edit Materials"].active )
 		self.assertEqual( list( menuItems( script["edit"] ).keys() ), [ "/Add to Edit Materials" ] )
+
+		# With several materials selected, the label counts them.
+		GafferSceneUI.ScriptNodeAlgo.setSelectedPaths( script, IECore.PathMatcher( [ "/mtl/red", "/mtl/blue", "/a" ] ) )
+		self.assertTrue( menuItems( script["reader"] )["/Edit Materials (2)"].active )
+		self.assertEqual( list( menuItems( script["edit"] ).keys() ), [ "/Add to Edit Materials (2)" ] )
 
 if __name__ == "__main__":
 	unittest.main()

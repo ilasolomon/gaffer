@@ -35,6 +35,7 @@
 ##########################################################################
 
 import functools
+import weakref
 
 import imath
 
@@ -58,8 +59,9 @@ Gaffer.Metadata.registerNode(
 	disabled or deleted on its own.
 
 	To start, select material locations in the Hierarchy View and use
-	"Edit Materials" from its right-click menu, or press "Add Selected
-	Materials".
+	"Edit Materials" from its right-click menu, which inserts the node
+	after the one selected in the Graph Editor (or, with none selected,
+	after the viewed node), or press "Add Selected Materials".
 	""",
 
 	"icon", "boxNode.png",
@@ -173,45 +175,84 @@ def _reloadAll( node, button ) :
 	if dialogue.waitForConfirmation( parentWindow = button.ancestor( GafferUI.Window ) ) :
 		node.reloadAll()
 
-## Adds the selected materials to the EditMaterials node being viewed or, if
-# it isn't one, to a new one inserted after it, which then becomes the
-# focus. Returns the EditMaterials node.
+## The scene to edit materials after : the output of the node selected in
+# the Graph Editor (the last selected, if several have a scene output), or,
+# with none selected, `scene`, the scene being viewed (usually the focus,
+# often at the end of the graph).
+def _insertionScene( scene, scriptNode ) :
+
+	for node in reversed( list( scriptNode.selection() ) ) :
+		out = node.getChild( "out" )
+		if isinstance( out, GafferScene.ScenePlug ) and out.direction() == Gaffer.Plug.Direction.Out and node.parent() is not None :
+			return out
+
+	return scene
+
+## True if `scene` is the output of an EditMaterials node, to which
+# materials are added rather than to a new node.
+def __isEditMaterialsOutput( scene ) :
+
+	node = scene.node()
+	return isinstance( node, GafferUSD.EditMaterials ) and scene.isSame( node["out"] )
+
+## Adds the materials selected in `scene` to an EditMaterials node : the
+# one selected in the Graph Editor or, with no node selected, the one being
+# viewed. If that isn't an EditMaterials node, a new one is inserted after it
+# and selected; it also becomes the focus when inserted after the focus.
+# Returns the EditMaterials node.
 def _editSelectedMaterials( scene, scriptNode ) :
 
-	locations = _selectedMaterials( scene, scriptNode )
-	viewed = scene.node()
+	insertion = _insertionScene( scene, scriptNode )
+	anchor = insertion.node()
+
+	locations = _selectedMaterials( insertion, scriptNode )
+	if not locations :
+		if _selectedMaterials( scene, scriptNode ) :
+			raise RuntimeError(
+				'The selected materials aren\'t in the output of "{}", the node selected in the Graph Editor. '
+				'Select a node they come out of, or deselect all nodes to edit them after the viewed node.'.format( anchor.relativeName( scriptNode ) )
+			)
+		raise RuntimeError( "No material locations are selected. Select them in the Hierarchy View or Viewer." )
 
 	with Gaffer.UndoScope( scriptNode ) :
 
-		if isinstance( viewed, GafferUSD.EditMaterials ) and scene.isSame( viewed["out"] ) :
-			viewed.addMaterials( locations )
-			return viewed
+		if __isEditMaterialsOutput( insertion ) :
+			anchor.addMaterials( locations )
+			return anchor
 
-		parent = viewed.parent()
+		parent = anchor.parent()
 		node = GafferUSD.EditMaterials()
 		parent.addChild( node )
 
-		# Insert after the viewed node, taking over its connections to the
-		# nodes beside it. Editors' own connections are left alone.
-		for output in list( scene.outputs() ) :
-			if output.node().parent().isSame( parent ) and not output.node().isSame( node ) :
+		# Insert after the anchor node, taking over its connections to the
+		# nodes beside it. Editors' own connections are left alone : their
+		# settings nodes have no parent.
+		for output in list( insertion.outputs() ) :
+			outputNode = output.node()
+			if outputNode is None or outputNode.isSame( node ) :
+				continue
+			if outputNode.parent() is not None and outputNode.parent().isSame( parent ) :
 				output.setInput( node["out"] )
-		node["in"].setInput( scene )
+		node["in"].setInput( insertion )
 
-		if "__uiPosition" in viewed :
+		if "__uiPosition" in anchor :
 			node["__uiPosition"] = Gaffer.V2fPlug( defaultValue = imath.V2f( 0 ), flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
-			node["__uiPosition"].setValue( viewed["__uiPosition"].getValue() + imath.V2f( 0, -8 ) )
+			node["__uiPosition"].setValue( anchor["__uiPosition"].getValue() + imath.V2f( 0, -8 ) )
 
 		node.addMaterials( locations )
 
 		scriptNode.selection().clear()
 		scriptNode.selection().add( node )
-		if scriptNode.getFocus() is not None and scriptNode.getFocus().isSame( viewed ) :
+		if scriptNode.getFocus() is not None and scriptNode.getFocus().isSame( anchor ) :
 			scriptNode.setFocus( node )
 
 	return node
 
-def __editMaterials( editor, *unused ) :
+def __editMaterials( editorWeakRef, *unused ) :
+
+	editor = editorWeakRef()
+	if editor is None :
+		return
 
 	with GafferUI.ErrorDialogue.ErrorHandler( title = "Edit Materials", parentWindow = editor.ancestor( GafferUI.Window ) ) :
 		_editSelectedMaterials( editor.scene(), editor.scriptNode() )
@@ -225,18 +266,22 @@ def __columnContextMenu( column, pathListing, menuDefinition ) :
 	if editor is None or editor.scene() is None :
 		return
 
+	insertion = _insertionScene( editor.scene(), editor.scriptNode() )
 	with editor.context() :
 		materials = _selectedMaterials( editor.scene(), editor.scriptNode() )
 
-	viewed = editor.scene().node()
-	adding = isinstance( viewed, GafferUSD.EditMaterials ) and editor.scene().isSame( viewed["out"] )
+	adding = __isEditMaterialsOutput( insertion )
 
 	menuDefinition.append( "/EditMaterialsDivider", { "divider" : True } )
+	label = "Add to Edit Materials" if adding else "Edit Materials"
+	if len( materials ) > 1 :
+		label += " ({})".format( len( materials ) )
 	menuDefinition.append(
-		"/Add to Edit Materials" if adding else "/Edit Materials",
+		"/" + label,
 		{
-			"command" : functools.partial( __editMaterials, editor ),
-			"active" : bool( materials ) and not Gaffer.MetadataAlgo.readOnly( viewed.parent() ),
+			# A weak reference, as the menu belongs to the editor.
+			"command" : functools.partial( __editMaterials, weakref.ref( editor ) ),
+			"active" : bool( materials ) and not Gaffer.MetadataAlgo.readOnly( insertion.node().parent() ),
 		}
 	)
 
