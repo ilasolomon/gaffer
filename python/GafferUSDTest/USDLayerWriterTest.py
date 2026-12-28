@@ -42,6 +42,8 @@ import subprocess
 import pxr.Sdf
 import pxr.Usd
 import pxr.UsdShade
+import pxr.UsdGeom
+import pxr.Gf
 
 import IECore
 import IECoreScene
@@ -609,6 +611,110 @@ class USDLayerWriterTest( GafferSceneTest.SceneTestCase ) :
 
 		self.assertEqual( bound( "/geo/a/mesh" ), pxr.Sdf.Path() )
 		self.assertEqual( bound( "/geo/group/child/mesh" ), "/mtl/a" )
+
+	def testMovedLocationsWithoutNoise( self ) :
+
+		# Moving locations makes new prims in the layer. They hold what the
+		# locations hold, but not identity transforms, nor transforms on
+		# Scopes and Materials, which aren't Xformable, nor a `__materials`
+		# collection listing Materials, which are in that set by their type.
+
+		basePath = self.temporaryDirectory() / "movedBase.usda"
+		basePath.write_text( """#usda 1.0
+		def Xform "asset"
+		{
+			def Xform "geo"
+			{
+				def Sphere "ball" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+				{
+					rel material:binding = </asset/mtl/red>
+				}
+				def Sphere "ball2"
+				{
+				}
+			}
+			def Scope "mtl"
+			{
+				def Material "red"
+				{
+					token outputs:mtlx:surface.connect = </asset/mtl/red/surface.outputs:out>
+					def Shader "surface"
+					{
+						uniform token info:id = "ND_surface_unlit"
+						token outputs:out
+					}
+				}
+			}
+		}
+		""" )
+
+		reader = GafferScene.SceneReader()
+		reader["fileName"].setValue( basePath )
+
+		pathFilter = GafferScene.PathFilter()
+		pathFilter["paths"].setValue( IECore.StringVectorData( [ "/asset/geo/ball2", "/asset/mtl" ] ) )
+		rename = GafferScene.Rename()
+		rename["in"].setInput( reader["out"] )
+		rename["filter"].setInput( pathFilter["out"] )
+		rename["name"].setValue( "renamed" )
+
+		layerWriter = GafferUSD.USDLayerWriter()
+		layerWriter["base"].setInput( reader["out"] )
+		layerWriter["layer"].setInput( rename["out"] )
+		layerWriter["fileName"].setValue( self.temporaryDirectory() / "movedLayer.usda" )
+		with IECore.CapturingMessageHandler() :
+			layerWriter["task"].execute()
+
+		layer = pxr.Sdf.Layer.FindOrOpen( str( layerWriter["fileName"].getValue() ) )
+		self.assertTrue( layer.GetPrimAtPath( "/asset/geo/renamed" ) )
+		self.assertFalse( layer.GetAttributeAtPath( "/asset/geo/renamed.xformOp:transform" ) )
+		self.assertFalse( layer.GetAttributeAtPath( "/asset/geo/renamed.xformOpOrder" ) )
+		for path in ( "/asset/renamed", "/asset/renamed/red" ) :
+			self.assertTrue( layer.GetPrimAtPath( path ), path )
+			for name in ( "xformOp:transform", "xformOpOrder" ) :
+				self.assertFalse( layer.GetAttributeAtPath( path + "." + name ), path + "." + name )
+		self.assertEqual(
+			[ p.name for p in layer.GetPrimAtPath( "/asset" ).properties ], []
+		)
+
+		stage = pxr.Usd.Stage.Open( pxr.Sdf.Layer.CreateAnonymous() )
+		stage.GetRootLayer().subLayerPaths = [ str( layerWriter["fileName"].getValue() ), str( basePath ) ]
+		material = pxr.UsdShade.Material( stage.GetPrimAtPath( "/asset/renamed/red" ) )
+		self.assertTrue( material )
+		self.assertEqual( material.GetOutput( "mtlx:surface" ).GetConnectedSource()[0].GetPath(), "/asset/renamed/red/mtlx_surface_shaders/surface" )
+		self.assertFalse( stage.GetPrimAtPath( "/asset/mtl" ).IsActive() )
+
+	def testMovedLocationKeepsTransform( self ) :
+
+		# A location that is moved with a transform keeps it.
+
+		basePath = self.temporaryDirectory() / "movedTransformBase.usda"
+		basePath.write_text( """#usda 1.0
+		def Xform "asset"
+		{
+			def Sphere "ball"
+			{
+				double3 xformOp:translate = (1, 0, 0)
+				uniform token[] xformOpOrder = ["xformOp:translate"]
+			}
+		}
+		""" )
+
+		reader = GafferScene.SceneReader()
+		reader["fileName"].setValue( basePath )
+		pathFilter = GafferScene.PathFilter()
+		pathFilter["paths"].setValue( IECore.StringVectorData( [ "/asset/ball" ] ) )
+		rename = GafferScene.Rename()
+		rename["in"].setInput( reader["out"] )
+		rename["filter"].setInput( pathFilter["out"] )
+		rename["name"].setValue( "renamed" )
+
+		layerFileName, compositionFileName = self.__writeLayerAndComposition( reader["out"], rename["out"] )
+		stage = pxr.Usd.Stage.Open( str( compositionFileName ) )
+		xformable = pxr.UsdGeom.Xformable( stage.GetPrimAtPath( "/asset/renamed" ) )
+		# SceneWriter writes time samples.
+		self.assertEqual( xformable.ComputeLocalToWorldTransform( pxr.Usd.TimeCode.EarliestTime() ).ExtractTranslation(), pxr.Gf.Vec3d( 1, 0, 0 ) )
+		self.assertTrue( pxr.Sdf.Layer.FindOrOpen( str( layerFileName ) ).GetAttributeAtPath( "/asset/renamed.xformOp:transform" ) )
 
 	def testIdenticalNamesInDifferentGroups( self ) :
 

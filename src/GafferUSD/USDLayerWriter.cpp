@@ -55,6 +55,7 @@ IECORE_PUSH_DEFAULT_VISIBILITY
 #include "pxr/usd/sdf/layer.h"
 #include "pxr/usd/sdf/primSpec.h"
 #include "pxr/usd/sdf/relationshipSpec.h"
+#include "pxr/base/gf/matrix4d.h"
 IECORE_POP_DEFAULT_VISIBILITY
 
 #include "IECore/MessageHandler.h"
@@ -282,6 +283,69 @@ void createDirectories( const std::string &fileName )
 	}
 }
 
+// True if `value` is an identity matrix.
+bool isIdentity( const VtValue &value )
+{
+	if( !value.IsHolding<GfMatrix4d>() )
+	{
+		return false;
+	}
+
+	// Element by element, as GafferUSD doesn't link to `usd_gf`.
+	const double *m = value.UncheckedGet<GfMatrix4d>().GetArray();
+	for( int i = 0; i < 16; ++i )
+	{
+		if( m[i] != ( i % 5 == 0 ? 1.0 : 0.0 ) )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+// Removes the transform of `prim`, and of its descendants, where it is only
+// the identity. SceneWriter writes a transform for every location, and in a
+// prim that isn't in the base (a location moved or renamed, for instance),
+// an identity transform is only noise.
+void removeIdentityTransforms( const SdfPrimSpecHandle &prim )
+{
+	static const TfToken g_transformOp( "xformOp:transform" );
+	static const TfToken g_xformOpOrder( "xformOpOrder" );
+
+	const SdfPath transformPath = SdfPath::ReflexiveRelativePath().AppendProperty( g_transformOp );
+	const SdfPath orderPath = SdfPath::ReflexiveRelativePath().AppendProperty( g_xformOpOrder );
+	if( SdfAttributeSpecHandle transform = prim->GetAttributeAtPath( transformPath ) )
+	{
+		bool identity = !transform->HasDefaultValue() || isIdentity( transform->GetDefaultValue() );
+		for( const auto &[time, value] : transform->GetTimeSampleMap() )
+		{
+			identity = identity && isIdentity( value );
+		}
+
+		SdfAttributeSpecHandle order = prim->GetAttributeAtPath( orderPath );
+		const bool onlyTransformOp =
+			!order || (
+				order->HasDefaultValue() && order->GetDefaultValue().IsHolding<VtTokenArray>() &&
+				order->GetDefaultValue().UncheckedGet<VtTokenArray>() == VtTokenArray( { g_transformOp } )
+			)
+		;
+
+		if( identity && onlyTransformOp )
+		{
+			prim->RemoveProperty( transform );
+			if( order )
+			{
+				prim->RemoveProperty( order );
+			}
+		}
+	}
+
+	for( const auto &child : prim->GetNameChildren().values() )
+	{
+		removeIdentityTransforms( child );
+	}
+}
+
 // Returns `true` if this prim should be retained, or `false` if it should be
 // removed from its parent.
 bool createDiff( const SdfPrimSpecHandle &prim, SdfLayer &layer, const SdfPrimSpecHandle &basePrim, SdfLayer &baseLayer )
@@ -320,6 +384,7 @@ bool createDiff( const SdfPrimSpecHandle &prim, SdfLayer &layer, const SdfPrimSp
 		}
 		else
 		{
+			removeIdentityTransforms( childPrim );
 			keepThisPrim = true;
 		}
 	}
