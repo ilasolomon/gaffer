@@ -14,6 +14,9 @@
 #
 # Needs the dependency bundle (installDependencies.sh) and the MoonRay build (buildMoonRay.sh) : its
 # ISPC compilers, and its install's list of proxy DSOs.
+# With OPTIX_ROOT set (config.sh), mcrt_denoise and mcrt_dataio are built with OptiX, for the Viewer's
+# Denoise > OptiX; the denoiser then links CUDA's libcudart.so.12, which Gaffer finds through the host's
+# CUDA 12 install (ldconfig). Without it the Viewer denoises with OIDN only.
 # deps : small libraries neither the bundle nor Rocky provide in a usable form, from their own sites :
 #   Lua 5.4.6, log4cplus 2.0.8, JsonCpp 1.9.5, libmicrohttpd 0.9.77, CppUnit 1.15.1, OpenImageDenoise 2.3.3 (CPU).
 set -euo pipefail
@@ -98,6 +101,11 @@ buildDeps() {
 	fi
 }
 
+optix=( -DMOONRAY_USE_OPTIX=NO )
+if [ -n "$OPTIX_ROOT" ] ; then
+	optix=( -DMOONRAY_USE_OPTIX=YES -DCUDAToolkit_ROOT="$CUDA_ROOT" -DOptiX_INCLUDE_DIRS="$OPTIX_ROOT/include" )
+fi
+
 export Boost_ROOT=$GB TBB_ROOT=$GB JsonCpp_ROOT=$P Log4cplus_ROOT=$P CppUnit_ROOT=$P \
 	LIBMICROHTTPD_ROOT=$P LUA_DIR=$P
 
@@ -137,8 +145,8 @@ for c in "${comps[@]}" ; do
 		build proxies "$B/proxies-src" ;;
 	arras4_core)   build arras4_core   "$OMR/arras/arras4_core" -DARRAS4_CORE_BUILD_TESTING=NO ;;
 	mcrt_messages) build mcrt_messages "$OMR/moonray/moonray_arras/mcrt_messages" -DMCRT_MESSAGES_BUILD_TESTING=NO ;;
-	mcrt_denoise)  build mcrt_denoise  "$OMR/moonray/mcrt_denoise" -DMCRT_DENOISE_BUILD_TESTING=NO -DMOONRAY_USE_OPTIX=NO ;;
-	mcrt_dataio)   build mcrt_dataio   "$OMR/moonray/moonray_arras/mcrt_dataio" -DMCRT_DATAIO_BUILD_TESTING=NO -DMOONRAY_USE_OPTIX=NO ;;
+	mcrt_denoise)  build mcrt_denoise  "$OMR/moonray/mcrt_denoise" -DMCRT_DENOISE_BUILD_TESTING=NO "${optix[@]}" ;;
+	mcrt_dataio)   build mcrt_dataio   "$OMR/moonray/moonray_arras/mcrt_dataio" -DMCRT_DATAIO_BUILD_TESTING=NO "${optix[@]}" ;;
 	*) echo "Unknown component $c" ; exit 1 ;;
 	esac
 done

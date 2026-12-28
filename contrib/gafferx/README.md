@@ -202,7 +202,9 @@ Builds, against Gaffer's bundle (its Boost 1.88, oneTBB 2022.3 and Python 3.13),
   the backend needs to build MoonRay scenes in Gaffer's process. Their list comes from the MoonRay install of step 4;
   `moonrayProxies.py` writes the CMake project that builds them;
 - the Arras client libraries, `mcrt_messages`, `mcrt_denoise` and `mcrt_dataio` (the client receiver, which
-  brings progressive frames from MoonRay into Gaffer's Viewer).
+  brings progressive frames from MoonRay into Gaffer's Viewer and denoises them). With `OPTIX_ROOT` set, the
+  denoiser is built with OptiX too (it then needs the host's CUDA 12 runtime, `libcudart.so.12`); without it
+  the Viewer denoises with OIDN on the CPU.
 
 It uses the two ISPC compilers MoonRay's superbuild installed in step 4. Gaffer's MoonRay modules link the
 kit by its absolute path : **don't move `build/moonray-client`** after building Gaffer (or rebuild Gaffer).
