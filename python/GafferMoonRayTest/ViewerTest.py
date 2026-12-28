@@ -106,7 +106,23 @@ class ViewerTest( GafferTest.TestCase ) :
 		settings["execMode"].setValue( "" )
 		self.assertEqual( moonRayOptions()["process:execMode"], "" )
 
-		for name in ( "pixelSamples", "maxDepth", "execMode" ) :
+		# Denoising : "From Scene" passes the scene's options through, Off and the
+		# denoisers set them.
+		settings["execMode"].setValue( "fromScene" )
+		self.assertEqual( settings["denoise"].getValue(), "fromScene" )
+		self.assertNotIn( "denoise:enabled", moonRayOptions() )
+		options["moonray:denoise:enabled"]["enabled"].setValue( True )
+		options["moonray:denoise:enabled"]["value"].setValue( True )
+		self.assertEqual( moonRayOptions()["denoise:enabled"], True )
+		settings["denoise"].setValue( "off" )
+		self.assertEqual( moonRayOptions()["denoise:enabled"], False )
+		self.assertNotIn( "denoise:engine", moonRayOptions() )
+		for engine in ( "oidn", "optix" ) :
+			settings["denoise"].setValue( engine )
+			self.assertEqual( moonRayOptions()["denoise:enabled"], True )
+			self.assertEqual( moonRayOptions()["denoise:engine"], engine )
+
+		for name in ( "pixelSamples", "maxDepth", "execMode", "denoise" ) :
 			self.assertEqual( Gaffer.Metadata.value( settings[name], "layout:section" ), "Settings" )
 			self.assertEqual( Gaffer.Metadata.value( settings[name], "plugValueWidget:type" ), "GafferUI.PresetsPlugValueWidget" )
 
@@ -194,6 +210,87 @@ class ViewerTest( GafferTest.TestCase ) :
 		del controller, renderer
 
 		self.assertEqual( [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
+	def testDenoise( self ) :
+
+		# The Viewer's beauty is denoised by the Arras client, guided by the
+		# albedo and normal RenderOutputs the renderer adds.
+
+		s = Gaffer.ScriptNode()
+		s["sphere"] = GafferScene.Sphere()
+		s["plane"] = GafferScene.Plane()
+		s["plane"]["dimensions"].setValue( imath.V2f( 20 ) )
+		s["plane"]["transform"]["translate"].setValue( imath.V3f( 0, 0, -3 ) )
+		s["light"] = GafferUSD.USDLight()
+		s["light"].loadShader( "SphereLight" )
+		s["light"]["parameters"]["radius"].setValue( 1.5 )
+		s["light"]["parameters"]["intensity"].setValue( 5 )
+		s["light"]["transform"]["translate"].setValue( imath.V3f( 2, 3, 3 ) )
+		s["camera"] = GafferScene.Camera()
+		s["camera"]["transform"]["translate"].setValue( imath.V3f( 0, 0, 6 ) )
+		s["group"] = GafferScene.Group()
+		for i, name in enumerate( [ "sphere", "plane", "light", "camera" ] ) :
+			s["group"]["in"][i].setInput( s[name]["out"] )
+		s["options"] = GafferScene.StandardOptions()
+		s["options"]["in"].setInput( s["group"]["out"] )
+		s["options"]["options"]["render:camera"]["enabled"].setValue( True )
+		s["options"]["options"]["render:camera"]["value"].setValue( "/group/camera" )
+		s["options"]["options"]["render:resolution"]["enabled"].setValue( True )
+		s["options"]["options"]["render:resolution"]["value"].setValue( imath.V2i( 160, 80 ) )
+		s["moonRayOptions"] = GafferMoonRay.MoonRayOptions()
+		s["moonRayOptions"]["in"].setInput( s["options"]["out"] )
+		options = s["moonRayOptions"]["options"]
+		options["moonray:pixel_samples"]["enabled"].setValue( True )
+		options["moonray:pixel_samples"]["value"].setValue( 2 )
+		options["moonray:denoise:enabled"]["enabled"].setValue( True )
+
+		def render( denoise ) :
+
+			options["moonray:denoise:enabled"]["value"].setValue( denoise )
+			handle = "moonRayDenoiseTest:{}".format( denoise )
+			messageHandler = IECore.CapturingMessageHandler()
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive, "", messageHandler
+			)
+			renderer.output(
+				"__outputBuffer:beauty",
+				IECoreScene.Output( "beauty", "ieDisplay", "rgba", { "driverType" : "ImageDisplayDriver", "handle" : handle, "updateInteractively" : True } )
+			)
+			controller = GafferScene.RenderController( s["moonRayOptions"]["out"], Gaffer.Context(), renderer )
+			controller.setMinimumExpansionDepth( 3 )
+			controller.update()
+			renderer.render()
+
+			# The last image, once it has stopped changing.
+			image, last, stableSince, start = None, None, time.time(), time.time()
+			while time.time() - start < 60 :
+				time.sleep( 0.1 )
+				image = IECoreImage.ImageDisplayDriver.storedImage( handle )
+				if image is None :
+					continue
+				values = list( image["R"] )
+				if values != last :
+					last, stableSince = values, time.time()
+				elif time.time() - stableSince > 2 :
+					break
+
+			renderer.pause()
+			del controller, renderer
+			self.assertEqual( [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+			self.assertIsNotNone( image )
+			return image
+
+		def noise( image ) :
+			# Mean difference between neighbours on the plane above the sphere.
+			r = image["R"]
+			pairs = [ ( r[y*160+x], r[y*160+x+1] ) for y in range( 2, 14 ) for x in range( 10, 150 ) ]
+			return sum( abs( a - b ) for a, b in pairs ) / len( pairs ), sum( a for a, b in pairs ) / len( pairs )
+
+		noisy, noisyMean = noise( render( False ) )
+		denoised, denoisedMean = noise( render( True ) )
+		self.assertLess( denoised, noisy * 0.3 )
+		self.assertAlmostEqual( denoisedMean, noisyMean, delta = noisyMean * 0.03 )
 
 if __name__ == "__main__":
 	unittest.main()

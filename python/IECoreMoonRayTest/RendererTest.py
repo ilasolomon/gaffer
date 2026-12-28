@@ -34,8 +34,10 @@
 #
 ##########################################################################
 
+import glob
 import json
 import struct
+import tempfile
 import os
 import math
 import re
@@ -1680,6 +1682,88 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertGreater( centre[0], 0.05 )
 		self.assertLess( centre[1], centre[0] * 0.1 )
 		self.assertEqual( pixel( 0, 0 ), [ 0, 0, 0, 0 ] )
+
+	def testDenoiseSceneDescription( self ) :
+
+		# The beauty is denoised by MoonRay before it's written, guided by the albedo and normal
+		# RenderOutputs, which write next to it in scene descriptions.
+
+		fileName = self.temporaryDirectory() / "test.rdla"
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		self.__addScene( renderer, self.temporaryDirectory() / "test.exr" )
+		renderer.option( "moonray:denoise:enabled", IECore.BoolData( True ) )
+		renderer.option( "moonray:denoise:engine", IECore.StringData( "oidn" ) )
+		renderer.render()
+		del renderer
+
+		rdla = fileName.read_text()
+		self.assertIn( '["denoise"] = true', self.__block( rdla, "output:beauty:beauty" ) )
+		self.assertNotIn( '["denoise"]', self.__block( rdla, "output:beauty:alpha" ) )
+		guides = str( self.temporaryDirectory() / "test_denoiseGuides.exr" )
+		for name, expected in [
+			( "output:beauty:denoiseAlbedo", [ '["denoiser_input"] = "as albedo"', '["material_aov"] = "albedo"' ] ),
+			( "output:beauty:denoiseNormal", [ '["denoiser_input"] = "as normal"', '["result"] = "state variable"' ] ),
+		] :
+			block = self.__block( rdla, name )
+			self.assertIn( '["file_name"] = "{}"'.format( guides ), block )
+			for e in expected :
+				self.assertIn( e, block )
+		# Denoising options aren't SceneVariables, which would reject them.
+		self.assertNotIn( "denoise:", rdla )
+
+		# Guides can be left out, and without denoising nothing is added.
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		self.__addScene( renderer, self.temporaryDirectory() / "test.exr" )
+		renderer.option( "moonray:denoise:enabled", IECore.BoolData( True ) )
+		renderer.option( "moonray:denoise:guides", IECore.StringData( "albedo" ) )
+		renderer.render()
+		del renderer
+		rdla = fileName.read_text()
+		self.assertIn( "output:beauty:denoiseAlbedo", rdla )
+		self.assertNotIn( "output:beauty:denoiseNormal", rdla )
+
+		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
+		self.__addScene( renderer, self.temporaryDirectory() / "test.exr" )
+		renderer.render()
+		del renderer
+		rdla = fileName.read_text()
+		self.assertNotIn( "denoise", rdla )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testBatchDenoise( self ) :
+
+		def render( denoise ) :
+			imageFileName = self.temporaryDirectory() / "test{}.exr".format( denoise )
+			messageHandler = IECore.CapturingMessageHandler()
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "", messageHandler
+			)
+			self.__addScene( renderer, imageFileName )
+			renderer.option( "moonray:pixel_samples", IECore.IntData( 1 ) )
+			renderer.option( "moonray:denoise:enabled", IECore.BoolData( denoise ) )
+			renderer.option( "moonray:denoise:engine", IECore.StringData( "oidnCPU" ) )
+			renderer.render()
+			del renderer
+			self.assertEqual( [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+			return IECore.Reader.create( str( imageFileName ) ).read(), [ m.message for m in messageHandler.messages ]
+
+		tempFiles = set( glob.glob( os.path.join( tempfile.gettempdir(), "gaffermoonray-*denoise*" ) ) )
+		noisy, messages = render( False )
+		self.assertFalse( any( "denoised render output" in m for m in messages ) )
+		denoised, messages = render( True )
+		self.assertTrue( any( "denoised render output output:beauty:beauty with oidn_cpu (albedo and normal inputs)" in m for m in messages ) )
+		# The guides' file is removed, and isn't reported as written.
+		self.assertEqual( set( glob.glob( os.path.join( tempfile.gettempdir(), "gaffermoonray-*denoise*" ) ) ), tempFiles )
+		self.assertFalse( any( "denoise-" in m and "Wrote" in m for m in messages ) )
+		self.assertEqual( sorted( denoised.keys() ), [ "A", "B", "G", "R" ] )
+
+		# Alpha is kept, the colour is smoother and as bright.
+		self.assertEqual( list( denoised["A"] ), list( noisy["A"] ) )
+		def roughness( image ) :
+			r = image["R"]
+			return sum( abs( r[y*64+x] - r[y*64+x+1] ) for y in range( 16, 32 ) for x in range( 24, 40 ) )
+		self.assertLess( roughness( denoised ), roughness( noisy ) * 0.5 )
+		self.assertAlmostEqual( sum( denoised["R"] ), sum( noisy["R"] ), delta = sum( noisy["R"] ) * 0.03 )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
 	def testBatchAOVs( self ) :

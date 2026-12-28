@@ -735,6 +735,25 @@ scene and in exported USD; the translation happens only inside the backend.
   ended (exit status or signal) with its last 40 lines of output, whatever their level.
 - Cancelling a render stops MoonRay (the launcher has to forward the signal, see below).
 
+**Denoising** (MoonRayOptions > Denoising : `moonray:denoise:enabled`, `:engine`, `:guides`)
+
+- The beauty is denoised with MoonRay's denoiser library, OptiX or Intel Open Image Denoise, guided by
+  albedo (`shader:albedo`) and normal (`N`) RenderOutputs marked as MoonRay's `denoiser_input`, which the
+  renderer adds. The guides keep textures and fine detail such as fur, which the denoiser smooths away
+  without them. AOVs aren't denoised, and the alpha is kept.
+- Batch : MoonRay 2026.51 declares each RenderOutput's `denoise` attribute ("Run optix denoiser before
+  writing to disk") but never reads it; the patched MoonRay (`gaffer_moonray-2026.51`) honours it in the
+  final output (not checkpoints, nor with resumable output), using the denoiser `$MOONRAY_DENOISER_MODE`
+  names (`optix`, `oidn`, `oidn_cpu`, `oidn_cuda`, as the `denoise` command's `-mode`; OptiX by default),
+  which the renderer sets from the engine option. The guides write to a temporary file, removed after the
+  render; scene descriptions write them next to the beauty (`<beauty>_denoiseGuides.exr`). On MachineFlesh
+  (960x540, 16 samples) the result matches MoonRay's `denoise` command on the same images (mean difference
+  0.0003).
+- Interactive : the Arras client denoises the beauty it receives (not the first pass of an edit, to keep it
+  responsive), with OIDN, or OptiX in a client built with it (Gaffer's client kit has OIDN on the CPU only;
+  OptiX then fails with a warning and the beauty shows undenoised). The Viewer's MoonRay settings have a
+  *Denoise* menu (From Scene, Off, OIDN, OptiX).
+
 **Interactive rendering, in Gaffer's Viewer**
 
 - The 3D Viewer has a *MoonRay* render mode (next to OpenGL, Cycles, ...), and `InteractiveRender`
@@ -851,7 +870,8 @@ and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInt
    Arras session.
 4. Production features : AOVs (*done* : LPEs, state and material AOVs, IDs, Cryptomatte), instancing
    (*done* : automatic instancing, point instancers and capsules),
-   light linking (*done*), motion blur (*done*), volumes (*done* : VDBs, MaterialX and native volume shaders), denoising.
+   light linking (*done*), motion blur (*done*), volumes (*done* : VDBs, MaterialX and native volume shaders), denoising (*done* : the beauty, batch
+   and interactive).
 
 # Gaffer #
 

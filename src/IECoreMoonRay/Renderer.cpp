@@ -93,6 +93,7 @@
 #include <cstring>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -141,6 +142,31 @@ string displayRenderOutputName( const InternedString &outputName )
 const InternedString g_threadsOptionName( "moonray:process:threads" );
 const InternedString g_autoTxOptionName( "moonray:process:autoTx" );
 const InternedString g_txCachePathOptionName( "moonray:process:txCachePath" );
+
+// Denoising. Interactive renders denoise the beauty they display (in the
+// Arras client), batch renders the beauty they write (see `buildOutput()`).
+// The guides are RenderOutputs marked as MoonRay's denoiser inputs.
+const string g_denoisePrefix = "moonray:denoise:";
+const InternedString g_denoiseEnabledOptionName( "moonray:denoise:enabled" );
+const InternedString g_denoiseEngineOptionName( "moonray:denoise:engine" );
+const InternedString g_denoiseGuidesOptionName( "moonray:denoise:guides" );
+
+struct DenoiseSettings
+{
+	bool enabled = false;
+	// "optix", "oidn" (OIDN's best device), "oidnCPU" or "oidnCUDA".
+	string engine = "oidn";
+	bool albedo = true;
+	bool normal = true;
+	bool operator==( const DenoiseSettings &other ) const
+	{
+		return enabled == other.enabled && engine == other.engine && albedo == other.albedo && normal == other.normal;
+	}
+};
+
+// The guides' RenderOutputs, named after the outputs they guide.
+const string g_denoiseAlbedoSuffix = ":denoiseAlbedo";
+const string g_denoiseNormalSuffix = ":denoiseNormal";
 
 const InternedString g_surfaceAttributeName( "moonray:surface" );
 const InternedString g_mtlxSurfaceAttributeName( "mtlx:surface" );
@@ -920,6 +946,36 @@ class ArrasSession
 			return m_settings;
 		}
 
+		// Denoises the beauty displayed, with the guides the scene's
+		// RenderOutputs mark as denoiser inputs.
+		void denoise( const DenoiseSettings &denoise )
+		{
+			using Fb = mcrt_dataio::ClientReceiverFb;
+			std::lock_guard<std::mutex> lock( m_receiverMutex );
+			if( !m_receiver )
+			{
+				return;
+			}
+			// The client has OptiX and OIDN, which picks its best device.
+			m_receiver->setDenoiseEngine( denoise.engine == "optix" ? Fb::DenoiseEngine::OPTIX : Fb::DenoiseEngine::OPEN_IMAGE_DENOISE );
+			Fb::DenoiseMode mode = Fb::DenoiseMode::DISABLE;
+			if( denoise.enabled )
+			{
+				mode =
+					denoise.albedo && denoise.normal ? Fb::DenoiseMode::ENABLE_W_ALBEDO_NORMAL :
+					denoise.albedo ? Fb::DenoiseMode::ENABLE_W_ALBEDO :
+					denoise.normal ? Fb::DenoiseMode::ENABLE_W_NORMAL :
+					Fb::DenoiseMode::ENABLE
+				;
+			}
+			if( mode != m_receiver->getBeautyDenoiseMode() || denoise.engine != m_denoiseEngine )
+			{
+				m_denoiseErrorReported = false;
+			}
+			m_denoiseEngine = denoise.engine;
+			m_receiver->setBeautyDenoiseMode( mode );
+		}
+
 		// Sends the whole scene the first time, then what changed.
 		void update( rdl2::SceneContext &context )
 		{
@@ -1193,7 +1249,12 @@ class ArrasSession
 					{
 						continue;
 					}
-					m_receiver->getBeautyMTSafe( rgba, width, height, /* top2bottom = */ true );
+					if( !m_receiver->getBeautyMTSafe( rgba, width, height, /* top2bottom = */ true ) && !m_denoiseErrorReported )
+					{
+						// The denoiser failed, and the client shows the beauty as it is.
+						msg( Msg::Warning, g_context, fmt::format( "Denoising : {}", m_receiver->getErrorMsg() ) );
+						m_denoiseErrorReported = true;
+					}
 					if( m_settings.depth && m_receiver->getPixelInfoStatus() )
 					{
 						unsigned w, h;
@@ -1393,6 +1454,8 @@ class ArrasSession
 		std::mutex m_receiverMutex;
 		std::unique_ptr<mcrt_dataio::ClientReceiverFb> m_receiver = std::make_unique<mcrt_dataio::ClientReceiverFb>();
 		std::atomic<int> m_frames = 0;
+		string m_denoiseEngine;
+		bool m_denoiseErrorReported = false;
 
 		std::mutex m_outputsMutex;
 		Outputs m_outputs;
@@ -2942,7 +3005,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 				for( const auto &[name, value] : m_options )
 				{
-					if( name == g_execModeOptionName || name == g_threadsOptionName )
+					if( name == g_execModeOptionName || name == g_threadsOptionName || startsWith( name.string(), g_denoisePrefix ) )
 					{
 						continue;
 					}
@@ -3034,15 +3097,30 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 						renderOutputs[displayRenderOutputName( name )] = output;
 					}
 				}
+				const DenoiseSettings denoise = denoiseSettings();
+				if( denoise.enabled && denoise.albedo )
+				{
+					renderOutputs[g_displayRenderOutputPrefix + "beauty" + g_denoiseAlbedoSuffix] = new Output( "", "ieDisplay", "color shader:albedo" );
+				}
+				if( denoise.enabled && denoise.normal )
+				{
+					renderOutputs[g_displayRenderOutputPrefix + "beauty" + g_denoiseNormalSuffix] = new Output( "", "ieDisplay", "normal N" );
+				}
 			}
 			else
 			{
 				std::map<string, FileOutputs> files;
+				const DenoiseSettings denoise = denoiseSettings();
+				string denoisedFile;
 				for( const auto &[name, output] : m_outputs )
 				{
-					buildOutput( name, output.get(), camera, files[output->getName()] );
+					buildOutput( name, output.get(), camera, files[output->getName()], denoise.enabled, denoisedFile );
 				}
 				setFileMetadata( files );
+				if( !denoisedFile.empty() )
+				{
+					addDenoiseGuides( denoise, camera, denoisedFile );
+				}
 			}
 
 			// RenderOutputs for display. rdl2 can't delete objects, so those
@@ -3075,6 +3153,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 					{
 						object->set( "camera", static_cast<rdl2::SceneObject *>( camera->camera ) );
 					}
+					setDenoiserInput( object, objectName );
 				}
 				m_displayRenderOutputs[objectName] = output;
 			}
@@ -3319,6 +3398,62 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			return object;
 		}
 
+		// Called with the lock held.
+		DenoiseSettings denoiseSettings() const
+		{
+			DenoiseSettings result;
+			auto it = m_options.find( g_denoiseEnabledOptionName );
+			if( it != m_options.end() )
+			{
+				if( auto d = reportedCast<const BoolData>( it->second.get(), "option", it->first ) )
+				{
+					result.enabled = d->readable();
+				}
+			}
+			it = m_options.find( g_denoiseEngineOptionName );
+			if( it != m_options.end() )
+			{
+				if( auto d = reportedCast<const StringData>( it->second.get(), "option", it->first ) )
+				{
+					static const std::set<string> g_engines = { "optix", "oidn", "oidnCPU", "oidnCUDA" };
+					if( g_engines.count( d->readable() ) )
+					{
+						result.engine = d->readable();
+					}
+					else
+					{
+						msg( Msg::Warning, g_context, fmt::format( "Unknown denoiser \"{}\", using \"oidn\"", d->readable() ) );
+					}
+				}
+			}
+			it = m_options.find( g_denoiseGuidesOptionName );
+			if( it != m_options.end() )
+			{
+				if( auto d = reportedCast<const StringData>( it->second.get(), "option", it->first ) )
+				{
+					const string &guides = d->readable();
+					result.albedo = guides == "albedo" || guides == "albedoNormal";
+					result.normal = guides == "normal" || guides == "albedoNormal";
+				}
+			}
+			return result;
+		}
+
+		// Marks a guide's RenderOutput as a denoiser input.
+		static void setDenoiserInput( rdl2::SceneObject *renderOutput, const string &name )
+		{
+			rdl2::Int input = rdl2::RenderOutput::DENOISER_INPUT_NONE;
+			if( boost::ends_with( name, g_denoiseAlbedoSuffix ) )
+			{
+				input = rdl2::RenderOutput::DENOISER_INPUT_ALBEDO;
+			}
+			else if( boost::ends_with( name, g_denoiseNormalSuffix ) )
+			{
+				input = rdl2::RenderOutput::DENOISER_INPUT_NORMAL;
+			}
+			renderOutput->set( "denoiser_input", input );
+		}
+
 		rdl2::SceneObject *addRenderOutput( const string &name, const string &fileName, rdl2::Int result, const string &channelName, const CameraEntry *camera )
 		{
 			rdl2::SceneObject *object = createOrGet( "RenderOutput", "output:" + name );
@@ -3411,7 +3546,57 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			OutputAlgo::cryptomatteMetadata( names, file.attributeNames, file.types, file.values );
 		}
 
-		void buildOutput( const InternedString &name, const IECoreScene::Output *output, const CameraEntry *camera, FileOutputs &file )
+		// The denoiser's guides for batch renders, written to a temporary file
+		// (MoonRay only renders RenderOutputs that write a file) and removed
+		// after the render. MoonRay denoises the beauty before writing it.
+		// Scene descriptions write them next to the beauty, `<beauty>_denoiseGuides.exr`,
+		// as nothing removes them.
+		void addDenoiseGuides( const DenoiseSettings &denoise, const CameraEntry *camera, const string &beautyFile )
+		{
+			if( m_renderType == SceneDescription )
+			{
+				std::filesystem::path path( beautyFile );
+				path.replace_filename( path.stem().string() + "_denoiseGuides.exr" );
+				m_denoiseGuidesFile = path.string();
+			}
+			else
+			{
+				static std::atomic<int> g_count( 0 );
+				m_denoiseGuidesFile = ( std::filesystem::temp_directory_path() / fmt::format( "gaffermoonray-{}-denoise-{}.exr", getpid(), g_count++ ) ).string();
+			}
+			m_denoiseEngine = denoise.engine;
+			for( const auto &[suffix, wanted] : { std::pair<string, bool>( g_denoiseAlbedoSuffix, denoise.albedo ), std::pair<string, bool>( g_denoiseNormalSuffix, denoise.normal ) } )
+			{
+				if( !wanted )
+				{
+					continue;
+				}
+				const bool albedo = suffix == g_denoiseAlbedoSuffix;
+				rdl2::SceneObject *object = createOrReset( "RenderOutput", "output:beauty" + suffix );
+				rdl2::SceneObject::UpdateGuard guard( object );
+				object->set( "active", true );
+				object->set( "file_name", m_denoiseGuidesFile );
+				object->set( "channel_name", string( albedo ? "albedo" : "N" ) );
+				object->set( "channel_suffix_mode", rdl2::Int( rdl2::RenderOutput::SUFFIX_MODE_RGB ) );
+				if( albedo )
+				{
+					object->set( "result", rdl2::Int( rdl2::RenderOutput::RESULT_MATERIAL_AOV ) );
+					object->set( "material_aov", string( "albedo" ) );
+				}
+				else
+				{
+					object->set( "result", rdl2::Int( rdl2::RenderOutput::RESULT_STATE_VARIABLE ) );
+					object->set( "state_variable", rdl2::Int( rdl2::RenderOutput::STATE_VARIABLE_N ) );
+				}
+				if( camera )
+				{
+					object->set( "camera", static_cast<rdl2::SceneObject *>( camera->camera ) );
+				}
+				setDenoiserInput( object, object->getName() );
+			}
+		}
+
+		void buildOutput( const InternedString &name, const IECoreScene::Output *output, const CameraEntry *camera, FileOutputs &file, bool denoise, string &denoisedFile )
 		{
 			if( output->getType() == "ieDisplay" )
 			{
@@ -3427,17 +3612,23 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 			switch( aov.kind )
 			{
-				case OutputAlgo::AOV::Kind::Beauty :
+				case OutputAlgo::AOV::Kind::Beauty : {
+					rdl2::SceneObject *beauty = addRenderOutput( aov.alpha ? name.string() + ":beauty" : name.string(), fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera );
+					file.renderOutputs.push_back( beauty );
+					{
+						rdl2::SceneObject::UpdateGuard guard( beauty );
+						beauty->set( "denoise", denoise );
+					}
+					if( denoise && denoisedFile.empty() )
+					{
+						denoisedFile = fileName;
+					}
 					if( aov.alpha )
 					{
-						file.renderOutputs.push_back( addRenderOutput( name.string() + ":beauty", fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera ) );
 						file.renderOutputs.push_back( addRenderOutput( name.string() + ":alpha", fileName, rdl2::RenderOutput::RESULT_ALPHA, "A", camera ) );
 					}
-					else
-					{
-						file.renderOutputs.push_back( addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_BEAUTY, "", camera ) );
-					}
 					break;
+				}
 				case OutputAlgo::AOV::Kind::Depth :
 					file.renderOutputs.push_back( addRenderOutput( name.string(), fileName, rdl2::RenderOutput::RESULT_DEPTH, "Z", camera ) );
 					break;
@@ -3580,6 +3771,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			}
 
 			m_arras->outputs( displayOutputs );
+			m_arras->denoise( denoiseSettings() );
 			try
 			{
 				m_arras->update( m_context );
@@ -3852,6 +4044,13 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			std::filesystem::path defaultOutputPath = scenePath;
 			defaultOutputPath.replace_extension( ".exr" );
 			command = shellQuote( command ) + " -in " + shellQuote( scenePath.string() ) + " -out " + shellQuote( defaultOutputPath.string() ) + " -info";
+			if( !m_denoiseGuidesFile.empty() )
+			{
+				// The denoiser MoonRay uses for RenderOutputs with `denoise` on.
+				static const std::map<string, string> g_modes = { { "optix", "optix" }, { "oidn", "oidn" }, { "oidnCPU", "oidn_cpu" }, { "oidnCUDA", "oidn_cuda" } };
+				auto mode = g_modes.find( m_denoiseEngine );
+				command = "MOONRAY_DENOISER_MODE=" + ( mode != g_modes.end() ? mode->second : string( "oidn" ) ) + " " + command;
+			}
 			command += processArguments() + " 2>&1";
 
 			msg( Msg::Info, g_context, "Running : " + command );
@@ -3865,12 +4064,20 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			FailureOutput failureOutput;
 			while( fgets( buffer, sizeof( buffer ), pipe ) )
 			{
+				if( !m_denoiseGuidesFile.empty() && strstr( buffer, m_denoiseGuidesFile.c_str() ) )
+				{
+					continue;
+				}
 				failureOutput.add( buffer, defaultOutputPath.string() );
 			}
 			const int status = pclose( pipe );
 
 			std::error_code ec;
 			std::filesystem::remove( defaultOutputPath, ec );
+			if( !m_denoiseGuidesFile.empty() )
+			{
+				std::filesystem::remove( m_denoiseGuidesFile, ec );
+			}
 			if( !getenv( "GAFFERMOONRAY_KEEP_SCENE" ) )
 			{
 				std::filesystem::remove( scenePath, ec );
@@ -4077,6 +4284,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		// Interactive renders.
 		std::filesystem::path m_sessionDirectory;
 		string m_viewerOutput;
+		string m_denoiseGuidesFile;
+		string m_denoiseEngine;
 		pid_t m_viewerPid = 0;
 		std::thread m_outputThread;
 		std::atomic<bool> m_stopOutput = false;

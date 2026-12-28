@@ -114,3 +114,45 @@ with IECore.IgnoredExceptions( ImportError ) :
 	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "layout:section", "Process" )
 	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "plugValueWidget:type", "GafferUI.PathPlugValueWidget" )
 	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "path:leaf", False )
+
+	# Denoising, handled by the Renderer.
+
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:enabled", "defaultValue", False )
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:enabled", "label", "Denoise" )
+	Gaffer.Metadata.registerValue(
+		"option:moonray:denoise:enabled", "description",
+		"""
+		Denoises the beauty with MoonRay's denoiser (OptiX or Intel Open Image Denoise). Interactive
+		renders denoise the image the Viewer shows, as it refines; batch renders denoise the beauty
+		before writing it. AOVs aren't denoised.
+		"""
+	)
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:enabled", "layout:section", "Denoising" )
+
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:engine", "defaultValue", "oidn" )
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:engine", "label", "Denoiser" )
+	Gaffer.Metadata.registerValue(
+		"option:moonray:denoise:engine", "description",
+		"""
+		OIDN uses its best device. OptiX needs an NVIDIA GPU and a MoonRay built with OptiX. The Viewer's
+		denoiser (in Gaffer's MoonRay client) treats the OIDN choices alike.
+		"""
+	)
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:engine", "layout:section", "Denoising" )
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:engine", "presetNames", IECore.StringVectorData( [ "OIDN", "OIDN (CPU)", "OIDN (CUDA)", "OptiX" ] ) )
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:engine", "presetValues", IECore.StringVectorData( [ "oidn", "oidnCPU", "oidnCUDA", "optix" ] ) )
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:engine", "plugValueWidget:type", "GafferUI.PresetsPlugValueWidget" )
+
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:guides", "defaultValue", "albedoNormal" )
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:guides", "label", "Guides" )
+	Gaffer.Metadata.registerValue(
+		"option:moonray:denoise:guides", "description",
+		"""
+		The images that guide the denoiser, rendered for it : the albedo and the normals keep textures and
+		fine detail (fur, hair) that the denoiser would smooth away without them.
+		"""
+	)
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:guides", "layout:section", "Denoising" )
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:guides", "presetNames", IECore.StringVectorData( [ "Albedo and Normal", "Albedo", "Normal", "None" ] ) )
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:guides", "presetValues", IECore.StringVectorData( [ "albedoNormal", "albedo", "normal", "none" ] ) )
+	Gaffer.Metadata.registerValue( "option:moonray:denoise:guides", "plugValueWidget:type", "GafferUI.PresetsPlugValueWidget" )
