@@ -286,7 +286,10 @@ more commits :
   holding the rebuilt shader nodes (laid out as EditMaterial does). Materials stay flat under the
   library's Scope : one named like another in the library gets its file's name as a suffix, with a
   warning. Files are read as they are on disk, even if a SceneReader holds them open. The material
-  assignments of a file's looks aren't loaded (a warning says so). MaterialX > Import MaterialX
+  assignments of a file's looks aren't loaded (a warning says so). When a row's path is changed (the
+  asset folder moved), its "Relink" button points the materials' absolute texture paths at the same
+  place relative to the new file, where it exists, keeping the edits that a Reload would lose. Paths
+  found in neither place are reported. MaterialX > Import MaterialX
   Files... asks for files and makes a library of just their materials. "Export Materials..." writes the
   library's own materials to `.mtlx` with the MaterialX Writer's code (one file, or one per material with
   `${material}`, textures relative to the file).
@@ -355,8 +358,10 @@ more commits :
   get the bypass at their next load.
 - New `GafferUSD.EditMaterials` node (MaterialX > Edit Materials) : edits several materials, with one
   EditMaterial per material inside, chained in order, each loaded, disabled or deleted on its own. In the
-  Hierarchy View, the right-click menu's "Edit Materials" adds the selected material locations to a new
-  node inserted after the viewed one (or "Add to Edit Materials" when the viewed node is one). Its
+  Hierarchy View, the right-click menu's "Edit Materials (2)" (counting the selected materials) adds the
+  selected material locations to a new node inserted after the node selected in the Graph Editor, or,
+  with none selected, after the viewed one (the focus, often at the end of the graph), which then takes the
+  focus. "Add to Edit Materials" adds to that node when it is one; a new node is left selected for that. Its
   "Add Selected Materials" button does the same, and "Reload All" reloads every material, after asking.
 - USDShader's UI no longer raises for parameter plugs that aren't Sdr properties.
 - USDLayerWriter keeps material bindings : material locations are never pruned and keep their attributes,
@@ -364,6 +369,10 @@ more commits :
   generating new ones. Needs the Cortex binding fixes on `mtlx-usd-prs`.
   A binding removed in the layer scene is written as an empty target list (`rel material:binding = None`),
   so the base's binding no longer composes through, as removed attributes are blocked.
+  Prims that aren't in the base (moved or renamed locations) don't get the identity transforms SceneWriter
+  writes for every location. With the Cortex fixes on `mtlx-usd-10.8` (no transforms on Scopes and Materials,
+  no `__materials` collection for Material prims, Materials outside Scopes keep their shaders), moving a
+  material or a mesh writes just the moved prims and the deactivated originals.
 - MaterialX `distribution` inputs (dielectric, conductor, generalized_schlick BSDFs) showed `Invalid` instead of
   `ggx` : USD gives a lone enum option an empty value, which the UI only replaced with the name for two or more.
 - color4 and vector4 inputs keep their connections from any source. Cycles and RenderMan split them
