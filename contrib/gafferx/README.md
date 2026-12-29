@@ -338,10 +338,11 @@ The package (409 MB) was unzipped elsewhere and run with an environment holding 
 same PC (it hasn't been tried on another one) : IECoreMaterialXTest, GafferUSDTest, GafferCyclesTest (9 skipped)
 and the file browser and window tests of GafferUITest passed, and a MaterialX scene with UDIM textures rendered
 in Cycles. Known problems, from the build :
-- **RenderMan 27.2** : IECoreRenderManTest passes. GafferRenderManTest has 2 failures, both `testRepeatedRender` :
-  batch renders from Gaffer's Render node come out without geometry (materialx-1.7.8.0 does the same on Windows).
-- **RenderMan 28.0** : the same, and both suites crash part way through, twice in
-  `testEditCropWindowWithInteractiveDenoiser`, which passes when it is run on its own.
+- **RenderMan 28.0** : IECoreRenderManTest and GafferRenderManTest crash part way through, usually in RenderMan's
+  interactive denoiser (`testEditCropWindowWithInteractiveDenoiser`, which passes when it is run on its own).
+  Batch renders are fine. Use 27.2 for long interactive sessions.
+- **RenderMan 27.2** : all the tests pass, but GafferRenderManTest crashed once, in an interactive XPU test, with
+  another RenderMan suite running beside it.
 - **Arnold 7.4.5.2** : `ArnoldTextureBakeTest.testMerging` fails, without an Arnold licence.
 
 ## Updating ##
