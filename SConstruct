@@ -2099,7 +2099,7 @@ for libraryName, libraryDef in libraries.items() :
 		if not os.path.isdir( dir ) :
 			os.makedirs( dir )
 
-		classLoadableName = dir.rpartition( "/" )[2]
+		classLoadableName = os.path.basename( dir )
 
 		f = open( str( target[0] ), "w" )
 		f.write( "import IECore\n\n" )
