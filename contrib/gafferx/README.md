@@ -7,8 +7,9 @@ shading, rendering in Cycles, OpenMoonRay, RenderMan and Arnold. The scripts nam
 
 > [!NOTE]
 > This is a personal, experimental project, not an official Gaffer release. It is built and tested on
-> **Linux only** (Linux Mint 22, x86_64). Other Linux distributions with glibc 2.34 or newer should work but
-> have not been tried. There is no Windows or macOS build of this branch.
+> **Linux** (Linux Mint 22, x86_64) and, without MoonRay, on **Windows 11** (see [Windows](#windows)). Other
+> Linux distributions with glibc 2.34 or newer should work but have not been tried. There is no macOS build
+> of this branch.
 
 ## What you build ##
 
@@ -280,6 +281,68 @@ On 2026-12-28 the package (929 MB) was unpacked in a clean Rocky 9 container (no
 folders) with Rocky's own desktop libraries : IECoreMoonRayTest, IECoreMaterialXTest, GafferMoonRayTest
 (3 skipped) and GafferCyclesTest passed, MoonRay batch and Viewer renders included. Python's `ssl` module
 doesn't load (the dependency bundle's Python wants OpenSSL 1.1), in the package as in the build.
+
+## Windows ##
+
+Gaffer[X] builds natively on Windows, **without MoonRay** (which has no Windows support), with the scripts in
+[`windows`](windows). They follow steps 5, 6, 9, 11 and 12 above; there is no container, and no jemalloc.
+
+You need :
+- **Visual Studio 2022** or its Build Tools, with the C++ workload and a Windows SDK. Use toolset 14.44, the one
+  the dependency bundle was built with : the package ships the bundle's Visual C++ runtime, and libraries
+  built with a newer toolset may not run with it.
+- [**Inkscape**](https://inkscape.org) 1.x, which draws the icons. `INKSCAPE` names it if it isn't in `C:\Program Files\Inkscape`.
+- **git**, and about 15 GB of disk.
+- Optionally **Arnold** and **RenderMan** : `ARNOLD_ROOT`, and `RENDERMAN_ROOT` or `RMANTREE`.
+
+From a Command Prompt, in a folder whose path has no spaces :
+
+```bat
+mkdir C:\gafferx
+cd /d C:\gafferx
+git clone --branch materialx-main https://github.com/ilasolomon/gaffer.git
+git clone --branch mtlx-usd-10.8 https://github.com/ilasolomon/cortex.git
+gaffer\contrib\gafferx\windows\installDependencies.bat
+gaffer\contrib\gafferx\windows\buildCortex.bat
+gaffer\contrib\gafferx\windows\buildGaffer.bat
+build\gaffer\bin\gaffer.cmd
+```
+
+The settings are in [`windows\config.bat`](windows/config.bat); put yours in `config.local.bat` in the root
+folder (`set "GAFFERX_JOBS=6"`...) or in the environment. The Arnold and RenderMan extensions are installed by version,
+so for a package that works with several, run `buildGaffer.bat` once for each :
+
+```bat
+set "RENDERMAN_ROOT=C:\Program Files\Pixar\RenderManProServer-27.2"
+gaffer\contrib\gafferx\windows\buildGaffer.bat
+```
+
+Test it, with other Gaffer configs out of the environment (`GAFFER_STARTUP_PATHS`, `GAFFER_EXTENSION_PATHS`, `PYTHONPATH`) :
+
+```bat
+build\gaffer\bin\gaffer.cmd test -threads 4 IECoreMaterialXTest GafferUSDTest GafferCyclesTest
+```
+
+Package it :
+
+```bat
+gaffer\contrib\gafferx\windows\packageGafferX.bat
+```
+
+makes `build\package\gafferx-<version>-windows.zip`, which runs from wherever it is unzipped
+(`bin\gaffer.cmd`), with nothing else to install. `checkLibraries.py` first checks that every library in it finds
+the DLLs it needs, in the package or in Windows. GafferDelight (3Delight) and the HTML documentation aren't in it.
+
+On 2026-12-28, on Windows 11 (i7-7700K, 64 GB, RTX 3060, 8 compilers), Cortex took 10 minutes and Gaffer 30.
+The package (409 MB) was unzipped elsewhere and run with an environment holding only what Windows sets, on the
+same PC (it hasn't been tried on another one) : IECoreMaterialXTest, GafferUSDTest, GafferCyclesTest (9 skipped)
+and the file browser and window tests of GafferUITest passed, and a MaterialX scene with UDIM textures rendered
+in Cycles. Known problems, from the build :
+- **RenderMan 27.2** : IECoreRenderManTest passes. GafferRenderManTest has 2 failures, both `testRepeatedRender` :
+  batch renders from Gaffer's Render node come out without geometry (materialx-1.7.8.0 does the same on Windows).
+- **RenderMan 28.0** : the same, and both suites crash part way through, twice in
+  `testEditCropWindowWithInteractiveDenoiser`, which passes when it is run on its own.
+- **Arnold 7.4.5.2** : `ArnoldTextureBakeTest.testMerging` fails, without an Arnold licence.
 
 ## Updating ##
 
