@@ -171,6 +171,46 @@ class RendererTest( GafferTest.TestCase ) :
 		image = IECoreImage.ImageDisplayDriver.storedImage( "myLovelySphere" )
 		self.assertEqual( max( image["A"] ), 1 )
 
+	def testCameraWithoutTransform( self ) :
+
+		# Cameras look down the negative Z axis, whether or not we are given a
+		# transform for them. GafferScene doesn't give one to the default camera.
+
+		for z, expectedAlpha in ( ( -3, 1 ), ( 3, 0 ) ) :
+
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				self.renderer,
+				GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+			)
+
+			renderer.output(
+				"test",
+				IECoreScene.Output(
+					"test",
+					"ieDisplay",
+					"rgba",
+					{
+						"driverType" : "ImageDisplayDriver",
+						"handle" : "testCameraWithoutTransform",
+					}
+				)
+			)
+
+			renderer.camera( "testCamera", IECoreScene.Camera(), renderer.attributes( IECore.CompoundObject() ) )
+			renderer.option( "camera", IECore.StringData( "testCamera" ) )
+
+			renderer.object(
+				"sphere",
+				IECoreScene.SpherePrimitive( 0.5 ),
+				renderer.attributes( IECore.CompoundObject() )
+			).transform( imath.M44f().translate( imath.V3f( 0, 0, z ) ) )
+
+			renderer.render()
+			del renderer
+
+			image = IECoreImage.ImageDisplayDriver.storedImage( "testCameraWithoutTransform" )
+			self.assertEqual( max( image["A"] ), expectedAlpha )
+
 	def testProgress( self ) :
 
 		messageHandler = IECore.CapturingMessageHandler()

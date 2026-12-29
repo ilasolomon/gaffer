@@ -59,6 +59,10 @@ const RtUString g_projectionHandle( "projection" );
 const RtUString g_pxrCamera( "PxrCamera" );
 const RtUString g_pxrOrthographic( "PxrOrthographic" );
 
+// RenderMan's cameras look down the positive Z axis, and ours look down the
+// negative.
+const M44f g_cameraOrientation = M44f().scale( V3f( 1, 1, -1 ) );
+
 float divRoundDown( int a, int b )
 {
 	// PRMan is going to perform a ceil rather than a round on these values when it converts to
@@ -184,12 +188,13 @@ Camera::Camera( const std::string &name, const IECoreScene::Camera *camera, Sess
 	};
 	options.SetFloatArray( Loader::strings().k_Ri_CropWindow, renderManCropWindow, 4 );
 
-	// Camera
+	// Camera. We may not be given a transform later, so we need to orient the
+	// camera now.
 
 	m_cameraId = m_session->createCamera(
 		RtUString( name.c_str() ),
 		projectionShader,
-		IdentityTransform(),
+		StaticTransform( g_cameraOrientation ),
 		cameraParamList,
 		options
 	);
@@ -212,7 +217,7 @@ void Camera::transform( const IECoreScenePreview::Renderer::TransformSamples &sa
 	IECoreScenePreview::Renderer::TransformSamples processedSamples = samples;
 	for( auto &m : processedSamples )
 	{
-		m = M44f().scale( V3f( 1, 1, -1 ) ) * m;
+		m = g_cameraOrientation * m;
 	}
 
 	AnimatedTransform transform( processedSamples, times );

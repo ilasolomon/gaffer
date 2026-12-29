@@ -47,6 +47,7 @@ Fixes
 - Viewer : Fixed crashes on macOS when using Arnold, Cycles or 3Delight as the viewport renderer.
 - Enums : Fixed conversion of `QtCore.Qt.AlignmentFlag.AlignJustify`.
 - Arnold, Cycles, 3Delight : Fixed fallback value for USD DistantLight intensity.
+- RenderMan : Fixed the default camera, which faced backwards when no render camera was chosen.
 - MetadataAlgo : Fixed crash calling `firstViewableNode()` on a plug without a node.
 - SceneEditors :
   - Fixed refusal to show pop-up editors for plugs which had been ganged, animated or locked.
