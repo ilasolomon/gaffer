@@ -228,7 +228,8 @@ more commits :
   and limits it to 10 degrees. Not supported, with a warning : lobe tints and TT/TRT roughness other than
   `chiang_hair_roughness`'s default scales in Cycles, a `tint_TRT` other than `tint_TT` in RenderMan, and
   roughness inputs other than a `chiang_hair_roughness` with constant inputs in both. Rendered with Cycles,
-  the MaterialX network matches the equivalent native `principled_hair_bsdf`.
+  the MaterialX network matches the equivalent native `principled_hair_bsdf`. MoonRay renders it too, as
+  its `HairMaterial_v3` (see the MoonRay section).
 - The MaterialX hair helpers `deon_hair_absorption_from_melanin`, `chiang_hair_absorption_from_color` and
   `chiang_hair_roughness` work in OSL (every renderer). MaterialX 1.39.4's OSL versions are stubs returning
   a constant or zeros; Gaffer's (`materialX/gaffer/genosl`) port the GLSL ones.
@@ -562,8 +563,11 @@ renders on.
   attribute, read by MaterialX `geompropvalue`, MoonRay's attribute maps and `primvar:` outputs. MoonRay
   keys them by type, so a `geompropvalue` has to match the variable's type (`color3` for colours, `vector3`
   for V3f). Color4f has no MoonRay equivalent and is skipped; spheres take none.
-  Curves' `uv` goes to MoonRay as `uv_list` (per curve, as groomed hair has, per vertex, or constant), so
-  textures on hair use the surface's uv rather than MoonRay's along-the-curve parametrisation.
+  Curves' `uv` (per curve, as groomed hair has, per vertex, or constant) goes to MoonRay as the primitive
+  attribute `surface_st`, MoonRay's own name for the uv of the surface hair grows from. As `uv_list` it
+  replaced the curves' st, from which MoonRay's hair material works out where a ray crosses the hair : hair
+  shading then depended on the uv, and was NaN for uvs outside [0, 1] (UDIMs). MaterialX surfaces on curves
+  read it as their default texture coordinates (see "Image textures on curves").
 - `user:` attributes : read by shaders by their full name (`geompropvalue` of `user:myColor`), as in
   Gaffer's other renderers. Instances share their prototype and carry their own values (MoonRay instancer
   attributes, one value per instance); a point instancer's points take their prototype's. Single values of
@@ -628,6 +632,19 @@ scene and in exported USD; the translation happens only inside the backend.
   Dwa material layers. A `generalized_schlick_bsdf` is a Dwa metal (`color0` its reflectivity, `color82` its edge
   colour, as for OpenPBR's metals), or a dielectric (index from `color0`) when `color0` is a grey below 0.2 with
   white `color82` and `color90`, or it transmits; `color90` other than white and `exponent` other than 5 are ignored.
+- `chiang_hair_bsdf` becomes MoonRay's `HairMaterial_v3`, and a mix of two hair BSDFs a `HairLayerMaterial`.
+  The R, TT and TRT longitudinal roughnesses and the TT azimuthal roughness are set separately, inverted from
+  the variances `chiang_hair_roughness` computes (or passed through when that node is connected, with its
+  scales). The absorption becomes MoonRay's hair colour, inverting its own absorption-from-colour mapping :
+  `chiang_hair_absorption_from_color` and `deon_hair_absorption_from_melanin` are folded in (MoonRay has no
+  classes for them), evaluated when constant, built from MoonRay's MaterialX math nodes when connected.
+  `tint_R`, `tint_TT` and `tint_TRT` are the primary, transmission and secondary tints; `cuticle_angle` the lobe
+  offsets (2, -1 and -4 times the tilt, MoonRay limits them to 10 degrees). Warned : hair mixed with another
+  BSDF or layered (MoonRay renders the hair alone), a connected `curve_direction`, roughness from other nodes.
+  The models differ : MoonRay's R and TRT lobes have a fixed azimuthal spread, it adds a TRRT lobe and turns
+  hair diffuse after a diffuse bounce. `checks/hair_chiang_compare.py`, at 32 bounces : white and black hair
+  match Cycles and Arnold within 5-20 %, coloured hair is 0.55-0.95 of Cycles (darker reds), at the same hue.
+  MoonRay's default `max_hair_depth` of 5 halves light hair against Cycles' 7 bounces.
 - Subsurface (`standard_surface` `subsurface`, `open_pbr_surface` `subsurface_weight`, `subsurface_bsdf`)
   becomes Dwa's random walk subsurface, which replaces the diffuse. A partial weight mixes the diffuse and
   subsurface albedos and scales the scattering distance by the weight; weights of 0 and 1 are exact. Within
@@ -713,11 +730,12 @@ scene and in exported USD; the translation happens only inside the backend.
   glass was twice as bright). The copy only works for single Dwa materials : mixes of BSDFs with
   transmission (`DwaLayerMaterial`, which drops light sets) still count light through them twice.
   Shadows are untinted (presence is a single value).
-- **Image textures on curves** (fur, hair) : MoonRay works out curves' texture derivatives from the span,
-  not from the uv, which blurs images to their average colour. Curves get a variant of the surface where
-  `image` nodes on the default texcoord become `ImageMap` shaders with point sampling, as ImageMap's own
-  hair mode does. Meshes and the authored graph are unchanged; other image nodes (`tiledimage`, other
-  texcoords) aren't covered.
+- **Image textures on curves** (fur, hair) : curves' `uv` is MoonRay's `surface_st`, so curves get a variant
+  of the surface whose default texture coordinates read it : `image` nodes on them become `ImageMap` shaders
+  with MoonRay's "hair surface" coordinates (point sampled : MoonRay works out curves' texture derivatives
+  from the span, which would blur images to their average colour), `texcoord` nodes of index 0 and
+  unconnected inputs that default to the texture coordinates (`ramp`, `tiledimage` ..., from the MaterialX
+  node definitions) read it as a primitive attribute, unfiltered. Meshes and the authored graph are unchanged.
 - **`.tx` texture cache, on by default** : before rendering, image textures that aren't tiled and
   MIP-mapped (PNG, JPEG, scanline EXR ...) get `.tx` copies, made in parallel with OpenImageIO's
   `make_texture()` as `maketx --oiio` makes them, in `~/.cache/gaffermoonray/tx` under each source's

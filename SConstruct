@@ -1518,6 +1518,8 @@ libraries = {
 				"arras4_log", "jsoncpp", "IECoreImage$CORTEX_LIB_SUFFIX",
 				# `.tx` texture cache.
 				"OpenImageIO$OIIO_LIB_SUFFIX", "OpenImageIO_Util$OIIO_LIB_SUFFIX",
+				# MaterialX node definitions.
+				"MaterialXCore", "MaterialXFormat",
 			],
 			"LINKFLAGS" : [ "-Wl,-rpath,$MOONRAY_ROOT/lib" ],
 		},

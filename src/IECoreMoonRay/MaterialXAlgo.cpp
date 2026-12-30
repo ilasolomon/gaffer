@@ -42,7 +42,9 @@
 #include "IECore/NullMessageHandler.h"
 #include "IECore/SimpleTypedData.h"
 
+#include "MaterialXCore/Document.h"
 #include "MaterialXCore/Generated.h"
+#include "MaterialXFormat/Util.h"
 
 #include "boost/algorithm/string/case_conv.hpp"
 #include "boost/algorithm/string/join.hpp"
@@ -55,6 +57,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <unordered_map>
 
 using namespace std;
 using namespace Imath;
@@ -432,7 +435,7 @@ vector<InternedString> curveImages( const ShaderNetwork *network )
 }
 
 // For curves : images looked up with the default texture coordinates become
-// point-sampled ImageMaps (see `convertForCurves()`).
+// ImageMaps that point sample the curves' `uv` (see `convertForCurves()`).
 void convertCurveImages( ShaderNetwork *network )
 {
 	const vector<InternedString> handles = curveImages( network );
@@ -453,9 +456,9 @@ void convertCurveImages( ShaderNetwork *network )
 		// `convertImages()` has set the decoding from the file's colour space.
 		auto gamma = runTimeCast<const IntData>( parameter( "gamma" ) );
 		parameters["gamma"] = new IntData( gamma ? gamma->readable() : 0 );
-		// MoonRay scales its filtering widths by one plus the bias : zero, as
-		// ImageMap's "hair surface" texture coordinates are.
-		parameters["mip_bias"] = new FloatData( -1.0f );
+		// "hair surface" : the curves' `uv`, which goes to MoonRay as
+		// "surface_st" (see `GeometryAlgo`), point sampled.
+		parameters["texture_coordinates"] = new IntData( 1 );
 		const string uMode = stringValue( parameter( "uaddressmode" ) );
 		const string vMode = stringValue( parameter( "vaddressmode" ) );
 		const bool clamped = ( uMode == "clamp" || uMode == "constant" ) && ( vMode == "clamp" || vMode == "constant" );
@@ -466,6 +469,118 @@ void convertCurveImages( ShaderNetwork *network )
 			network->removeConnection( { texcoord, { handle, "texcoord" } } );
 		}
 		network->setShader( handle, std::move( imageMap ) );
+	}
+}
+
+// The inputs of each MaterialX node definition that default to the texture
+// coordinates (`defaultgeomprop="UV0"`). Loading the libraries takes tens of
+// milliseconds, so it is done once.
+const std::unordered_map<string, vector<string>> &texcoordInputs()
+{
+	static const std::unordered_map<string, vector<string>> g_inputs = [] {
+		namespace mx = MaterialX;
+		std::unordered_map<string, vector<string>> result;
+		const char *searchPath = getenv( "PXR_MTLX_STDLIB_SEARCH_PATHS" );
+		mx::DocumentPtr document = mx::createDocument();
+		mx::loadLibraries( { "libraries" }, mx::FileSearchPath( searchPath ? searchPath : "" ), document );
+		for( const mx::NodeDefPtr &nodeDef : document->getNodeDefs() )
+		{
+			for( const mx::InputPtr &input : nodeDef->getActiveInputs() )
+			{
+				if( input->getDefaultGeomPropString() == "UV0" )
+				{
+					result[nodeDef->getName()].push_back( input->getName() );
+				}
+			}
+		}
+		return result;
+	}();
+	return g_inputs;
+}
+
+bool isDefaultTexcoordNode( const Shader *shader )
+{
+	const string &name = shader->getName();
+	if( name != "ND_texcoord_vector2" && name != "ND_texcoord_vector3" )
+	{
+		return false;
+	}
+	auto it = shader->parameters().find( "index" );
+	return it == shader->parameters().end() || floatValue( it->second.get() ) == 0.0f;
+}
+
+// True if `network` reads the default texture coordinates.
+bool readsTexcoords( const ShaderNetwork *network )
+{
+	const auto &inputs = texcoordInputs();
+	for( const auto &[handle, shader] : network->shaders() )
+	{
+		if( isDefaultTexcoordNode( shader.get() ) )
+		{
+			return true;
+		}
+		auto it = inputs.find( shader->getName() );
+		if( it == inputs.end() )
+		{
+			continue;
+		}
+		for( const string &input : it->second )
+		{
+			if( !network->input( { handle, input } ) )
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// For curves, after `convertCurveImages()` : the default texture coordinates
+// (`texcoord` nodes of index 0, and unconnected inputs that default to them)
+// read the curves' `uv`, which goes to MoonRay as "surface_st" (MoonRay's
+// MaterialX classes read their st, which on curves is their own
+// parametrisation).
+void convertCurveTexcoords( ShaderNetwork *network )
+{
+	InternedString surfaceST;
+	auto surfaceSTOutput = [&]( const string &type ) -> ShaderNetwork::Parameter {
+		if( surfaceST.string().empty() )
+		{
+			surfaceST = uniqueHandle( network, "curves.surface_st" );
+			network->addShader( surfaceST, new Shader( "ND_geompropvalue_vector2", type, { { "geomprop", new StringData( "surface_st" ) } } ) );
+		}
+		return { surfaceST, InternedString() };
+	};
+
+	const auto &inputs = texcoordInputs();
+	const vector<std::pair<InternedString, ConstShaderPtr>> shaders( network->shaders().begin(), network->shaders().end() );
+	for( const auto &[handle, shader] : shaders )
+	{
+		if( isDefaultTexcoordNode( shader.get() ) )
+		{
+			if( shader->getName() == "ND_texcoord_vector2" )
+			{
+				network->setShader( handle, new Shader( "ND_geompropvalue_vector2", shader->getType(), { { "geomprop", new StringData( "surface_st" ) } } ) );
+			}
+			else
+			{
+				network->setShader( handle, new Shader( "ND_convert_vector2_vector3", shader->getType() ) );
+				network->addConnection( { surfaceSTOutput( shader->getType() ), { handle, g_inParameterName } } );
+			}
+			continue;
+		}
+		auto it = inputs.find( shader->getName() );
+		if( it == inputs.end() )
+		{
+			continue;
+		}
+		for( const string &input : it->second )
+		{
+			if( !network->input( { handle, input } ) )
+			{
+				network->addConnection( { surfaceSTOutput( shader->getType() ), { handle, input } } );
+			}
+		}
 	}
 }
 
@@ -1351,18 +1466,85 @@ struct Closure
 	bool transmission = false;
 	bool coat = false;
 	bool fuzz = false;
+	// A `chiang_hair_bsdf` : `params` are HairMaterial_v3 inputs.
+	bool hair = false;
 
 	// Blend : `a` weighted by `mask`, `b` by one minus `mask`.
 	ClosurePtr a;
 	ClosurePtr b;
 	Input mask;
 
-	bool opaque() const { return diffuse || metal || transmission; }
+	bool opaque() const { return diffuse || metal || transmission || hair; }
 };
 
 const ClosurePtr g_nullClosure = std::make_shared<Closure>();
 
 const char *g_specularInputs[] = { "specular", "roughness", "refractive_index" };
+
+// MaterialX's `chiang_hair_bsdf` takes, for each lobe, the longitudinal variance
+// and the azimuthal scale, which `chiang_hair_roughness` computes from the
+// artist-facing roughnesses with these functions (Chiang et al. 2016, equations
+// 7 and 8). MoonRay's HairMaterial_v3 takes the artist-facing roughnesses, and
+// applies the same functions (`HairUtil::longitudinalVar()` and
+// `azimuthalVar()`, which includes the sqrt(pi/8) that MaterialX applies in the
+// BSDF).
+
+float hairLongitudinalVariance( float roughness )
+{
+	roughness = std::clamp( roughness, 0.001f, 1.0f );
+	const float x = 0.726f * roughness + 0.812f * roughness * roughness + 3.7f * std::pow( roughness, 20.0f );
+	return x * x;
+}
+
+float hairAzimuthalScale( float roughness )
+{
+	roughness = std::clamp( roughness, 0.001f, 1.0f );
+	return 0.265f * roughness + 1.194f * roughness * roughness + 5.372f * std::pow( roughness, 22.0f );
+}
+
+// Inverts one of the two functions above, which increase monotonically over [0.001, 1].
+template<typename F>
+float hairRoughnessFrom( F mapping, float value )
+{
+	float low = 0.001f;
+	float high = 1.0f;
+	if( value <= mapping( low ) )
+	{
+		return low;
+	}
+	if( value >= mapping( high ) )
+	{
+		return high;
+	}
+	for( int i = 0; i < 40; ++i )
+	{
+		const float middle = 0.5f * ( low + high );
+		( mapping( middle ) < value ? low : high ) = middle;
+	}
+	return 0.5f * ( low + high );
+}
+
+// The factor in `chiang_hair_absorption_from_color` (Chiang et al. 2016, equation 9),
+// which gives the absorption for a colour C as ( log( C ) / factor )^2. MoonRay's
+// `HairUtil::computeAbsorptionCoefficients()` converts its hair colour the same way.
+float hairColorFactor( float azimuthalRoughness )
+{
+	const float b = azimuthalRoughness;
+	const float b2 = b * b;
+	const float b4 = b2 * b2;
+	return 5.969f - 0.215f * b + 2.532f * b2 - 10.73f * b2 * b + 5.574f * b4 + 0.245f * b4 * b;
+}
+
+// The colour that MoonRay converts to `absorption` : exp( -sqrt( absorption ) * factor ).
+Color3f hairColorFromAbsorption( const Color3f &absorption, float factor )
+{
+	Color3f result;
+	for( int i = 0; i < 3; ++i )
+	{
+		result[i] = std::exp( -std::sqrt( std::max( absorption[i], 0.0f ) ) * factor );
+	}
+	return result;
+}
 const char *g_coatInputs[] = { "clearcoat", "clearcoat_roughness", "clearcoat_refractive_index" };
 const char *g_fuzzInputs[] = { "show_fuzz", "fuzz", "fuzz_albedo", "fuzz_roughness" };
 
@@ -1687,13 +1869,18 @@ class BSDFConverter
 				params["fuzz_albedo"] = input( h, "color", new Color3fData( Color3f( 1.0f ) ) );
 				params["fuzz_roughness"] = fuzzRoughness;
 			}
+			else if( name == "ND_chiang_hair_bsdf" )
+			{
+				leaf->hair = true;
+				chiangHair( h, params );
+			}
 			else
 			{
 				m_unsupported.insert( name );
 				return g_nullClosure;
 			}
 
-			if( !leaf->fuzz )
+			if( !leaf->fuzz && !leaf->hair )
 			{
 				if( const ShaderNetwork::Parameter normal = m_network->input( { h, "normal" } ) )
 				{
@@ -1701,6 +1888,259 @@ class BSDFConverter
 				}
 			}
 			return leaf;
+		}
+
+		// MaterialX's `chiang_hair_bsdf` as MoonRay's HairMaterial_v3. Both are
+		// based on Chiang et al. 2016, with these differences in MoonRay :
+		// - The R and TRT lobes have a fixed azimuthal distribution
+		//   (cos(phi / 2) / 4) : only the TT lobe takes the azimuthal roughness.
+		// - The TRRT+ lobe has four times the R lobe's longitudinal roughness,
+		//   and no tint (MaterialX's has TRT's roughness and tint).
+		// - It takes the hair colour instead of the absorption, which it computes
+		//   with the TT lobe's azimuthal roughness, as
+		//   `chiang_hair_absorption_from_color` does.
+		void chiangHair( const InternedString &h, std::map<string, Input> &params )
+		{
+			const HairRoughness r = hairRoughness( h, 0 );
+			const HairRoughness tt = hairRoughness( h, 1 );
+			const HairRoughness trt = hairRoughness( h, 2 );
+			params["primary_specular_roughness"] = r.longitudinal;
+			params["use_independent_transmission_roughness"] = { new BoolData( true ), {} };
+			params["independent_transmission_roughness"] = tt.longitudinal;
+			params["use_independent_secondary_specular_roughness"] = { new BoolData( true ), {} };
+			params["independent_secondary_specular_roughness"] = trt.longitudinal;
+			params["transmission_azimuthal_roughness"] = tt.azimuthal;
+
+			// MoonRay clamps the azimuthal roughness it converts the colour with.
+			float azimuthal = 0.2f;
+			if( tt.azimuthal.source )
+			{
+				m_unsupported.insert( "chiang_hair_bsdf hair colour for a connected azimuthal roughness (converted for 0.2)" );
+			}
+			else
+			{
+				azimuthal = floatValue( tt.azimuthal.value.get(), 0.2f );
+			}
+			azimuthal = std::clamp( azimuthal, 0.01f, 0.9999f );
+			params["hair_color"] = hairColor( h, azimuthal );
+
+			static ConstDataPtr g_white = new Color3fData( Color3f( 1.0f ) );
+			params["primary_specular_tint"] = input( h, "tint_R", g_white );
+			params["transmission_tint"] = input( h, "tint_TT", g_white );
+			params["secondary_specular_tint"] = input( h, "tint_TRT", g_white );
+			params["refractive_index"] = { new FloatData( uniformFloat( input( h, "ior", new FloatData( 1.55f ) ), 1.55f, "chiang_hair_bsdf ior" ) ), {} };
+
+			// MaterialX maps `cuticle_angle` from [0, 1] to a tilt `alpha` of
+			// [-90, 90] degrees, and shifts the incoming elevation of the R, TT and
+			// TRT lobes by 2, -1 and -4 times `alpha`. MoonRay's offsets shift the
+			// incoming elevation of each lobe the same way, and are limited to 10
+			// degrees either way.
+			const float alpha = uniformFloat( input( h, "cuticle_angle", new FloatData( 0.5f ) ), 0.5f, "chiang_hair_bsdf cuticle_angle" ) * 180.0f - 90.0f;
+			const std::pair<const char *, float> offsets[3] = {
+				{ "primary_specular_offset", 2.0f * alpha },
+				{ "transmission_offset", -alpha },
+				{ "secondary_specular_offset", -4.0f * alpha }
+			};
+			for( const auto &[name, offset] : offsets )
+			{
+				if( std::abs( offset ) > 10.0f )
+				{
+					m_unsupported.insert( "chiang_hair_bsdf cuticle_angle outside [0.486, 0.514] (lobe shifts over 10 degrees)" );
+				}
+				params[name] = { new FloatData( std::clamp( offset, -10.0f, 10.0f ) ), {} };
+			}
+
+			if( m_network->input( { h, "curve_direction" } ) )
+			{
+				m_unsupported.insert( "chiang_hair_bsdf curve_direction connected" );
+			}
+		}
+
+		// The artist-facing longitudinal and azimuthal roughness of a lobe.
+		struct HairRoughness
+		{
+			Input longitudinal;
+			Input azimuthal;
+		};
+
+		// The roughness of lobe `index` (R, TT or TRT) of the `chiang_hair_bsdf`
+		// `h`. Constant values are converted exactly. A `chiang_hair_roughness`
+		// passes its inputs through, connected or not : its TT and TRT variances
+		// are the R variance scaled by `scale_TT` and `scale_TRT` squared, which
+		// is a scale of the roughness when it is low, where the variance is close
+		// to quadratic.
+		HairRoughness hairRoughness( const InternedString &h, int index )
+		{
+			static const char *g_names[3] = { "roughness_R", "roughness_TT", "roughness_TRT" };
+			static const V2f g_defaults[3] = { V2f( 0.1f ), V2f( 0.05f ), V2f( 0.2f ) };
+
+			const ShaderNetwork::Parameter source = m_network->input( { h, g_names[index] } );
+			if( source && m_network->getShader( source.shader )->getName() == "ND_chiang_hair_roughness" )
+			{
+				Input longitudinal = input( source.shader, "longitudinal", new FloatData( 0.1f ) );
+				const Input azimuthal = input( source.shader, "azimuthal", new FloatData( 0.2f ) );
+				Input scale = { new FloatData( 1.0f ), {} };
+				if( source.name == g_names[1] )
+				{
+					scale = input( source.shader, "scale_TT", new FloatData( 0.5f ) );
+				}
+				else if( source.name == g_names[2] )
+				{
+					scale = input( source.shader, "scale_TRT", new FloatData( 2.0f ) );
+				}
+
+				if( !longitudinal.source && !scale.source )
+				{
+					const float s = floatValue( scale.value.get() );
+					longitudinal = { new FloatData( hairRoughnessFrom( hairLongitudinalVariance, hairLongitudinalVariance( floatValue( longitudinal.value.get() ) ) * s * s ) ), {} };
+				}
+				else
+				{
+					FloatExpression<Input> e( m_network, fmt::format( "{}.{}", h.string(), g_names[index] ), m_type );
+					longitudinal = e.clamp( e.multiply( longitudinal, scale ), 0.001f, 1.0f );
+				}
+				return { longitudinal, azimuthal };
+			}
+
+			if( source )
+			{
+				m_unsupported.insert( fmt::format( "chiang_hair_bsdf {} from another node than chiang_hair_roughness", g_names[index] ) );
+			}
+			static ConstDataPtr g_defaultData[3] = { new V2fData( g_defaults[0] ), new V2fData( g_defaults[1] ), new V2fData( g_defaults[2] ) };
+			const V2fData *data = runTimeCast<const V2fData>( value( h, g_names[index], g_defaultData[index].get() ) );
+			const V2f v = data ? data->readable() : g_defaults[index];
+			return {
+				{ new FloatData( hairRoughnessFrom( hairLongitudinalVariance, v.x ) ), {} },
+				{ new FloatData( hairRoughnessFrom( hairAzimuthalScale, v.y ) ), {} }
+			};
+		}
+
+		// The HairMaterial_v3 `hair_color` for the absorption of the
+		// `chiang_hair_bsdf` `h`, for MoonRay's `azimuthal` roughness. MaterialX's
+		// hair helpers aren't MoonRay classes : `chiang_hair_absorption_from_color`
+		// becomes a power of its colour (or the colour itself, for the same
+		// roughness), and `deon_hair_absorption_from_melanin` is evaluated, or
+		// made from MaterialX nodes when connected.
+		Input hairColor( const InternedString &h, float azimuthal )
+		{
+			const float factor = hairColorFactor( azimuthal );
+			const Input absorption = input( h, "absorption_coefficient", new V3fData( V3f( 0.0f ) ) );
+			if( !absorption.source )
+			{
+				return { new Color3fData( hairColorFromAbsorption( colorValue( absorption.value.get() ), factor ) ), {} };
+			}
+
+			const InternedString &sourceHandle = absorption.source.shader;
+			const string &sourceName = m_network->getShader( sourceHandle )->getName();
+			if( sourceName == "ND_chiang_hair_absorption_from_color" )
+			{
+				// The colour C gives an absorption of ( log( C ) / f )^2, for
+				// which MoonRay's colour is C^( factor / f ).
+				const Input color = input( sourceHandle, "color", new Color3fData( Color3f( 1.0f ) ) );
+				const float sourceRoughness = uniformFloat(
+					input( sourceHandle, "azimuthal_roughness", new FloatData( 0.2f ) ), azimuthal,
+					"chiang_hair_absorption_from_color azimuthal_roughness"
+				);
+				const float exponent = factor / hairColorFactor( sourceRoughness );
+				if( std::abs( exponent - 1.0f ) < 1e-4f )
+				{
+					return color;
+				}
+				if( !color.source )
+				{
+					Color3f c = colorValue( color.value.get() );
+					for( int i = 0; i < 3; ++i )
+					{
+						c[i] = std::pow( std::clamp( c[i], 0.001f, 1.0f ), exponent );
+					}
+					return { new Color3fData( c ), {} };
+				}
+				const InternedString power = addShader( "ND_power_color3FA", "hairColor" );
+				setInput( power, "in1", color );
+				setInput( power, "in2", { new FloatData( exponent ), {} } );
+				return { nullptr, { power, InternedString() } };
+			}
+
+			ShaderNetwork::Parameter sigma = absorption.source;
+			if( sourceName == "ND_deon_hair_absorption_from_melanin" )
+			{
+				const Input concentration = input( sourceHandle, "melanin_concentration", new FloatData( 0.25f ) );
+				const Input redness = input( sourceHandle, "melanin_redness", new FloatData( 0.5f ) );
+				// The absorption of each melanin, -log( color ).
+				auto melaninAbsorption = [&]( const char *name, const Color3f &fallback ) {
+					const Input i = input( sourceHandle, name, new Color3fData( fallback ) );
+					Color3f c = fallback;
+					if( i.source )
+					{
+						m_unsupported.insert( fmt::format( "deon_hair_absorption_from_melanin {} connected", name ) );
+					}
+					else
+					{
+						c = colorValue( i.value.get(), fallback );
+					}
+					V3f result;
+					for( int j = 0; j < 3; ++j )
+					{
+						result[j] = -std::log( std::max( c[j], 1e-6f ) );
+					}
+					return result;
+				};
+				const V3f eumelanin = melaninAbsorption( "eumelanin_color", Color3f( 0.657704f, 0.498077f, 0.254107f ) );
+				const V3f pheomelanin = melaninAbsorption( "pheomelanin_color", Color3f( 0.829444f, 0.67032f, 0.349938f ) );
+
+				if( !concentration.source && !redness.source )
+				{
+					const float melanin = -std::log( std::max( 1.0f - floatValue( concentration.value.get() ), 0.0001f ) );
+					const float r = floatValue( redness.value.get() );
+					const V3f s = eumelanin * ( melanin * ( 1.0f - r ) ) + pheomelanin * ( melanin * r );
+					return { new Color3fData( hairColorFromAbsorption( Color3f( s.x, s.y, s.z ), factor ) ), {} };
+				}
+
+				FloatExpression<Input> e( m_network, h.string() + ".melanin", m_type );
+				const Input transmittance = e.max( e.subtract( e.constant( 1.0f ), concentration ), e.constant( 0.0001f ) );
+				Input melanin;
+				if( transmittance.source )
+				{
+					const InternedString ln = addShader( "ND_ln_float", "melanin" );
+					setInput( ln, "in", transmittance );
+					melanin = e.multiply( { nullptr, { ln, InternedString() } }, e.constant( -1.0f ) );
+				}
+				else
+				{
+					melanin = e.constant( -std::log( floatValue( transmittance.value.get() ) ) );
+				}
+				const Input amounts[2] = {
+					e.multiply( melanin, e.subtract( e.constant( 1.0f ), redness ) ),
+					e.multiply( melanin, redness )
+				};
+				const V3f colors[2] = { eumelanin, pheomelanin };
+				InternedString terms[2];
+				for( int i = 0; i < 2; ++i )
+				{
+					terms[i] = addShader( "ND_multiply_vector3FA", "melanin" );
+					setInput( terms[i], "in1", { new V3fData( colors[i] ), {} } );
+					setInput( terms[i], "in2", amounts[i] );
+				}
+				const InternedString add = addShader( "ND_add_vector3", "melanin" );
+				setInput( add, "in1", { nullptr, { terms[0], InternedString() } } );
+				setInput( add, "in2", { nullptr, { terms[1], InternedString() } } );
+				sigma = { add, InternedString() };
+			}
+
+			// exp( -sqrt( max( sigma, 0 ) ) * factor ), from MaterialX nodes.
+			const InternedString positive = addShader( "ND_max_vector3FA", "hairColor" );
+			setInput( positive, "in1", { nullptr, sigma } );
+			setInput( positive, "in2", { new FloatData( 0.0f ), {} } );
+			const InternedString root = addShader( "ND_sqrt_vector3", "hairColor" );
+			setInput( root, "in", { nullptr, { positive, InternedString() } } );
+			const InternedString scaled = addShader( "ND_multiply_vector3FA", "hairColor" );
+			setInput( scaled, "in1", { nullptr, { root, InternedString() } } );
+			setInput( scaled, "in2", { new FloatData( -factor ), {} } );
+			const InternedString exponential = addShader( "ND_exp_vector3", "hairColor" );
+			setInput( exponential, "in", { nullptr, { scaled, InternedString() } } );
+			const InternedString convert = addShader( "ND_convert_vector3_color3", "hairColor" );
+			setInput( convert, "in", { nullptr, { exponential, InternedString() } } );
+			return { nullptr, { convert, InternedString() } };
 		}
 
 		// A Schlick Fresnel from `color0` (normal incidence) to `color90`
@@ -1841,6 +2281,16 @@ class BSDFConverter
 			{
 				return g_nullClosure;
 			}
+			// MoonRay mixes hair materials with hair materials only
+			// (HairLayerMaterial), so the blends below hold either no hair,
+			// or hair alone.
+			const bool hairA = hasHair( *a );
+			const bool hairB = hasHair( *b );
+			if( hairA != hairB )
+			{
+				m_unsupported.insert( "chiang_hair_bsdf mixed with another BSDF or with nothing (MoonRay mixes hair with hair only, so the hair is rendered alone)" );
+				return hairA ? a : b;
+			}
 			auto result = std::make_shared<Closure>();
 			result->type = Closure::Type::Blend;
 			result->a = a;
@@ -1875,9 +2325,15 @@ class BSDFConverter
 		{
 			if( top.opaque() )
 			{
-				// Nothing passes through a diffuse, a conductor or a
+				// Nothing passes through a diffuse, a conductor, a hair or a
 				// transmission we can't layer.
 				return std::make_shared<Closure>( top );
+			}
+			if( base.hair )
+			{
+				// HairMaterial_v3 has no lobes to add the top's to.
+				m_unsupported.insert( "a layer over chiang_hair_bsdf" );
+				return std::make_shared<Closure>( base );
 			}
 
 			auto result = std::make_shared<Closure>( base );
@@ -1968,6 +2424,16 @@ class BSDFConverter
 		// Materials
 		//////////////////////////////////////////////////////////////////////
 
+		static bool hasHair( const Closure &closure )
+		{
+			switch( closure.type )
+			{
+				case Closure::Type::Leaf : return closure.hair;
+				case Closure::Type::Blend : return hasHair( *closure.a ) || hasHair( *closure.b );
+				default : return false;
+			}
+		}
+
 		static bool hasMetal( const Closure &closure )
 		{
 			switch( closure.type )
@@ -1997,9 +2463,10 @@ class BSDFConverter
 				default : {
 					const ShaderNetwork::Parameter a = emit( closure->a );
 					const ShaderNetwork::Parameter b = emit( closure->b );
-					const InternedString handle = addShader( "DwaLayerMaterial", "layer" );
-					m_network->addConnection( { a, { handle, "material_A" } } );
-					m_network->addConnection( { b, { handle, "material_B" } } );
+					const bool hair = hasHair( *closure );
+					const InternedString handle = addShader( hair ? "HairLayerMaterial" : "DwaLayerMaterial", "layer" );
+					m_network->addConnection( { a, { handle, hair ? "hair_material_A" : "material_A" } } );
+					m_network->addConnection( { b, { handle, hair ? "hair_material_B" : "material_B" } } );
 					setInput( handle, "mask", closure->mask );
 					return { handle, InternedString() };
 				}
@@ -2008,6 +2475,11 @@ class BSDFConverter
 
 		InternedString leafMaterial( const Closure &leaf )
 		{
+			if( leaf.hair )
+			{
+				return hairMaterial( leaf );
+			}
+
 			const InternedString handle = addShader( "DwaBaseMaterial", "material" );
 			{
 				// Every lobe the leaf doesn't use is off.
@@ -2035,6 +2507,22 @@ class BSDFConverter
 				{
 					setInput( handle, name, input );
 				}
+			}
+			setInput( handle, "presence", m_presence );
+			if( m_emission.source || m_emission.value )
+			{
+				setInput( handle, "show_emission", { new BoolData( true ), {} } );
+				setInput( handle, "emission", m_emission );
+			}
+			return handle;
+		}
+
+		InternedString hairMaterial( const Closure &leaf )
+		{
+			const InternedString handle = addShader( "HairMaterial_v3", "material" );
+			for( const auto &[name, input] : leaf.params )
+			{
+				setInput( handle, name, input );
 			}
 			setInput( handle, "presence", m_presence );
 			if( m_emission.source || m_emission.value )
@@ -2429,6 +2917,7 @@ ShaderNetworkPtr convertInternal( const ShaderNetwork *network, bool curves )
 	if( curves )
 	{
 		convertCurveImages( result.get() );
+		convertCurveTexcoords( result.get() );
 	}
 	removeMissingInputs( result.get() );
 	if( bsdfGraph )
@@ -2768,7 +3257,7 @@ ShaderNetworkPtr MaterialXAlgo::convert( const ShaderNetwork *network )
 
 ShaderNetworkPtr MaterialXAlgo::convertForCurves( const ShaderNetwork *network )
 {
-	if( curveImages( network ).empty() )
+	if( !readsTexcoords( network ) )
 	{
 		return nullptr;
 	}

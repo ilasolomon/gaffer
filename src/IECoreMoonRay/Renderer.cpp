@@ -534,8 +534,9 @@ class MoonRayAttributes : public Renderer::AttributesInterface
 
 		rdl2::Material *surface() const { return m_surface ? m_surface->asA<rdl2::Material>() : nullptr; }
 
-		// The surface for curves : a variant of a MaterialX surface whose images
-		// are point sampled (see `MaterialXAlgo::convertForCurves()`), or `surface()`.
+		// The surface for curves : a variant of a MaterialX surface whose texture
+		// coordinates are the curves' "uv" (see `MaterialXAlgo::convertForCurves()`),
+		// or `surface()`.
 		// Called with the lock held.
 		rdl2::Material *curvesSurface( rdl2::SceneContext &context, ShaderCache &shaderCache, TextureCache *textureCache ) const
 		{

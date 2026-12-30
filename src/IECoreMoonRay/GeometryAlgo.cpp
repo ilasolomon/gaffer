@@ -489,31 +489,30 @@ rdl2::Geometry *convertCurves( const CurvesPrimitive *curves, const string &name
 	set( geometry, "curve_type", curveType );
 	set( geometry, "radius_list", radii( curves, p->readable().size(), verticesPerCurve.size(), &verticesPerCurve ) );
 
-	// MoonRay works out the rate of "uv_list" from its length, and accepts one
-	// value per curve (as groomed hair usually has, from the surface it grows on),
-	// one per vertex, or a single one.
-	auto uvIt = curves->variables.find( "uv" );
-	if( uvIt != curves->variables.end() && runTimeCast<const V2fVectorData>( uvIt->second.data.get() ) )
+	// Curves' `uv` is the uv of the surface they grow from (one per curve, as
+	// groomed hair has, one per vertex, or constant). It goes to MoonRay as
+	// "surface_st", the attribute MoonRay's hair textures read (ImageMap's "hair
+	// surface" coordinates). As "uv" or "uv_list" it would replace the curves'
+	// own st, from which MoonRay's hair material works out where a ray crosses
+	// the hair : the hair shading would then depend on the uv, and be NaN for a
+	// uv outside [0, 1] (UDIMs). MaterialX surfaces read it as their texture
+	// coordinates through `MaterialXAlgo::convertForCurves()`.
+	PrimitiveVariableMap variables = curves->variables;
+	auto uvIt = variables.find( "uv" );
+	if( uvIt != variables.end() )
 	{
-		const PrimitiveVariable &uv = uvIt->second;
-		if( uv.interpolation == PrimitiveVariable::FaceVarying )
+		if( uvIt->second.interpolation == PrimitiveVariable::FaceVarying )
 		{
 			msg( Msg::Warning, g_context, fmt::format( "Curves \"{}\" : ignoring \"uv\" with FaceVarying interpolation", name ) );
 		}
 		else
 		{
-			PrimitiveVariable::IndexedView<V2f> view( uv );
-			rdl2::Vec2fVector uvList;
-			uvList.reserve( view.size() );
-			for( const auto &x : view )
-			{
-				uvList.push_back( rdl2::Vec2f( x[0], x[1] ) );
-			}
-			set( geometry, "uv_list", uvList );
+			variables["surface_st"] = uvIt->second;
 		}
+		variables.erase( "uv" );
 	}
 
-	convertPrimitiveVariables( curves, geometry, context, { "P", "uv", "width", "constantwidth" } );
+	convertPrimitiveVariables( variables, geometry, context, { "P", "width", "constantwidth" } );
 
 	return geometry;
 }

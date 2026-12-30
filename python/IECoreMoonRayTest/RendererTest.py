@@ -170,10 +170,18 @@ class RendererTest( GafferTest.TestCase ) :
 		renderer.render()
 		del renderer
 
+		# The uv goes to MoonRay as "surface_st", the uv of the surface hair grows
+		# from : as "uv_list" it would replace the curves' own st, from which
+		# MoonRay's hair material works out where rays cross the hair.
+
 		rdla = fileName.read_text()
-		block = lambda name : self.__block( rdla, self.__prototype( rdla, "/" + name ) )
-		self.assertIn( '["uv_list"] = { Vec2(0.25, 0.5), Vec2(0.75, 0.5)}', block( "uniform" ) )
-		self.assertRegex( block( "vertex" ), r'\["uv_list"\] = \{ Vec2\(0, 0\), Vec2\(0\.1[0-9]*, 0\.1[0-9]*\), Vec2\(0\.2[0-9]*, 0\.2[0-9]*\), Vec2\(0\.3[0-9]*, 0\.3[0-9]*\)\}' )
+		self.assertNotIn( "uv_list", rdla )
+		userData = lambda name : self.__block( rdla, "primvar:{}:surface_st".format( self.__prototype( rdla, "/" + name ) ) )
+		self.assertIn( '["vec2f_key"] = "surface_st"', userData( "uniform" ) )
+		self.assertIn( '["vec2f_values_0"] = { Vec2(0.25, 0.5), Vec2(0.75, 0.5)}', userData( "uniform" ) )
+		self.assertIn( '["rate"] = "uniform"', userData( "uniform" ) )
+		self.assertRegex( userData( "vertex" ), r'\["vec2f_values_0"\] = \{ Vec2\(0, 0\), Vec2\(0\.1[0-9]*, 0\.1[0-9]*\), Vec2\(0\.2[0-9]*, 0\.2[0-9]*\), Vec2\(0\.3[0-9]*, 0\.3[0-9]*\)\}' )
+		self.assertIn( '["rate"] = "vertex"', userData( "vertex" ) )
 
 	def testConnectedParameterValues( self ) :
 
@@ -395,9 +403,13 @@ class RendererTest( GafferTest.TestCase ) :
 
 	def testMaterialXCurvesImages( self ) :
 
-		# MoonRay filters textures on curves over their parametrisation, not their
-		# uv : curves get their own material, whose uv images are point-sampled
-		# ImageMaps. Other geometry keeps the MaterialX images.
+		# Curves' uv goes to MoonRay as "surface_st" (see `testCurvesUV`), so
+		# curves get their own material, whose default texture coordinates read
+		# it : images become ImageMaps with MoonRay's "hair surface" coordinates
+		# (point sampled, as MoonRay filters textures on curves over their
+		# parametrisation), texcoord nodes and inputs that default to the
+		# texture coordinates read it as a primitive attribute. Other geometry
+		# keeps the MaterialX nodes.
 
 		fileName = self.temporaryDirectory() / "test.rdla"
 		renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription, fileName )
@@ -412,6 +424,9 @@ class RendererTest( GafferTest.TestCase ) :
 				),
 				"roughness" : IECoreScene.Shader( "ND_image_float", "shader", { "file" : "roughness.png" } ),
 				"texcoord1" : IECoreScene.Shader( "ND_texcoord_vector2", "shader", { "index" : 1 } ),
+				"ramp" : IECoreScene.Shader( "ND_ramplr_float", "shader" ),
+				"texcoordForCoat" : IECoreScene.Shader( "ND_texcoord_vector2", "shader" ),
+				"extract" : IECoreScene.Shader( "ND_extract_vector2", "shader", { "index" : 1 } ),
 			},
 			connections = [
 				( ( "texcoord", "out" ), ( "image", "texcoord" ) ),
@@ -419,6 +434,9 @@ class RendererTest( GafferTest.TestCase ) :
 				( ( "roughness", "out" ), ( "surface", "specular_roughness" ) ),
 				# An image looked up with other texture coordinates is left as it is.
 				( ( "texcoord1", "out" ), ( "roughness", "texcoord" ) ),
+				( ( "ramp", "out" ), ( "surface", "specular" ) ),
+				( ( "texcoordForCoat", "out" ), ( "extract", "in" ) ),
+				( ( "extract", "out" ), ( "surface", "coat" ) ),
 			],
 			output = ( "surface", "out" )
 		)
@@ -457,9 +475,17 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertTrue( rdla[:rdla.index( '("{}/image") {{'.format( curvesPrefix ) )].endswith( "ImageMap" ) )
 		self.assertIn( '["texture"] = "albedo.png"', image )
 		self.assertIn( '["gamma"] = "on"', image )
-		self.assertIn( '["mip_bias"] = -1', image )
+		self.assertIn( '["texture_coordinates"] = "hair surface"', image )
 		self.assertIn( '["wrap_around"] = false', image )
 		self.assertIn( 'ND_image_float("{}/roughness")'.format( curvesPrefix ), rdla )
+		self.assertIn( 'ND_texcoord_vector2("{}/texcoord1")'.format( curvesPrefix ), rdla )
+
+		surfaceST = r'bind\(ND_geompropvalue_vector2\("{}/[\w.]+"\)'.format( curvesPrefix )
+		self.assertRegex( block( curvesPrefix + "/ramp" ), r'\["texcoord"\] = ' + surfaceST )
+		self.assertIn( '["geomprop"] = "surface_st"', block( curvesPrefix + "/texcoordForCoat" ) )
+		self.assertTrue( rdla[:rdla.index( '("{}/texcoordForCoat") {{'.format( curvesPrefix ) )].endswith( "ND_geompropvalue_vector2" ) )
+		self.assertNotIn( "texcoord", block( sphere + "/ramp" ) )
+		self.assertIn( 'ND_texcoord_vector2("{}/texcoordForCoat")'.format( sphere ), rdla )
 
 		# Without images, curves share the material.
 		self.assertEqual( rdla.count( 'Geometry("geometry:/plainCurves"), "", DwaBaseMaterial("{}/surface")'.format( assignment( "plainCurves" ) ) ), 1 )
@@ -1205,6 +1231,185 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertEqual( len( messages ), 1 )
 		self.assertEqual( messages[0].level, IECore.Msg.Level.Warning )
 		self.assertIn( "no equivalent for ND_translucent_bsdf", messages[0].message )
+
+	def testMaterialXChiangHair( self ) :
+
+		# `chiang_hair_bsdf` becomes a HairMaterial_v3, which takes the
+		# artist-facing roughnesses and the hair colour.
+
+		def hair( rdla, handle = "surface.material" ) :
+			block = re.search( r'HairMaterial_v3\("shader:[0-9a-f]+/{}"\) \{{([^}}]*)\}}'.format( re.escape( handle ) ), rdla ).group( 1 )
+			return dict( re.findall( r'\["(\w+)"\] = ([^\n]*?),?\n', block + "\n" ) )
+
+		def assertValues( values, expected ) :
+			for name, value in expected.items() :
+				if isinstance( value, float ) :
+					self.assertAlmostEqual( float( values[name] ), value, places = 3, msg = name )
+				elif isinstance( value, imath.Color3f ) :
+					c = [ float( x ) for x in re.match( r"Rgb\((.*)\)", values[name] ).group( 1 ).split( "," ) ]
+					for i in range( 3 ) :
+						self.assertAlmostEqual( c[i], value[i], places = 3, msg = name )
+				else :
+					self.assertEqual( values[name], value, msg = name )
+
+		# Defaults : the variances and azimuthal scales are converted back to
+		# roughnesses (Chiang et al. 2016, equations 7 and 8). No absorption is
+		# a white hair, HairMaterial_v3's default.
+
+		rdla, messages = self.__bsdfGraphRDLA( { "bsdf" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "surface" ) }, [] )
+		self.assertEqual( messages, [] )
+		values = hair( rdla )
+		self.assertNotIn( "hair_color", values )
+		assertValues( values, {
+			"primary_specular_roughness" : 0.3206,
+			"use_independent_transmission_roughness" : "true",
+			"independent_transmission_roughness" : 0.2423,
+			"use_independent_secondary_specular_roughness" : "true",
+			"independent_secondary_specular_roughness" : 0.4193,
+			"transmission_azimuthal_roughness" : 0.1218,
+			"refractive_index" : 1.55,
+			"primary_specular_offset" : 0.0,
+			"transmission_offset" : 0.0,
+			"secondary_specular_offset" : 0.0,
+		} )
+
+		# The usual helpers, with constant inputs : `chiang_hair_roughness` passes
+		# its roughnesses through (TT and TRT with their scaled variances), and the
+		# melanin's absorption becomes the colour MoonRay converts back to it.
+		# `cuticle_angle` shifts the R, TT and TRT lobes by 2, -1 and -4 times its tilt.
+
+		shaders = {
+			"bsdf" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "surface", { "cuticle_angle" : 0.511 } ),
+			"melanin" : IECoreScene.Shader( "ND_deon_hair_absorption_from_melanin", "shader", { "melanin_concentration" : 0.4 } ),
+			"roughness" : IECoreScene.Shader( "ND_chiang_hair_roughness", "shader", { "longitudinal" : 0.2, "azimuthal" : 0.3 } ),
+		}
+		connections = [ ( ( "melanin", "absorption" ), ( "bsdf", "absorption_coefficient" ) ) ] + [
+			( ( "roughness", lobe ), ( "bsdf", lobe ) ) for lobe in ( "roughness_R", "roughness_TT", "roughness_TRT" )
+		]
+		rdla, messages = self.__bsdfGraphRDLA( shaders, connections )
+		self.assertEqual( messages, [] )
+
+		melanin = -math.log( 1 - 0.4 )
+		eumelanin = [ -math.log( c ) for c in ( 0.657704, 0.498077, 0.254107 ) ]
+		pheomelanin = [ -math.log( c ) for c in ( 0.829444, 0.67032, 0.349938 ) ]
+		b = 0.3
+		factor = 5.969 - 0.215 * b + 2.532 * b ** 2 - 10.73 * b ** 3 + 5.574 * b ** 4 + 0.245 * b ** 5
+		color = imath.Color3f( *[
+			math.exp( -math.sqrt( melanin * 0.5 * e + melanin * 0.5 * p ) * factor ) for e, p in zip( eumelanin, pheomelanin )
+		] )
+		assertValues( hair( rdla ), {
+			"hair_color" : color,
+			"primary_specular_roughness" : 0.2,
+			"independent_transmission_roughness" : 0.1091,
+			"independent_secondary_specular_roughness" : 0.3514,
+			"transmission_azimuthal_roughness" : 0.3,
+			"primary_specular_offset" : 3.96,
+			"transmission_offset" : -1.98,
+			"secondary_specular_offset" : -7.92,
+		} )
+
+		# A connected melanin concentration : the absorption and colour are made
+		# from MaterialX nodes, as MoonRay has no class for the hair helpers.
+
+		shaders["texture"] = IECoreScene.Shader( "ND_image_float", "shader", { "file" : "melanin.png" } )
+		rdla, messages = self.__bsdfGraphRDLA( shaders, connections + [ ( ( "texture", "out" ), ( "melanin", "melanin_concentration" ) ) ] )
+		self.assertEqual( messages, [] )
+		self.assertRegex( hair( rdla )["hair_color"], r'bind\(ND_convert_vector3_color3\(' )
+		self.assertRegex( rdla, r'ND_ln_float\(' )
+		self.assertRegex( rdla, r'ND_exp_vector3\(' )
+		self.assertNotIn( "deon_hair_absorption_from_melanin", rdla )
+		self.assertNotIn( "chiang_hair_roughness", rdla )
+
+		# `chiang_hair_absorption_from_color` with MoonRay's azimuthal roughness
+		# is MoonRay's colour itself; with another, a power of it.
+
+		for azimuthal, connectColor, expected in [
+			( 0.3, False, imath.Color3f( 0.5, 0.25, 0.1 ) ),
+			( 0.6, False, None ),
+			( 0.3, True, "bind(ND_image_color3" ),
+			( 0.6, True, "bind(ND_power_color3FA" ),
+		] :
+			with self.subTest( azimuthal = azimuthal, connectColor = connectColor ) :
+				shaders = {
+					"bsdf" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "surface" ),
+					"fromColor" : IECoreScene.Shader( "ND_chiang_hair_absorption_from_color", "shader", { "color" : imath.Color3f( 0.5, 0.25, 0.1 ), "azimuthal_roughness" : azimuthal } ),
+					"roughness" : IECoreScene.Shader( "ND_chiang_hair_roughness", "shader", { "azimuthal" : 0.3 } ),
+					"texture" : IECoreScene.Shader( "ND_image_color3", "shader", { "file" : "color.png" } ),
+				}
+				connections = [
+					( ( "fromColor", "absorption" ), ( "bsdf", "absorption_coefficient" ) ),
+					( ( "roughness", "roughness_TT" ), ( "bsdf", "roughness_TT" ) ),
+				]
+				if connectColor :
+					connections.append( ( ( "texture", "out" ), ( "fromColor", "color" ) ) )
+				rdla, messages = self.__bsdfGraphRDLA( shaders, connections )
+				self.assertEqual( messages, [] )
+				values = hair( rdla )
+				if expected is None :
+					b = 0.6
+					sourceFactor = 5.969 - 0.215 * b + 2.532 * b ** 2 - 10.73 * b ** 3 + 5.574 * b ** 4 + 0.245 * b ** 5
+					expected = imath.Color3f( *[ c ** ( factor / sourceFactor ) for c in ( 0.5, 0.25, 0.1 ) ] )
+				if isinstance( expected, str ) :
+					self.assertTrue( values["hair_color"].startswith( expected ), values["hair_color"] )
+				else :
+					assertValues( values, { "hair_color" : expected } )
+
+		# Hair mixes with hair through a HairLayerMaterial. MoonRay can't mix
+		# hair with other materials : the hair is rendered alone, with a warning.
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_mix_bsdf", "surface", { "mix" : 0.25 } ),
+				"fg" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "surface", { "absorption_coefficient" : imath.V3f( 0.1, 0.2, 0.4 ) } ),
+				"bg" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "surface" ),
+			},
+			[ ( ( "fg", "out" ), ( "bsdf", "fg" ) ), ( ( "bg", "out" ), ( "bsdf", "bg" ) ) ]
+		)
+		self.assertEqual( messages, [] )
+		layer = re.search( r'HairLayerMaterial\("shader:[0-9a-f]+/surface.layer"\) \{([^}]*)\}', rdla ).group( 1 )
+		self.assertRegex( layer, r'\["hair_material_A"\] = HairMaterial_v3\(' )
+		self.assertRegex( layer, r'\["hair_material_B"\] = HairMaterial_v3\(' )
+		self.assertRegex( layer, r'\["mask"\] = 0.25' )
+
+		for bsdf, connections, warning in [
+			(
+				IECoreScene.Shader( "ND_mix_bsdf", "surface", { "mix" : 0.25 } ),
+				[ ( ( "hair", "out" ), ( "bsdf", "fg" ) ), ( ( "other", "out" ), ( "bsdf", "bg" ) ) ],
+				"chiang_hair_bsdf mixed with another BSDF",
+			),
+			(
+				IECoreScene.Shader( "ND_layer_bsdf", "surface" ),
+				[ ( ( "other", "out" ), ( "bsdf", "top" ) ), ( ( "hair", "out" ), ( "bsdf", "base" ) ) ],
+				"a layer over chiang_hair_bsdf",
+			),
+		] :
+			with self.subTest( bsdf = bsdf.name ) :
+				rdla, messages = self.__bsdfGraphRDLA(
+					{
+						"bsdf" : bsdf,
+						"hair" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "surface" ),
+						"other" : IECoreScene.Shader( "ND_dielectric_bsdf", "surface" ),
+					},
+					connections
+				)
+				self.assertEqual( len( messages ), 1 )
+				self.assertIn( warning, messages[0].message )
+				self.assertIn( "HairMaterial_v3", rdla )
+				self.assertNotIn( "DwaLayerMaterial", rdla )
+
+		# Inputs HairMaterial_v3 can't take warn.
+
+		rdla, messages = self.__bsdfGraphRDLA(
+			{
+				"bsdf" : IECoreScene.Shader( "ND_chiang_hair_bsdf", "surface", { "cuticle_angle" : 0.6 } ),
+				"roughness" : IECoreScene.Shader( "ND_image_vector2", "shader", { "file" : "roughness.png" } ),
+			},
+			[ ( ( "roughness", "out" ), ( "bsdf", "roughness_R" ) ) ]
+		)
+		self.assertEqual( len( messages ), 1 )
+		self.assertIn( "roughness_R from another node than chiang_hair_roughness", messages[0].message )
+		self.assertIn( "cuticle_angle outside", messages[0].message )
+		assertValues( hair( rdla ), { "primary_specular_roughness" : 0.3206, "primary_specular_offset" : 10.0, "secondary_specular_offset" : -10.0 } )
 
 	def testMaterialXMissingInputs( self ) :
 
