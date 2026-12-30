@@ -776,7 +776,7 @@ class CyclesLight : public IECoreScenePreview::Renderer::ObjectInterface
 		void transform( const IECoreScenePreview::Renderer::TransformSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &times ) override
 		{
 			m_object->set_tfm( SocketAlgo::setTransform( samples[0] ) );
-			m_sizeScale = uniformScale( samples[0] );
+			m_transform = samples[0];
 			applyEnvironmentMapRotation();
 			applySize();
 			SceneAlgo::tagUpdateWithLock( m_object.get(), m_scene );
@@ -855,7 +855,7 @@ class CyclesLight : public IECoreScenePreview::Renderer::ObjectInterface
 			{
 				return;
 			}
-			m_light->set_size( *m_lightSpaceSize * m_sizeScale );
+			m_light->set_size( *m_lightSpaceSize * uniformScale( m_transform ) );
 			SceneAlgo::tagUpdateWithLock( m_light.get(), m_scene );
 		}
 
@@ -895,7 +895,7 @@ class CyclesLight : public IECoreScenePreview::Renderer::ObjectInterface
 		UniqueObjectPtr m_object;
 		ConstAttributesPtr m_attributes;
 		std::optional<float> m_lightSpaceSize;
-		float m_sizeScale = 1.0f;
+		Imath::M44f m_transform;
 
 };
 

@@ -4316,6 +4316,19 @@ class RendererTest( GafferTest.TestCase ) :
 				# Not normalized : twice the radius, about four times the light.
 				self.assertGreater( unscaled / reference, 2.5 )
 
+		# Lights without a radius don't warn about a non-uniform scale.
+		renderer = self.createRenderer()
+		with IECore.CapturingMessageHandler() as mh :
+			light = renderer.light(
+				"/rectLight", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"light" : IECoreScene.ShaderNetwork( { "output" : IECoreScene.Shader( "RectLight", "light", {} ) }, output = "output" ),
+				} ) )
+			)
+			light.transform( imath.M44f().scale( imath.V3f( 1, 2, 3 ) ) )
+		self.assertEqual( [ m.message for m in mh.messages ], [] )
+		del light
+
 	def testUsdPreviewSurfaceNormal( self ) :
 
 		for testNormal in [
