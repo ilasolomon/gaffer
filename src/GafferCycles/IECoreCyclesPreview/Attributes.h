@@ -37,6 +37,8 @@
 #include "GafferScene/Private/IECoreScenePreview/Renderer.h"
 
 #include "IECoreScene/ShaderNetwork.h"
+
+#include <optional>
 #include "IECoreScene/ShaderNetworkAlgo.h"
 
 IECORE_PUSH_DEFAULT_VISIBILITY
@@ -146,6 +148,9 @@ class Attributes : public IECoreScenePreview::Renderer::AttributesInterface
 		// Applies attributes relevant to `light`. Instancing is not an
 		// issue here because we never instance lights.
 		void applyLight( ccl::Light *light, ccl::Scene *scene ) const;
+		// The size of a point or spot light converted from a UsdLux light, in the
+		// light's own space : the caller scales it by the light's transform.
+		std::optional<float> usdLightSpaceSize() const;
 
 		int getVolumePrecision() const;
 		float getVolumeClipping() const;

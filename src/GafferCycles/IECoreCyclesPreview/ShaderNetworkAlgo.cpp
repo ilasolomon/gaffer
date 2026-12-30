@@ -1284,6 +1284,11 @@ const InternedString g_widthParameter( "width" );
 const InternedString g_wrapSParameter( "wrapS" );
 const InternedString g_wrapTParameter( "wrapT" );
 const InternedString g_USDRayVisibilityBlindDataKey( "__USDRayVisibility" );
+// UsdLux gives sphere radii in the light's own space, so the light's transform
+// scales them, but Cycles takes a point or spot light's `size` in world space and
+// ignores the scale in the object's transform. We record the light-space size
+// here, and `CyclesLight` scales it by the transform (see Renderer.cpp).
+const InternedString g_USDLightSpaceSizeBlindDataKey( "__USDLightSpaceSize" );
 
 const InternedString g_closureOutput( "closure" );
 const InternedString g_emissionOutput( "emission" );
@@ -2661,6 +2666,7 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 				newShader->parameters()[g_sizeParameter] = new FloatData( 0.0 );
 				newShader->parameters()[g_normalizeParameter] = new BoolData( true );
 			}
+			newShader->blindData()->writable()[g_USDLightSpaceSizeBlindDataKey] = new FloatData( parameterValue( newShader.get(), g_sizeParameter, 0.5f ) );
 		}
 		else if( shader->getName() == "DiskLight" )
 		{
@@ -2673,6 +2679,7 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 				// Cycles' spot light is a sphere. One of the disk's radius has the disk's
 				// intensity along its axis, but not the disk's cosine falloff away from it.
 				newShader->parameters()[g_sizeParameter] = new FloatData( radius );
+				newShader->blindData()->writable()[g_USDLightSpaceSizeBlindDataKey] = new FloatData( radius );
 			}
 			else
 			{
@@ -2688,6 +2695,7 @@ void IECoreCycles::ShaderNetworkAlgo::convertUSDShaders( ShaderNetwork *shaderNe
 			const float radius = parameterValue( shader.get(), g_radiusParameter, 0.5f );
 			const float length = parameterValue( shader.get(), g_lengthParameter, 1.0f );
 			newShader->parameters()[g_sizeParameter] = new FloatData( std::max( radius, length / 2.0f ) );
+			newShader->blindData()->writable()[g_USDLightSpaceSizeBlindDataKey] = new FloatData( std::max( radius, length / 2.0f ) );
 			IECore::msg( IECore::Msg::Warning, "ShaderNetworkAlgo", "Converting USD CylinderLight to Cycles point light" );
 		}
 		else if( shader->getName() == "DistantLight" )

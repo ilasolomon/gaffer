@@ -218,6 +218,7 @@ IECore::InternedString g_transmissionVisibilityAttributeName( "cycles:visibility
 IECore::InternedString g_shadowVisibilityAttributeName( "cycles:visibility:shadow" );
 IECore::InternedString g_scatterVisibilityAttributeName( "cycles:visibility:scatter" );
 IECore::InternedString g_USDRayVisibilityBlindDataKey( "__USDRayVisibility" );
+IECore::InternedString g_USDLightSpaceSizeBlindDataKey( "__USDLightSpaceSize" );
 // Caustics
 IECore::InternedString g_isCausticsCasterAttributeName( "cycles:is_caustics_caster" );
 IECore::InternedString g_isCausticsReceiverAttributeName( "cycles:is_caustics_receiver" );
@@ -997,6 +998,19 @@ void Attributes::applyLight( ccl::Light *light, ccl::Scene *scene ) const
 	}
 
 	SceneAlgo::tagUpdateWithLock( light, scene );
+}
+
+std::optional<float> Attributes::usdLightSpaceSize() const
+{
+	if( !m_lightAttribute || !m_lightAttribute->outputShader() )
+	{
+		return std::nullopt;
+	}
+	if( auto size = m_lightAttribute->outputShader()->blindData()->member<IECore::FloatData>( g_USDLightSpaceSizeBlindDataKey ) )
+	{
+		return size->readable();
+	}
+	return std::nullopt;
 }
 
 int Attributes::getVolumePrecision() const

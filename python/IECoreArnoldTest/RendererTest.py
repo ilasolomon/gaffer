@@ -704,6 +704,76 @@ class RendererTest( GafferTest.TestCase ) :
 			m = arnold.AiArrayGetMtx( matrices, 1 )
 			self.assertEqual( self.__m44f( m ), imath.M44f().translate( imath.V3f( 4, 5, 6 ) ) )
 
+	def testUSDLightRadiusScale( self ) :
+
+		# UsdLux radii are in the light's own space, so the light's transform
+		# scales them. Arnold ignores the scale in a light's matrix for its
+		# radius, so the renderer applies it.
+
+		r = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"Arnold",
+			GafferScene.Private.IECoreScenePreview.Renderer.RenderType.SceneDescription,
+			str( self.temporaryDirectory() / "test.ass" )
+		)
+
+		def usdLight( name, type, parameters ) :
+			return r.light(
+				name, None,
+				r.attributes( IECore.CompoundObject( {
+					"light" : IECoreScene.ShaderNetwork( { "light" : IECoreScene.Shader( type, "light", parameters ) }, output = ( "light", "out" ) )
+				} ) )
+			)
+
+		scale = imath.M44f().translate( imath.V3f( 1, 2, 3 ) ).scale( imath.V3f( 0.5 ) )
+		lights = {
+			"sphere" : ( usdLight( "sphere", "SphereLight", { "radius" : 0.6 } ), 0.3 ),
+			"spot" : ( usdLight( "spot", "SphereLight", { "radius" : 0.6, "shaping:cone:angle" : 30.0 } ), 0.3 ),
+			"disk" : ( usdLight( "disk", "DiskLight", { "radius" : 2.0 } ), 1.0 ),
+			"cylinder" : ( usdLight( "cylinder", "CylinderLight", { "radius" : 0.2 } ), 0.1 ),
+			"point" : ( usdLight( "point", "SphereLight", { "radius" : 0.6, "treatAsPoint" : True } ), 0.0 ),
+		}
+		for light, radius in lights.values() :
+			# The last transform wins.
+			light.transform( imath.M44f().scale( imath.V3f( 4 ) ) )
+			light.transform( scale )
+
+		# Arnold's own lights keep their radius.
+		nativeLight = r.light(
+			"native", None,
+			r.attributes( IECore.CompoundObject( {
+				"ai:light" : IECoreScene.ShaderNetwork( { "light" : IECoreScene.Shader( "point_light", "ai:light", { "radius" : 0.6 } ) }, output = ( "light", "out" ) )
+			} ) )
+		)
+		nativeLight.transform( scale )
+
+		# A radius can't be stretched : the average of the scale's axes is used, with a warning.
+		with IECore.CapturingMessageHandler() as mh :
+			nonUniform = usdLight( "nonUniform", "SphereLight", { "radius" : 1.0 } )
+			nonUniform.transform( imath.M44f().scale( imath.V3f( 1, 2, 3 ) ) )
+		self.assertEqual( len( mh.messages ), 1 )
+		self.assertIn( "non-uniform scale", mh.messages[0].message )
+
+		del lights, light, nativeLight, nonUniform
+		r.render()
+		del r
+
+		with IECoreArnold.UniverseBlock( writable = True ) as universe :
+
+			arnold.AiSceneLoad( universe, str( self.temporaryDirectory() / "test.ass" ), None )
+
+			for name, radius in [
+				( "sphere", 0.3 ), ( "spot", 0.3 ), ( "disk", 1.0 ), ( "cylinder", 0.1 ), ( "point", 0.0 ),
+				( "native", 0.6 ), ( "nonUniform", 2.0 ),
+			] :
+				with self.subTest( name = name ) :
+					node = arnold.AiNodeLookUpByName( universe, "light:" + name )
+					self.assertAlmostEqual( arnold.AiNodeGetFlt( node, "radius" ), radius, places = 5 )
+
+			self.assertEqual(
+				arnold.AiNodeEntryGetName( arnold.AiNodeGetNodeEntry( arnold.AiNodeLookUpByName( universe, "light:spot" ) ) ),
+				"spot_light"
+			)
+
 	def testSharedLightAttributes( self ) :
 
 		r = GafferScene.Private.IECoreScenePreview.Renderer.create(

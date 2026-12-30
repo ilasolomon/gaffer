@@ -4254,6 +4254,68 @@ class RendererTest( GafferTest.TestCase ) :
 
 		del plane, light
 
+	def testUSDLightRadiusScale( self ) :
+
+		# UsdLux radii are in the light's own space, so the light's transform
+		# scales them. Cycles ignores the scale in a point or spot light's
+		# transform, so the renderer applies it to the size.
+
+		def render( lightType, parameters, scale ) :
+
+			renderer = self.createRenderer()
+			handle = "testUSDLightRadiusScale{}{}{}".format( lightType, parameters["radius"], scale )
+			renderer.output(
+				"testOutput",
+				IECoreScene.Output( "test", "ieDisplay", "rgba", { "driverType" : "ImageDisplayDriver", "handle" : handle } )
+			)
+
+			plane = renderer.object(
+				"/plane",
+				IECoreScene.MeshPrimitive.createPlane( imath.Box2f( imath.V2f( -2 ), imath.V2f( 2 ) ) ),
+				renderer.attributes( IECore.CompoundObject( {
+					"cycles:surface" : IECoreScene.ShaderNetwork(
+						shaders = { "output" : IECoreScene.Shader( "principled_bsdf", "cycles:surface" ) },
+						output = "output",
+					)
+				} ) )
+			)
+			plane.transform( imath.M44f().translate( imath.V3f( 0, 0, -1 ) ) )
+
+			light = renderer.light(
+				"/light", None,
+				renderer.attributes( IECore.CompoundObject( {
+					"light" : IECoreScene.ShaderNetwork(
+						shaders = { "output" : IECoreScene.Shader( lightType, "light", parameters ) },
+						output = "output",
+					),
+				} ) )
+			)
+			# Behind the camera, facing the plane.
+			light.transform( imath.M44f().translate( imath.V3f( 0, 0, 1 ) ).scale( imath.V3f( scale ) ) )
+
+			renderer.render()
+			del plane, light
+
+			image = IECoreImage.ImageDisplayDriver.storedImage( handle )
+			red = image["R"]
+			return sum( red ) / len( red )
+
+		for lightType, parameters in [
+			( "SphereLight", { "intensity" : 4.0 } ),
+			( "SphereLight", { "intensity" : 4.0, "shaping:cone:angle" : 60.0 } ),
+			( "DiskLight", { "intensity" : 4.0, "shaping:cone:angle" : 60.0 } ),
+		] :
+			with self.subTest( lightType = lightType, parameters = parameters ) :
+
+				reference = render( lightType, parameters | { "radius" : 0.2 }, 1.0 )
+				scaled = render( lightType, parameters | { "radius" : 0.4 }, 0.5 )
+				unscaled = render( lightType, parameters | { "radius" : 0.4 }, 1.0 )
+
+				self.assertGreater( reference, 0.01 )
+				self.assertAlmostEqual( scaled / reference, 1.0, delta = 0.1 )
+				# Not normalized : twice the radius, about four times the light.
+				self.assertGreater( unscaled / reference, 2.5 )
+
 	def testUsdPreviewSurfaceNormal( self ) :
 
 		for testNormal in [

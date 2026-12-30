@@ -776,7 +776,9 @@ class CyclesLight : public IECoreScenePreview::Renderer::ObjectInterface
 		void transform( const IECoreScenePreview::Renderer::TransformSamples &samples, const IECoreScenePreview::Renderer::SampleTimes &times ) override
 		{
 			m_object->set_tfm( SocketAlgo::setTransform( samples[0] ) );
+			m_sizeScale = uniformScale( samples[0] );
 			applyEnvironmentMapRotation();
+			applySize();
 			SceneAlgo::tagUpdateWithLock( m_object.get(), m_scene );
 		}
 
@@ -785,7 +787,9 @@ class CyclesLight : public IECoreScenePreview::Renderer::ObjectInterface
 			const Attributes *cyclesAttributes = static_cast<const Attributes *>( attributes );
 			cyclesAttributes->applyLight( m_light.get(), m_scene );
 			cyclesAttributes->applyObject( m_object.get(), m_scene );
+			m_lightSpaceSize = cyclesAttributes->usdLightSpaceSize();
 			applyEnvironmentMapRotation();
+			applySize();
 			m_attributes = cyclesAttributes;
 			return true;
 		}
@@ -823,6 +827,38 @@ class CyclesLight : public IECoreScenePreview::Renderer::ObjectInterface
 
 	private :
 
+		// UsdLux sphere radii are in the light's own space, but Cycles ignores the
+		// scale in a point or spot light's transform, so we apply it to the size.
+		// A sphere can't be stretched : under a non-uniform scale we use the
+		// average of the three axes and warn.
+		float uniformScale( const Imath::M44f &m ) const
+		{
+			const Imath::V3f s(
+				Imath::V3f( m[0][0], m[0][1], m[0][2] ).length(),
+				Imath::V3f( m[1][0], m[1][1], m[1][2] ).length(),
+				Imath::V3f( m[2][0], m[2][1], m[2][2] ).length()
+			);
+			const float average = ( s.x + s.y + s.z ) / 3.0f;
+			if( std::max( { s.x, s.y, s.z } ) - std::min( { s.x, s.y, s.z } ) > 0.01f * average )
+			{
+				IECore::msg(
+					IECore::Msg::Warning, "CyclesRenderer",
+					fmt::format( "Light \"{}\" has a non-uniform scale ({}, {}, {}) : its radius is scaled by the average, {}", m_light->name.c_str(), s.x, s.y, s.z, average )
+				);
+			}
+			return average;
+		}
+
+		void applySize()
+		{
+			if( !m_lightSpaceSize )
+			{
+				return;
+			}
+			m_light->set_size( *m_lightSpaceSize * m_sizeScale );
+			SceneAlgo::tagUpdateWithLock( m_light.get(), m_scene );
+		}
+
 		void applyEnvironmentMapRotation()
 		{
 			if( m_light->get_light_type() != ccl::LIGHT_BACKGROUND || m_light->get_used_shaders().size() == 0 )
@@ -858,6 +894,8 @@ class CyclesLight : public IECoreScenePreview::Renderer::ObjectInterface
 		using UniqueObjectPtr = std::unique_ptr<ccl::Object, NodeDeleter::ObjectDeleter>;
 		UniqueObjectPtr m_object;
 		ConstAttributesPtr m_attributes;
+		std::optional<float> m_lightSpaceSize;
+		float m_sizeScale = 1.0f;
 
 };
 

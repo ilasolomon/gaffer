@@ -90,6 +90,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <map>
@@ -328,6 +329,11 @@ const AtString g_meshArnoldString( "mesh" );
 const AtString g_modeArnoldString( "mode" );
 const AtString g_minPixelWidthArnoldString( "min_pixel_width" );
 const AtString g_meshLightArnoldString("mesh_light");
+const AtString g_pointLightArnoldString( "point_light" );
+const AtString g_diskLightArnoldString( "disk_light" );
+const AtString g_cylinderLightArnoldString( "cylinder_light" );
+const AtString g_radiusArnoldString( "radius" );
+const AtString g_spotLightArnoldString( "spot_light" );
 const AtString g_motionStartArnoldString( "motion_start" );
 const AtString g_motionEndArnoldString( "motion_end" );
 const AtString g_nameArnoldString( "name" );
@@ -3255,6 +3261,72 @@ void hashRectLightColor( const IECoreScene::Shader *light, IECore::MurmurHash &h
 	}
 }
 
+// UsdLux gives the radius of sphere, disk and cylinder lights in the light's
+// own space, so the light's transform scales it. Arnold's `point_light`,
+// `spot_light`, `disk_light` and `cylinder_light` take their radius in world
+// space and ignore the scale in their matrix (a cylinder's length is scaled,
+// as it comes from its `top` and `bottom` points), so we apply the scale to the
+// radius ourselves. A radius can't be stretched : under a non-uniform scale we
+// use the average of the three axes and warn.
+std::optional<float> usdLightSpaceRadius( const IECoreScene::ShaderNetwork *light, const AtNode *root )
+{
+	const IECoreScene::Shader *usdLight = light ? light->outputShader() : nullptr;
+	if(
+		!usdLight || !(
+			AiNodeIs( root, g_pointLightArnoldString ) || AiNodeIs( root, g_spotLightArnoldString ) ||
+			AiNodeIs( root, g_diskLightArnoldString ) || AiNodeIs( root, g_cylinderLightArnoldString )
+		)
+	)
+	{
+		return std::nullopt;
+	}
+
+	const IECore::CompoundDataMap &parameters = usdLight->parameters();
+	auto floatParameter = [&]( const char *name, float defaultValue ) {
+		auto it = parameters.find( name );
+		const IECore::FloatData *d = it != parameters.end() ? IECore::runTimeCast<const IECore::FloatData>( it->second.get() ) : nullptr;
+		return d ? d->readable() : defaultValue;
+	};
+	auto boolParameter = [&]( const char *name ) {
+		auto it = parameters.find( name );
+		const IECore::BoolData *d = it != parameters.end() ? IECore::runTimeCast<const IECore::BoolData>( it->second.get() ) : nullptr;
+		return d && d->readable();
+	};
+
+	if( usdLight->getName() == "SphereLight" )
+	{
+		return boolParameter( "treatAsPoint" ) ? 0.0f : floatParameter( "radius", 0.5f );
+	}
+	else if( usdLight->getName() == "DiskLight" )
+	{
+		return floatParameter( "radius", 0.5f );
+	}
+	else if( usdLight->getName() == "CylinderLight" && !boolParameter( "treatAsLine" ) )
+	{
+		// `treatAsLine` keeps the small radius `convertUSDShaders()` gave it.
+		return floatParameter( "radius", 0.5f );
+	}
+	return std::nullopt;
+}
+
+float uniformScale( const Imath::M44f &m, const std::string &lightName )
+{
+	const Imath::V3f s(
+		Imath::V3f( m[0][0], m[0][1], m[0][2] ).length(),
+		Imath::V3f( m[1][0], m[1][1], m[1][2] ).length(),
+		Imath::V3f( m[2][0], m[2][1], m[2][2] ).length()
+	);
+	const float average = ( s.x + s.y + s.z ) / 3.0f;
+	if( std::max( { s.x, s.y, s.z } ) - std::min( { s.x, s.y, s.z } ) > 0.01f * average )
+	{
+		IECore::msg(
+			IECore::Msg::Warning, "Arnold Render",
+			fmt::format( "Light \"{}\" has a non-uniform scale ({}, {}, {}) : its radius is scaled by the average, {}", lightName, s.x, s.y, s.z, average )
+		);
+	}
+	return average;
+}
+
 class ArnoldLight : public ArnoldObjectBase
 {
 
@@ -3365,6 +3437,8 @@ class ArnoldLight : public ArnoldObjectBase
 						// scratch.
 						return false;
 					}
+					// The update sets the radius from the light's parameters again.
+					applyLightRadius();
 				}
 			}
 			else
@@ -3436,6 +3510,20 @@ class ArnoldLight : public ArnoldObjectBase
 			}
 			AtNode *root = m_lightShader->root();
 			applyTransform( root, m_transformMatrices, m_transformTimes );
+			applyLightRadius();
+		}
+
+		void applyLightRadius()
+		{
+			if( !m_lightShader || m_transformMatrices.empty() || !m_attributes )
+			{
+				return;
+			}
+			AtNode *root = m_lightShader->root();
+			if( const std::optional<float> radius = usdLightSpaceRadius( m_attributes->lightShader(), root ) )
+			{
+				AiNodeSetFlt( root, g_radiusArnoldString, *radius * uniformScale( m_transformMatrices[0], m_name ) );
+			}
 		}
 
 		void updateLightFilterLinks()

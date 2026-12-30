@@ -323,6 +323,9 @@ class ShaderNetworkAlgoTest( unittest.TestCase ) :
 
 				comparisonShader = shaders[1]
 				comparisonShader.blindData().update( shaders[2] if len( shaders ) == 3 else { "__USDRayVisibility" : IECore.IntData( 2047 ) } )
+				if comparisonShader.name in ( "point_light", "spot_light" ) :
+					# The light-space size, which the renderer scales by the light's transform.
+					comparisonShader.blindData()["__USDLightSpaceSize"] = IECore.FloatData( comparisonShader.parameters["size"].value )
 
 				self.__assertShadersEqual( network.getShader( "light" ), comparisonShader )
 
