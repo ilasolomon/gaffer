@@ -51,6 +51,7 @@ import GafferTest
 import GafferScene
 import GafferUSD
 import GafferMoonRay
+import IECoreMoonRayTest
 
 # MoonRay in Gaffer's Viewer : its settings (`startup/gui/moonrayViewerSettings.gfr`) and
 # picking objects in the rendered image.
@@ -126,7 +127,7 @@ class ViewerTest( GafferTest.TestCase ) :
 			self.assertEqual( Gaffer.Metadata.value( settings[name], "layout:section" ), "Settings" )
 			self.assertEqual( Gaffer.Metadata.value( settings[name], "plugValueWidget:type" ), "GafferUI.PresetsPlugValueWidget" )
 
-	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
+	@unittest.skipIf( not IECoreMoonRayTest.canRenderInteractively(), "MoonRay can't render interactively here" )
 	def testPicking( self ) :
 
 		# The Viewer's picking without the GUI : a RenderController with the outputs
@@ -211,7 +212,8 @@ class ViewerTest( GafferTest.TestCase ) :
 
 		self.assertEqual( [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ], [] )
 
-	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
+	@unittest.skipIf( not IECoreMoonRayTest.canRenderInteractively(), "MoonRay can't render interactively here" )
+	@unittest.skipIf( os.name == "nt", "MoonRay is built without a denoiser on Windows" )
 	def testDenoise( self ) :
 
 		# The Viewer's beauty is denoised by the Arras client, guided by the

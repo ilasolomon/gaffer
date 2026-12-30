@@ -351,9 +351,13 @@ in Cycles. Known problems, from the build :
 
 ### MoonRay on Windows ###
 
-Experimental : Gaffer's render nodes can render to files with a native build of MoonRay, on the CPU. There are no
-interactive renders (in the Viewer or the Catalogue), and no denoising. The `windows` branches of the
-`cmake_modules`, `scene_rdl2`, `mcrt_denoise`, `moonray`, `moonshine` and `materialx_shaders` forks build with
+Experimental : a native build of MoonRay, on the CPU and without denoising. Batch renders run `moonray.exe`.
+Interactive renders, in the Viewer and the Catalogue, run `moonray_live.exe`, a small program of the `moonray` fork
+that receives the scene and its edits from Gaffer and sends images back; on Linux, Arras does that. It runs at a
+lower priority than Gaffer, so another renderer working at the same time slows it down a lot. There is no MoonRay
+viewer (`moonray_gui`) : interactive renders need an `ieDisplay` output.
+
+The `windows` branches of the `cmake_modules`, `scene_rdl2`, `mcrt_denoise`, `moonray`, `moonshine` and `materialx_shaders` forks build with
 Visual Studio, but there is no script for it yet. They must be built against Gaffer's dependency bundle, and
 installed in one folder, with their other libraries (Lua, log4cplus, JsonCpp) in its `bin` and `include`.
 

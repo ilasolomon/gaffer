@@ -278,14 +278,13 @@ if os.environ.get( "GAFFERRENDERMAN_HIDE_UI", "" ) != "1" :
 
 		] )
 
-# Windows has no interactive MoonRay renders yet.
-if os.environ.get( "GAFFERMOONRAY_HIDE_UI", "" ) != "1" and os.name != "nt" :
+if os.environ.get( "GAFFERMOONRAY_HIDE_UI", "" ) != "1" :
 
 	with IECore.IgnoredExceptions( ImportError ) :
 
 		import GafferMoonRay
 
-		# Renders through an Arras session : see IECoreMoonRay's Renderer.
+		# Renders in a separate process : see IECoreMoonRay's Renderer.
 		GafferSceneUI.SceneView.registerRenderer(
 			"MoonRay",
 			functools.partial( __loadRendererSettings, os.path.join( os.path.dirname( __file__ ), "moonrayViewerSettings.gfr" ) )

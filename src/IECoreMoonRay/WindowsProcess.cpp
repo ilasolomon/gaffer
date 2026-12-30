@@ -151,6 +151,135 @@ vector<wchar_t> environmentBlock( const map<string, string> &changes )
 	return result;
 }
 
+struct Pipe
+{
+	// `ours` isn't inherited by programs we run, and `theirs` is.
+	Handle ours, theirs;
+};
+
+Pipe createPipe( bool weWrite, DWORD bufferSize = 0 )
+{
+	SECURITY_ATTRIBUTES inherited = { sizeof( SECURITY_ATTRIBUTES ), nullptr, TRUE };
+	HANDLE readHandle = nullptr, writeHandle = nullptr;
+	if( !CreatePipe( &readHandle, &writeHandle, &inherited, bufferSize ) )
+	{
+		throwLastError( "Can't create a pipe" );
+	}
+	Pipe result;
+	result.ours.reset( weWrite ? writeHandle : readHandle );
+	result.theirs.reset( weWrite ? readHandle : writeHandle );
+	SetHandleInformation( result.ours.get(), HANDLE_FLAG_INHERIT, 0 );
+	return result;
+}
+
+struct Program
+{
+	// The job stops the program when its last handle is closed, which Windows
+	// does for us if our process ends.
+	Handle job, process;
+};
+
+// Starts a program without a console window, with these inheritable handles as
+// its standard ones.
+Program start( const string &commandLine, const map<string, string> &environment, HANDLE input, HANDLE output, HANDLE error, DWORD flags = 0 )
+{
+	// It inherits just those handles. Otherwise a program started at the same
+	// time by another thread could keep our pipe open.
+
+	SIZE_T attributesSize = 0;
+	InitializeProcThreadAttributeList( nullptr, 1, 0, &attributesSize );
+	vector<char> attributesStorage( attributesSize );
+	auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>( attributesStorage.data() );
+	if( !InitializeProcThreadAttributeList( attributes, 1, 0, &attributesSize ) )
+	{
+		throwLastError( "Can't initialise process attributes" );
+	}
+	std::unique_ptr<_PROC_THREAD_ATTRIBUTE_LIST, decltype( &DeleteProcThreadAttributeList )> attributesDeleter( attributes, &DeleteProcThreadAttributeList );
+	// Listing the same one twice is an error.
+	vector<HANDLE> handles = { input, output };
+	if( error != output )
+	{
+		handles.push_back( error );
+	}
+	if( !UpdateProcThreadAttribute( attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.data(), handles.size() * sizeof( HANDLE ), nullptr, nullptr ) )
+	{
+		throwLastError( "Can't set process attributes" );
+	}
+
+	Program result;
+	result.job.reset( CreateJobObjectW( nullptr, nullptr ) );
+	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+	if( !result.job || !SetInformationJobObject( result.job.get(), JobObjectExtendedLimitInformation, &limits, sizeof( limits ) ) )
+	{
+		throwLastError( "Can't create a job object" );
+	}
+
+	STARTUPINFOEXW startup = {};
+	startup.StartupInfo.cb = sizeof( startup );
+	startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+	startup.StartupInfo.hStdInput = input;
+	startup.StartupInfo.hStdOutput = output;
+	startup.StartupInfo.hStdError = error;
+	startup.lpAttributeList = attributes;
+
+	wstring wideCommandLine = widen( commandLine );
+	vector<wchar_t> block = environmentBlock( environment );
+	PROCESS_INFORMATION information = {};
+	if(
+		!CreateProcessW(
+			nullptr, wideCommandLine.data(), nullptr, nullptr, /* bInheritHandles = */ TRUE,
+			CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | flags,
+			block.data(), nullptr, &startup.StartupInfo, &information
+		)
+	)
+	{
+		throwLastError( fmt::format( "Failed to run {}", commandLine ) );
+	}
+	result.process.reset( information.hProcess );
+	Handle thread( information.hThread );
+	if( !AssignProcessToJobObject( result.job.get(), result.process.get() ) )
+	{
+		const DWORD lastError = GetLastError();
+		TerminateProcess( result.process.get(), 1 );
+		SetLastError( lastError );
+		throwLastError( "Can't add a process to its job object" );
+	}
+	ResumeThread( thread.get() );
+	return result;
+}
+
+// Until the program closes its end.
+void readLines( HANDLE pipe, const std::function<void ( const std::string &line )> &lineCallback )
+{
+	string pending;
+	char buffer[4096];
+	DWORD size = 0;
+	while( ReadFile( pipe, buffer, sizeof( buffer ), &size, nullptr ) && size )
+	{
+		pending.append( buffer, size );
+		size_t start = 0, end;
+		while( ( end = pending.find( '\n', start ) ) != string::npos )
+		{
+			lineCallback( pending.substr( start, end - start ) );
+			start = end + 1;
+		}
+		pending.erase( 0, start );
+	}
+	if( !pending.empty() )
+	{
+		lineCallback( pending );
+	}
+}
+
+unsigned long waitForExitCode( HANDLE process )
+{
+	WaitForSingleObject( process, INFINITE );
+	DWORD exitCode = 1;
+	GetExitCodeProcess( process, &exitCode );
+	return exitCode;
+}
+
 } // namespace
 
 std::string IECoreMoonRay::WindowsProcess::quote( const std::string &argument )
@@ -184,101 +313,85 @@ unsigned long IECoreMoonRay::WindowsProcess::run(
 {
 	// The program writes to a pipe, and reads nothing.
 
+	Pipe output = createPipe( /* weWrite = */ false );
 	SECURITY_ATTRIBUTES inherited = { sizeof( SECURITY_ATTRIBUTES ), nullptr, TRUE };
-	HANDLE readHandle = nullptr, writeHandle = nullptr;
-	if( !CreatePipe( &readHandle, &writeHandle, &inherited, 0 ) )
-	{
-		throwLastError( "Can't create a pipe" );
-	}
-	Handle readPipe( readHandle ), writePipe( writeHandle );
-	SetHandleInformation( readPipe.get(), HANDLE_FLAG_INHERIT, 0 );
 	Handle input( CreateFileW( L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherited, OPEN_EXISTING, 0, nullptr ) );
-
-	// It inherits just those handles. Otherwise a program started at the same
-	// time by another thread could keep our pipe open.
-
-	SIZE_T attributesSize = 0;
-	InitializeProcThreadAttributeList( nullptr, 1, 0, &attributesSize );
-	vector<char> attributesStorage( attributesSize );
-	auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>( attributesStorage.data() );
-	if( !InitializeProcThreadAttributeList( attributes, 1, 0, &attributesSize ) )
-	{
-		throwLastError( "Can't initialise process attributes" );
-	}
-	std::unique_ptr<_PROC_THREAD_ATTRIBUTE_LIST, decltype( &DeleteProcThreadAttributeList )> attributesDeleter( attributes, &DeleteProcThreadAttributeList );
-	HANDLE handles[] = { writePipe.get(), input.get() };
-	if( !UpdateProcThreadAttribute( attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof( handles ), nullptr, nullptr ) )
-	{
-		throwLastError( "Can't set process attributes" );
-	}
-
-	// The job stops the program when its last handle is closed, which Windows
-	// does for us if our process ends.
-
-	Handle job( CreateJobObjectW( nullptr, nullptr ) );
-	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
-	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-	if( !job || !SetInformationJobObject( job.get(), JobObjectExtendedLimitInformation, &limits, sizeof( limits ) ) )
-	{
-		throwLastError( "Can't create a job object" );
-	}
-
-	STARTUPINFOEXW startup = {};
-	startup.StartupInfo.cb = sizeof( startup );
-	startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-	startup.StartupInfo.hStdInput = input.get();
-	startup.StartupInfo.hStdOutput = writePipe.get();
-	startup.StartupInfo.hStdError = writePipe.get();
-	startup.lpAttributeList = attributes;
-
-	wstring wideCommandLine = widen( commandLine );
-	vector<wchar_t> block = environmentBlock( environment );
-	PROCESS_INFORMATION information = {};
-	if(
-		!CreateProcessW(
-			nullptr, wideCommandLine.data(), nullptr, nullptr, /* bInheritHandles = */ TRUE,
-			CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-			block.data(), nullptr, &startup.StartupInfo, &information
-		)
-	)
-	{
-		throwLastError( fmt::format( "Failed to run {}", commandLine ) );
-	}
-	Handle process( information.hProcess ), thread( information.hThread );
-	if( !AssignProcessToJobObject( job.get(), process.get() ) )
-	{
-		const DWORD error = GetLastError();
-		TerminateProcess( process.get(), 1 );
-		SetLastError( error );
-		throwLastError( "Can't add a process to its job object" );
-	}
-	ResumeThread( thread.get() );
+	Program program = start( commandLine, environment, input.get(), output.theirs.get(), output.theirs.get() );
 	// Ours is closed, so the pipe ends when the program closes its own.
-	writePipe.reset();
+	output.theirs.reset();
 
-	string pending;
-	char buffer[4096];
-	DWORD size = 0;
-	while( ReadFile( readPipe.get(), buffer, sizeof( buffer ), &size, nullptr ) && size )
+	readLines( output.ours.get(), lineCallback );
+	return waitForExitCode( program.process.get() );
+}
+
+struct IECoreMoonRay::WindowsProcess::Process::Data
+{
+	Handle input, output, messages;
+	Program program;
+};
+
+IECoreMoonRay::WindowsProcess::Process::Process( const std::string &commandLine, const std::map<std::string, std::string> &environment )
+	:	m_data( std::make_unique<Data>() )
+{
+	Pipe input = createPipe( /* weWrite = */ true, 1 << 20 );
+	Pipe output = createPipe( /* weWrite = */ false, 1 << 22 );
+	Pipe messages = createPipe( /* weWrite = */ false );
+	m_data->program = start( commandLine, environment, input.theirs.get(), output.theirs.get(), messages.theirs.get(), BELOW_NORMAL_PRIORITY_CLASS );
+	m_data->input = std::move( input.ours );
+	m_data->output = std::move( output.ours );
+	m_data->messages = std::move( messages.ours );
+}
+
+IECoreMoonRay::WindowsProcess::Process::~Process()
+{
+	stop();
+}
+
+bool IECoreMoonRay::WindowsProcess::Process::write( const void *data, size_t size )
+{
+	auto p = static_cast<const char *>( data );
+	while( size )
 	{
-		pending.append( buffer, size );
-		size_t start = 0, end;
-		while( ( end = pending.find( '\n', start ) ) != string::npos )
+		DWORD written = 0;
+		if( !WriteFile( m_data->input.get(), p, (DWORD)std::min( size, (size_t)1 << 20 ), &written, nullptr ) )
 		{
-			lineCallback( pending.substr( start, end - start ) );
-			start = end + 1;
+			return false;
 		}
-		pending.erase( 0, start );
+		p += written;
+		size -= written;
 	}
-	if( !pending.empty() )
-	{
-		lineCallback( pending );
-	}
+	return true;
+}
 
-	WaitForSingleObject( process.get(), INFINITE );
-	DWORD exitCode = 1;
-	GetExitCodeProcess( process.get(), &exitCode );
-	return exitCode;
+bool IECoreMoonRay::WindowsProcess::Process::read( void *data, size_t size )
+{
+	auto p = static_cast<char *>( data );
+	while( size )
+	{
+		DWORD numRead = 0;
+		if( !ReadFile( m_data->output.get(), p, (DWORD)std::min( size, (size_t)1 << 22 ), &numRead, nullptr ) || !numRead )
+		{
+			return false;
+		}
+		p += numRead;
+		size -= numRead;
+	}
+	return true;
+}
+
+void IECoreMoonRay::WindowsProcess::Process::readMessages( const std::function<void ( const std::string &line )> &lineCallback )
+{
+	readLines( m_data->messages.get(), lineCallback );
+}
+
+void IECoreMoonRay::WindowsProcess::Process::stop()
+{
+	TerminateJobObject( m_data->program.job.get(), 0 );
+}
+
+unsigned long IECoreMoonRay::WindowsProcess::Process::exitCode()
+{
+	return waitForExitCode( m_data->program.process.get() );
 }
 
 std::string IECoreMoonRay::WindowsProcess::describeExitCode( unsigned long exitCode )

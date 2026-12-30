@@ -831,7 +831,8 @@ scene and in exported USD; the translation happens only inside the backend.
   that runs Arras' `execComp` in MoonRay's environment (Arras' local sessions run `execComp` from the
   PATH, with the computation's arguments; its config file and socket are in `/tmp`). With MoonRay in a
   container, that is a script entering the container, which must stop the process there on SIGTERM.
-  Unset, `execComp` is looked up on the `PATH`.
+  Unset, `execComp` is looked up on the `PATH`. Not used on Windows, where these renders run the
+  `moonray_live.exe` beside `GAFFERMOONRAY_MOONRAY`.
 - Linux only. Built with GCC 14.2.1 in a Rocky Linux 9 container against the 12.0.0a5 dependency bundle,
   run on Linux Mint 22 (glibc 2.39). OpenMoonRay 2026.51 (CPU and XPU) is built in the same container and, since
   2026-12-23, runs on the host as it is (its libraries resolve through its run paths and the host's system
@@ -855,7 +856,7 @@ Other environment variables :
 
 Tests : `gaffer test IECoreMoonRayTest GafferMoonRayTest`. `IECoreMoonRayTest.RendererTest.testBatchRender`
 and the `.tx` cache tests run only when `GAFFERMOONRAY_MOONRAY` is set. `testInteractive` uses a stand-in for MoonRay's viewer;
-`testInteractiveArras` runs only when `GAFFERMOONRAY_ARRAS_PATH` is set.
+the `testInteractiveArras` tests run only when `GAFFERMOONRAY_ARRAS_PATH` is set or, on Windows, with `moonray_live.exe`.
 
 ### Limitations ###
 

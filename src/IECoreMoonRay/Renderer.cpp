@@ -69,15 +69,15 @@
 #include "scene_rdl2/scene/rdl2/RenderOutput.h"
 #include "scene_rdl2/scene/rdl2/Utils.h"
 
-// Interactive renders need Arras or MoonRay's viewer (see `renderInteractive()`),
-// and neither runs on Windows yet.
+// Interactive renders run in an Arras session or in MoonRay's viewer (see
+// `renderInteractive()`). Neither runs on Windows, which has `LiveSession`.
 #ifdef _WIN32
-	#define IECOREMOONRAY_INTERACTIVE 0
+	#define IECOREMOONRAY_ARRAS 0
 #else
-	#define IECOREMOONRAY_INTERACTIVE 1
+	#define IECOREMOONRAY_ARRAS 1
 #endif
 
-#if IECOREMOONRAY_INTERACTIVE
+#if IECOREMOONRAY_ARRAS
 #include "arras4_log/Logger.h"
 #include "client/api/SessionDefinition.h"
 #include "mcrt_dataio/client/receiver/ClientReceiverFb.h"
@@ -291,6 +291,12 @@ Msg::Level moonrayMessage( const string &output, const string &hiddenOutput, str
 		// mipmapped map (a workaround in `Distribution.cc`), and says so : it
 		// isn't something to act on.
 		if( msgLevel == Msg::Warning && match.str( 2 ) == "1x1 mip level not supported at present" )
+		{
+			msgLevel = Msg::Debug;
+		}
+		// Instanced geometry is left out of the Layer on purpose, which MoonRay
+		// mentions when an edit makes it load again.
+		if( msgLevel == Msg::Warning && match.str( 2 ).find( "(\"prototype:" ) != string::npos && boost::ends_with( match.str( 2 ), "Geometry is not in the Layer" ) )
 		{
 			msgLevel = Msg::Debug;
 		}
@@ -777,17 +783,379 @@ IE_CORE_DECLAREPTR( MoonRayAttributes )
 namespace
 {
 
-#if IECOREMOONRAY_INTERACTIVE
+//////////////////////////////////////////////////////////////////////////
+// InteractiveSession
+//////////////////////////////////////////////////////////////////////////
+
+// Interactive renders shown in Gaffer (the Viewer or the Catalogue) run in a
+// separate process, which receives the scene and then its edits, and sends
+// back progressive frames. This passes the frames on to
+// `IECoreImage::DisplayDriver`s for the `ieDisplay` outputs. Derived classes
+// run the process.
+class InteractiveSession
+{
+
+	public :
+
+		struct Settings
+		{
+			string execMode;
+			int threads = 0;
+			bool depth = false;
+			bool operator==( const Settings &other ) const
+			{
+				return execMode == other.execMode && threads == other.threads && depth == other.depth;
+			}
+		};
+
+		virtual ~InteractiveSession()
+		{
+		}
+
+		const Settings &settings() const
+		{
+			return m_settings;
+		}
+
+		using Outputs = std::map<InternedString, ConstOutputPtr>;
+
+		// The `ieDisplay` outputs to send the frames to.
+		void outputs( const Outputs &outputs )
+		{
+			{
+				std::lock_guard<std::mutex> lock( m_outputsMutex );
+				if( outputs.size() == m_outputs.size() && std::equal(
+					outputs.begin(), outputs.end(), m_outputs.begin(),
+					[] ( const auto &a, const auto &b ) { return a.first == b.first && a.second->isEqualTo( b.second.get() ); }
+				) )
+				{
+					return;
+				}
+				m_outputs = outputs;
+				m_outputsChanged = true;
+			}
+			outputsChanged();
+		}
+
+		// Denoises the beauty displayed, with the guides the scene's
+		// RenderOutputs mark as denoiser inputs.
+		virtual void denoise( const DenoiseSettings &denoise ) = 0;
+
+		// Sends the whole scene the first time, then what changed.
+		virtual void update( rdl2::SceneContext &context ) = 0;
+
+		// False if the process has ended by itself.
+		virtual bool running() const
+		{
+			return true;
+		}
+
+	protected :
+
+		InteractiveSession( const Settings &settings, const IECore::MessageHandlerPtr &messageHandler )
+			:	m_settings( settings ), m_messageHandler( messageHandler )
+		{
+		}
+
+		// Called on the display thread, for the latest frame. Images are from
+		// the top row down. `beauty()` returns false if there is no frame yet.
+		virtual bool beauty( std::vector<float> &rgba, unsigned &width, unsigned &height ) = 0;
+		virtual bool depth( std::vector<float> &depth, unsigned &width, unsigned &height ) = 0;
+		// Returns the number of channels, or 0 or less if there is no such output.
+		virtual int renderOutput( const string &name, std::vector<float> &data, unsigned &width, unsigned &height ) = 0;
+
+		// Called when `outputs()` changes them.
+		virtual void outputsChanged()
+		{
+		}
+
+		// Derived classes must call `startDisplay()` when they can provide
+		// frames, and `stopDisplay()` first in their destructor.
+		void startDisplay()
+		{
+			m_displayThread = std::thread( [this] { displayLoop(); } );
+		}
+
+		void stopDisplay()
+		{
+			m_stopDisplay = true;
+			if( m_displayThread.joinable() )
+			{
+				m_displayThread.join();
+			}
+		}
+
+		bool displayStopping() const
+		{
+			return m_stopDisplay;
+		}
+
+		void frameReceived()
+		{
+			m_frames++;
+		}
+
+		// The names of the RenderOutputs the outputs are displayed from.
+		std::set<string> displayRenderOutputs()
+		{
+			std::lock_guard<std::mutex> lock( m_outputsMutex );
+			std::set<string> result;
+			for( const auto &[name, output] : m_outputs )
+			{
+				const OutputAlgo::AOV aov = OutputAlgo::parse( name, output.get() );
+				if( aov.kind == OutputAlgo::AOV::Kind::RenderOutput && !aov.cryptomatte )
+				{
+					result.insert( displayRenderOutputName( name ) );
+				}
+			}
+			return result;
+		}
+
+		struct Driver
+		{
+			IECoreImage::DisplayDriverPtr driver;
+			bool depth = false;
+			bool alpha = false;
+			// For AOVs : the RenderOutput sending them, and their channels.
+			string renderOutput;
+			int numChannels = 0;
+			// Gaffer's object IDs, rendered as numbers and sent as `uint32_t` bits.
+			bool id = false;
+			std::vector<float> data;
+			bool haveData = false;
+		};
+
+		void displayLoop()
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			int displayedFrames = 0;
+			std::vector<float> rgba;
+			std::vector<float> depth;
+			while( !m_stopDisplay )
+			{
+				std::this_thread::sleep_for( std::chrono::milliseconds( 40 ) );
+				const int frames = m_frames;
+				bool outputsChanged;
+				{
+					std::lock_guard<std::mutex> lock( m_outputsMutex );
+					outputsChanged = m_outputsChanged;
+				}
+				if( frames == displayedFrames && !outputsChanged )
+				{
+					continue;
+				}
+
+				unsigned width = 0, height = 0;
+				bool haveDepth = false;
+				if( !beauty( rgba, width, height ) )
+				{
+					continue;
+				}
+				if( m_settings.depth )
+				{
+					unsigned w, h;
+					haveDepth = this->depth( depth, w, h ) && w == width && h == height;
+				}
+				displayedFrames = frames;
+				if( !width || !height || rgba.size() < (size_t)width * height * 4 )
+				{
+					continue;
+				}
+
+				if( outputsChanged || V2i( width, height ) != m_driverSize )
+				{
+					createDrivers( width, height );
+				}
+
+				// AOVs, for the drivers just created too.
+				for( auto &d : m_drivers )
+				{
+					if( d.renderOutput.empty() )
+					{
+						continue;
+					}
+					unsigned w = 0, h = 0;
+					const int numChannels = renderOutput( d.renderOutput, d.data, w, h );
+					// A closest filter adds the depth as a last channel.
+					d.haveData = numChannels >= d.numChannels && w == width && h == height;
+					if( d.haveData && numChannels != d.numChannels )
+					{
+						const size_t n = (size_t)w * h;
+						for( size_t i = 0; i < n; ++i )
+						{
+							for( int c = 0; c < d.numChannels; ++c )
+							{
+								d.data[i*d.numChannels+c] = d.data[i*numChannels+c];
+							}
+						}
+						d.data.resize( n * d.numChannels );
+					}
+					if( d.haveData && d.id )
+					{
+						for( auto &v : d.data )
+						{
+							// Pixels with nothing in them are infinite (closest filter).
+							const uint32_t id = v > 0.0f && v < 4294967040.0f ? static_cast<uint32_t>( v + 0.5f ) : 0;
+							std::memcpy( &v, &id, sizeof( id ) );
+						}
+					}
+				}
+
+				const Box2i box( V2i( 0 ), V2i( width - 1, height - 1 ) );
+				for( auto &d : m_drivers )
+				{
+					try
+					{
+						if( !d.renderOutput.empty() )
+						{
+							if( d.haveData )
+							{
+								d.driver->imageData( box, d.data.data(), d.data.size() );
+							}
+						}
+						else if( d.depth )
+						{
+							if( haveDepth )
+							{
+								d.driver->imageData( box, depth.data(), depth.size() );
+							}
+						}
+						else if( d.alpha )
+						{
+							d.driver->imageData( box, rgba.data(), rgba.size() );
+						}
+						else
+						{
+							std::vector<float> rgb( (size_t)width * height * 3 );
+							for( size_t i = 0, n = (size_t)width * height; i < n; ++i )
+							{
+								rgb[i*3] = rgba[i*4]; rgb[i*3+1] = rgba[i*4+1]; rgb[i*3+2] = rgba[i*4+2];
+							}
+							d.driver->imageData( box, rgb.data(), rgb.size() );
+						}
+					}
+					catch( const std::exception &e )
+					{
+						msg( Msg::Error, g_context, fmt::format( "Display driver : {}", e.what() ) );
+					}
+				}
+			}
+		}
+
+		// Called on the display thread.
+		void createDrivers( unsigned width, unsigned height )
+		{
+			closeDrivers();
+			Outputs outputs;
+			{
+				std::lock_guard<std::mutex> lock( m_outputsMutex );
+				outputs = m_outputs;
+				m_outputsChanged = false;
+			}
+
+			const Box2i window( V2i( 0 ), V2i( width - 1, height - 1 ) );
+			for( const auto &[name, output] : outputs )
+			{
+				const string &data = output->getData();
+				const OutputAlgo::AOV aov = OutputAlgo::parse( name, output.get() );
+				Driver d;
+				vector<string> channels;
+				switch( aov.kind )
+				{
+					case OutputAlgo::AOV::Kind::Beauty :
+						channels = aov.alpha ? vector<string>{ "R", "G", "B", "A" } : vector<string>{ "R", "G", "B" };
+						d.alpha = aov.alpha;
+						break;
+					case OutputAlgo::AOV::Kind::Depth :
+						channels = { "Z" };
+						d.depth = true;
+						break;
+					case OutputAlgo::AOV::Kind::RenderOutput : {
+						if( aov.cryptomatte )
+						{
+							msg( Msg::Warning, g_context, fmt::format( "Output \"{}\" : Cryptomatte is only supported in batch renders", name.string() ) );
+							continue;
+						}
+						d.renderOutput = displayRenderOutputName( name );
+						d.numChannels = aov.numChannels;
+						d.id = aov.id;
+						static const char *suffixes[] = { ".R", ".G", ".B", ".A" };
+						for( int c = 0; c < aov.numChannels; ++c )
+						{
+							channels.push_back( aov.numChannels == 1 ? aov.layerName : aov.layerName + suffixes[c] );
+						}
+						break;
+					}
+					case OutputAlgo::AOV::Kind::Unsupported :
+						msg(
+							startsWith( name.string(), "__" ) ? Msg::Debug : Msg::Warning, g_context,
+							fmt::format( "Output \"{}\" : data \"{}\" is not supported", name.string(), data )
+						);
+						continue;
+				}
+
+				CompoundDataPtr parameters = output->parametersData()->copy();
+				const StringData *driverType = parameters->member<StringData>( "driverType" );
+				try
+				{
+					d.driver = IECoreImage::DisplayDriver::create(
+						driverType ? driverType->readable() : "ClientDisplayDriver",
+						window, window, channels, parameters
+					);
+					m_drivers.push_back( d );
+				}
+				catch( const std::exception &e )
+				{
+					msg( Msg::Error, g_context, fmt::format( "Output \"{}\" : {}", name.string(), e.what() ) );
+				}
+			}
+			m_driverSize = V2i( width, height );
+		}
+
+		// Called on the display thread, and by destructors once it has stopped.
+		void closeDrivers()
+		{
+			for( auto &d : m_drivers )
+			{
+				try
+				{
+					d.driver->imageClose();
+				}
+				catch( const std::exception &e )
+				{
+					msg( Msg::Error, g_context, fmt::format( "Display driver : {}", e.what() ) );
+				}
+			}
+			m_drivers.clear();
+		}
+
+		const Settings m_settings;
+		IECore::MessageHandlerPtr m_messageHandler;
+
+	private :
+
+		std::atomic<int> m_frames = 0;
+
+		std::mutex m_outputsMutex;
+		Outputs m_outputs;
+		bool m_outputsChanged = false;
+
+		// Used only by the display thread (and the destructor once it has stopped).
+		std::vector<Driver> m_drivers;
+		V2i m_driverSize = V2i( 0 );
+		std::thread m_displayThread;
+		std::atomic<bool> m_stopDisplay = false;
+
+};
+
+#if IECOREMOONRAY_ARRAS
 
 //////////////////////////////////////////////////////////////////////////
 // ArrasSession
 //////////////////////////////////////////////////////////////////////////
 
-// Interactive renders shown in Gaffer (the Viewer or the Catalogue) run in an
-// Arras session : MoonRay's progressive renderer (the `mcrt` computation)
-// runs in a separate process, receives the scene and then its edits as rdl2
-// messages, and sends back progressive frames, which are passed on to
-// `IECoreImage::DisplayDriver`s for the `ieDisplay` outputs.
+// Runs MoonRay's progressive renderer (the `mcrt` computation) in an Arras
+// session, which receives the scene and its edits as rdl2 messages.
 //
 // The session is local : Arras runs `execComp` from the PATH. With MoonRay in
 // a container, `GAFFERMOONRAY_ARRAS_PATH` names a directory holding an
@@ -867,24 +1235,13 @@ class ArrasLogger : public arras4::log::Logger
 
 };
 
-class ArrasSession
+class ArrasSession : public InteractiveSession
 {
 
 	public :
 
-		struct Settings
-		{
-			string execMode;
-			int threads = 0;
-			bool depth = false;
-			bool operator==( const Settings &other ) const
-			{
-				return execMode == other.execMode && threads == other.threads && depth == other.depth;
-			}
-		};
-
 		ArrasSession( const Settings &settings, const IECore::MessageHandlerPtr &messageHandler )
-			:	m_settings( settings ), m_messageHandler( messageHandler )
+			:	InteractiveSession( settings, messageHandler )
 		{
 			ArrasLogger::instance().setMessageHandler( m_messageHandler );
 
@@ -937,16 +1294,12 @@ class ArrasSession
 				throw IECore::Exception( error );
 			}
 
-			m_displayThread = std::thread( [this] { displayLoop(); } );
+			startDisplay();
 		}
 
-		~ArrasSession()
+		~ArrasSession() override
 		{
-			m_stopDisplay = true;
-			if( m_displayThread.joinable() )
-			{
-				m_displayThread.join();
-			}
+			stopDisplay();
 			try
 			{
 				if( m_sdk.isConnected() )
@@ -968,14 +1321,9 @@ class ArrasSession
 			ArrasLogger::instance().clearMessageHandler( m_messageHandler.get() );
 		}
 
-		const Settings &settings() const
-		{
-			return m_settings;
-		}
-
 		// Denoises the beauty displayed, with the guides the scene's
 		// RenderOutputs mark as denoiser inputs.
-		void denoise( const DenoiseSettings &denoise )
+		void denoise( const DenoiseSettings &denoise ) override
 		{
 			using Fb = mcrt_dataio::ClientReceiverFb;
 			std::lock_guard<std::mutex> lock( m_receiverMutex );
@@ -1004,7 +1352,7 @@ class ArrasSession
 		}
 
 		// Sends the whole scene the first time, then what changed.
-		void update( rdl2::SceneContext &context )
+		void update( rdl2::SceneContext &context ) override
 		{
 			rdl2::BinaryWriter writer( context );
 			writer.setDeltaEncoding( m_sceneSent );
@@ -1021,21 +1369,34 @@ class ArrasSession
 			m_sceneSent = true;
 		}
 
-		using Outputs = std::map<InternedString, ConstOutputPtr>;
+	protected :
 
-		// The `ieDisplay` outputs to send the frames to.
-		void outputs( const Outputs &outputs )
+		bool beauty( std::vector<float> &rgba, unsigned &width, unsigned &height ) override
 		{
-			std::lock_guard<std::mutex> lock( m_outputsMutex );
-			if( outputs.size() == m_outputs.size() && std::equal(
-				outputs.begin(), outputs.end(), m_outputs.begin(),
-				[] ( const auto &a, const auto &b ) { return a.first == b.first && a.second->isEqualTo( b.second.get() ); }
-			) )
+			std::lock_guard<std::mutex> lock( m_receiverMutex );
+			if( !m_receiver || m_receiver->getProgress() < 0 )
 			{
-				return;
+				return false;
 			}
-			m_outputs = outputs;
-			m_outputsChanged = true;
+			if( !m_receiver->getBeautyMTSafe( rgba, width, height, /* top2bottom = */ true ) && !m_denoiseErrorReported )
+			{
+				// The denoiser failed, and the client shows the beauty as it is.
+				msg( Msg::Warning, g_context, fmt::format( "Denoising : {}", m_receiver->getErrorMsg() ) );
+				m_denoiseErrorReported = true;
+			}
+			return true;
+		}
+
+		bool depth( std::vector<float> &depth, unsigned &width, unsigned &height ) override
+		{
+			std::lock_guard<std::mutex> lock( m_receiverMutex );
+			return m_receiver && m_receiver->getPixelInfoStatus() && m_receiver->getPixelInfoMTSafe( depth, width, height, /* top2bottom = */ true );
+		}
+
+		int renderOutput( const string &name, std::vector<float> &data, unsigned &width, unsigned &height ) override
+		{
+			std::lock_guard<std::mutex> lock( m_receiverMutex );
+			return m_receiver ? m_receiver->getRenderOutputMTSafe( name, data, width, height, /* top2bottom = */ true ) : 0;
 		}
 
 	private :
@@ -1185,8 +1546,8 @@ class ArrasSession
 				}
 				m_receiver->decodeProgressiveFrame( *message.contentAs<mcrt::ProgressiveFrame>(), true, [] () {} );
 			}
-			m_frames++;
-			if( m_stopDisplay )
+			frameReceived();
+			if( displayStopping() )
 			{
 				// Shutting down.
 				return;
@@ -1228,247 +1589,11 @@ class ArrasSession
 				const IECore::MessageHandler::Scope s( m_messageHandler.get() );
 				const arras4::api::Object &reason = root["execStoppedReason"];
 				msg(
-					m_stopDisplay ? Msg::Debug : Msg::Error, g_context,
+					displayStopping() ? Msg::Debug : Msg::Error, g_context,
 					fmt::format( "MoonRay's Arras session stopped{}", reason.isString() ? " : " + reason.asString() : "" )
 				);
 			}
 		}
-
-		struct Driver
-		{
-			IECoreImage::DisplayDriverPtr driver;
-			bool depth = false;
-			bool alpha = false;
-			// For AOVs : the RenderOutput sending them, and their channels.
-			string renderOutput;
-			int numChannels = 0;
-			// Gaffer's object IDs, rendered as numbers and sent as `uint32_t` bits.
-			bool id = false;
-			std::vector<float> data;
-			bool haveData = false;
-		};
-
-		void displayLoop()
-		{
-			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
-			int displayedFrames = 0;
-			std::vector<float> rgba;
-			std::vector<float> depth;
-			while( !m_stopDisplay )
-			{
-				std::this_thread::sleep_for( std::chrono::milliseconds( 40 ) );
-				const int frames = m_frames;
-				bool outputsChanged;
-				{
-					std::lock_guard<std::mutex> lock( m_outputsMutex );
-					outputsChanged = m_outputsChanged;
-				}
-				if( frames == displayedFrames && !outputsChanged )
-				{
-					continue;
-				}
-
-				unsigned width = 0, height = 0;
-				bool haveDepth = false;
-				{
-					std::lock_guard<std::mutex> lock( m_receiverMutex );
-					if( !m_receiver || m_receiver->getProgress() < 0 )
-					{
-						continue;
-					}
-					if( !m_receiver->getBeautyMTSafe( rgba, width, height, /* top2bottom = */ true ) && !m_denoiseErrorReported )
-					{
-						// The denoiser failed, and the client shows the beauty as it is.
-						msg( Msg::Warning, g_context, fmt::format( "Denoising : {}", m_receiver->getErrorMsg() ) );
-						m_denoiseErrorReported = true;
-					}
-					if( m_settings.depth && m_receiver->getPixelInfoStatus() )
-					{
-						unsigned w, h;
-						haveDepth = m_receiver->getPixelInfoMTSafe( depth, w, h, /* top2bottom = */ true ) && w == width && h == height;
-					}
-				}
-				displayedFrames = frames;
-				if( !width || !height || rgba.size() < (size_t)width * height * 4 )
-				{
-					continue;
-				}
-
-				if( outputsChanged || V2i( width, height ) != m_driverSize )
-				{
-					createDrivers( width, height );
-				}
-
-				// AOVs, for the drivers just created too.
-				{
-					std::lock_guard<std::mutex> lock( m_receiverMutex );
-					if( !m_receiver )
-					{
-						continue;
-					}
-					for( auto &d : m_drivers )
-					{
-						if( d.renderOutput.empty() )
-						{
-							continue;
-						}
-						unsigned w = 0, h = 0;
-						const int numChannels = m_receiver->getRenderOutputMTSafe( d.renderOutput, d.data, w, h, /* top2bottom = */ true );
-						// A closest filter adds the depth as a last channel.
-						d.haveData = numChannels >= d.numChannels && w == width && h == height;
-						if( d.haveData && numChannels != d.numChannels )
-						{
-							const size_t n = (size_t)w * h;
-							for( size_t i = 0; i < n; ++i )
-							{
-								for( int c = 0; c < d.numChannels; ++c )
-								{
-									d.data[i*d.numChannels+c] = d.data[i*numChannels+c];
-								}
-							}
-							d.data.resize( n * d.numChannels );
-						}
-						if( d.haveData && d.id )
-						{
-							for( auto &v : d.data )
-							{
-								// Pixels with nothing in them are infinite (closest filter).
-								const uint32_t id = v > 0.0f && v < 4294967040.0f ? static_cast<uint32_t>( v + 0.5f ) : 0;
-								std::memcpy( &v, &id, sizeof( id ) );
-							}
-						}
-					}
-				}
-
-				const Box2i box( V2i( 0 ), V2i( width - 1, height - 1 ) );
-				for( auto &d : m_drivers )
-				{
-					try
-					{
-						if( !d.renderOutput.empty() )
-						{
-							if( d.haveData )
-							{
-								d.driver->imageData( box, d.data.data(), d.data.size() );
-							}
-						}
-						else if( d.depth )
-						{
-							if( haveDepth )
-							{
-								d.driver->imageData( box, depth.data(), depth.size() );
-							}
-						}
-						else if( d.alpha )
-						{
-							d.driver->imageData( box, rgba.data(), rgba.size() );
-						}
-						else
-						{
-							std::vector<float> rgb( (size_t)width * height * 3 );
-							for( size_t i = 0, n = (size_t)width * height; i < n; ++i )
-							{
-								rgb[i*3] = rgba[i*4]; rgb[i*3+1] = rgba[i*4+1]; rgb[i*3+2] = rgba[i*4+2];
-							}
-							d.driver->imageData( box, rgb.data(), rgb.size() );
-						}
-					}
-					catch( const std::exception &e )
-					{
-						msg( Msg::Error, g_context, fmt::format( "Display driver : {}", e.what() ) );
-					}
-				}
-			}
-		}
-
-		// Called on the display thread.
-		void createDrivers( unsigned width, unsigned height )
-		{
-			closeDrivers();
-			Outputs outputs;
-			{
-				std::lock_guard<std::mutex> lock( m_outputsMutex );
-				outputs = m_outputs;
-				m_outputsChanged = false;
-			}
-
-			const Box2i window( V2i( 0 ), V2i( width - 1, height - 1 ) );
-			for( const auto &[name, output] : outputs )
-			{
-				const string &data = output->getData();
-				const OutputAlgo::AOV aov = OutputAlgo::parse( name, output.get() );
-				Driver d;
-				vector<string> channels;
-				switch( aov.kind )
-				{
-					case OutputAlgo::AOV::Kind::Beauty :
-						channels = aov.alpha ? vector<string>{ "R", "G", "B", "A" } : vector<string>{ "R", "G", "B" };
-						d.alpha = aov.alpha;
-						break;
-					case OutputAlgo::AOV::Kind::Depth :
-						channels = { "Z" };
-						d.depth = true;
-						break;
-					case OutputAlgo::AOV::Kind::RenderOutput : {
-						if( aov.cryptomatte )
-						{
-							msg( Msg::Warning, g_context, fmt::format( "Output \"{}\" : Cryptomatte is only supported in batch renders", name.string() ) );
-							continue;
-						}
-						d.renderOutput = displayRenderOutputName( name );
-						d.numChannels = aov.numChannels;
-						d.id = aov.id;
-						static const char *suffixes[] = { ".R", ".G", ".B", ".A" };
-						for( int c = 0; c < aov.numChannels; ++c )
-						{
-							channels.push_back( aov.numChannels == 1 ? aov.layerName : aov.layerName + suffixes[c] );
-						}
-						break;
-					}
-					case OutputAlgo::AOV::Kind::Unsupported :
-						msg(
-							startsWith( name.string(), "__" ) ? Msg::Debug : Msg::Warning, g_context,
-							fmt::format( "Output \"{}\" : data \"{}\" is not supported", name.string(), data )
-						);
-						continue;
-				}
-
-				CompoundDataPtr parameters = output->parametersData()->copy();
-				const StringData *driverType = parameters->member<StringData>( "driverType" );
-				try
-				{
-					d.driver = IECoreImage::DisplayDriver::create(
-						driverType ? driverType->readable() : "ClientDisplayDriver",
-						window, window, channels, parameters
-					);
-					m_drivers.push_back( d );
-				}
-				catch( const std::exception &e )
-				{
-					msg( Msg::Error, g_context, fmt::format( "Output \"{}\" : {}", name.string(), e.what() ) );
-				}
-			}
-			m_driverSize = V2i( width, height );
-		}
-
-		void closeDrivers()
-		{
-			for( auto &d : m_drivers )
-			{
-				try
-				{
-					d.driver->imageClose();
-				}
-				catch( const std::exception &e )
-				{
-					msg( Msg::Error, g_context, fmt::format( "Display driver : {}", e.what() ) );
-				}
-			}
-			m_drivers.clear();
-		}
-
-		const Settings m_settings;
-		IECore::MessageHandlerPtr m_messageHandler;
 
 		// The computation's log (see the constructor).
 		std::filesystem::path m_logFile;
@@ -1480,26 +1605,319 @@ class ArrasSession
 
 		std::mutex m_receiverMutex;
 		std::unique_ptr<mcrt_dataio::ClientReceiverFb> m_receiver = std::make_unique<mcrt_dataio::ClientReceiverFb>();
-		std::atomic<int> m_frames = 0;
 		string m_denoiseEngine;
 		bool m_denoiseErrorReported = false;
-
-		std::mutex m_outputsMutex;
-		Outputs m_outputs;
-		bool m_outputsChanged = false;
-
-		// Used only by the display thread (and the destructor once it has stopped).
-		std::vector<Driver> m_drivers;
-		V2i m_driverSize = V2i( 0 );
-		std::thread m_displayThread;
-		std::atomic<bool> m_stopDisplay = false;
 
 		// Last, so it is destroyed first : its threads call the handlers.
 		arras4::sdk::SDK m_sdk;
 
 };
 
-#endif // IECOREMOONRAY_INTERACTIVE
+#endif // IECOREMOONRAY_ARRAS
+
+#ifdef _WIN32
+
+//////////////////////////////////////////////////////////////////////////
+// LiveSession
+//////////////////////////////////////////////////////////////////////////
+
+// Runs `moonray_live`, which is beside the `moonray` that renders to files. We
+// write the scene and its edits to its standard input, and read the frames we
+// ask for from its standard output. The messages are described in its source
+// (`cmd/raas_cmd/moonray_live` in the MoonRay fork).
+class LiveSession : public InteractiveSession
+{
+
+	public :
+
+		LiveSession( const Settings &settings, const IECore::MessageHandlerPtr &messageHandler )
+			:	InteractiveSession( settings, messageHandler ), m_process( commandLine( settings ), { { "OCIO", "" }, { "PYTHONPATH", "" }, { "PYTHONHOME", "" } } )
+		{
+			m_messageThread = std::thread( [this] { messageLoop(); } );
+			m_frameThread = std::thread( [this] { frameLoop(); } );
+			startDisplay();
+		}
+
+		~LiveSession() override
+		{
+			stopDisplay();
+			// Its threads end when the process does.
+			m_process.stop();
+			m_frameThread.join();
+			m_messageThread.join();
+			closeDrivers();
+		}
+
+		void denoise( const DenoiseSettings &denoise ) override
+		{
+			if( denoise.enabled && !m_denoiseReported )
+			{
+				msg( Msg::Warning, g_context, "Denoising isn't supported on Windows yet" );
+				m_denoiseReported = true;
+			}
+		}
+
+		void update( rdl2::SceneContext &context ) override
+		{
+			rdl2::BinaryWriter writer( context );
+			writer.setDeltaEncoding( m_sceneSent );
+			string manifest, payload;
+			writer.toBytes( manifest, payload );
+			if( m_sceneSent && payload.empty() )
+			{
+				// An empty message would restart the render.
+				return;
+			}
+			const SceneHeader scene = { ++m_syncId, 0, manifest.size() };
+			const MessageHeader header = { g_magic, g_sceneMessage, sizeof( scene ) + manifest.size() + payload.size() };
+			{
+				std::lock_guard<std::mutex> lock( m_writeMutex );
+				m_process.write( &header, sizeof( header ) ) &&
+				m_process.write( &scene, sizeof( scene ) ) &&
+				m_process.write( manifest.data(), manifest.size() ) &&
+				m_process.write( payload.data(), payload.size() );
+			}
+			m_sceneSent = true;
+		}
+
+		bool running() const override
+		{
+			return m_running;
+		}
+
+	protected :
+
+		bool beauty( std::vector<float> &rgba, unsigned &width, unsigned &height ) override
+		{
+			return buffer( "", rgba, width, height ) == 4;
+		}
+
+		bool depth( std::vector<float> &depth, unsigned &width, unsigned &height ) override
+		{
+			return buffer( "depth", depth, width, height ) == 1;
+		}
+
+		int renderOutput( const string &name, std::vector<float> &data, unsigned &width, unsigned &height ) override
+		{
+			return buffer( name, data, width, height );
+		}
+
+		void outputsChanged() override
+		{
+			// Even if the image hasn't changed.
+			requestFrame( g_requestForce );
+		}
+
+	private :
+
+		static constexpr uint32_t g_magic = 0x4c584d47;
+		static constexpr uint32_t g_sceneMessage = 1;
+		static constexpr uint32_t g_requestMessage = 2;
+		static constexpr uint32_t g_frameMessage = 3;
+		static constexpr uint32_t g_requestDepth = 1;
+		static constexpr uint32_t g_requestForce = 2;
+
+		struct MessageHeader
+		{
+			uint32_t magic;
+			uint32_t type;
+			uint64_t size;
+		};
+
+		struct SceneHeader
+		{
+			uint32_t syncId;
+			uint32_t unused;
+			uint64_t manifestSize;
+		};
+
+		struct FrameHeader
+		{
+			uint32_t syncId;
+			uint32_t width;
+			uint32_t height;
+			float progress;
+			uint32_t complete;
+			uint32_t numBuffers;
+		};
+
+		struct BufferHeader
+		{
+			uint32_t nameSize;
+			uint32_t numChannels;
+		};
+
+		struct Buffer
+		{
+			int numChannels = 0;
+			std::vector<float> data;
+		};
+
+		struct Frame
+		{
+			unsigned width = 0;
+			unsigned height = 0;
+			std::map<string, Buffer> buffers;
+		};
+
+		static string commandLine( const Settings &settings )
+		{
+			std::filesystem::path path;
+			if( const char *moonray = getenv( "GAFFERMOONRAY_MOONRAY" ) )
+			{
+				path = moonray;
+			}
+			path.replace_filename( "moonray_live.exe" );
+			if( path.has_parent_path() && !std::filesystem::exists( path ) )
+			{
+				throw IECore::Exception( fmt::format( "Interactive renders need \"{}\", which this MoonRay doesn't have", path.string() ) );
+			}
+			string result = shellQuote( path.string() );
+			if( !settings.execMode.empty() )
+			{
+				result += " -exec_mode " + shellQuote( settings.execMode );
+			}
+			if( settings.threads > 0 )
+			{
+				result += fmt::format( " -threads {}", settings.threads );
+			}
+			if( settings.depth )
+			{
+				result += " -depth";
+			}
+			return result;
+		}
+
+		void requestFrame( uint32_t flags = 0 )
+		{
+			// Held for the names too : an older list mustn't be sent after a newer one.
+			std::lock_guard<std::mutex> lock( m_writeMutex );
+			string names;
+			for( const auto &name : displayRenderOutputs() )
+			{
+				names += name + "\n";
+			}
+			if( m_settings.depth )
+			{
+				flags |= g_requestDepth;
+			}
+			const MessageHeader header = { g_magic, g_requestMessage, sizeof( flags ) + names.size() };
+			m_process.write( &header, sizeof( header ) ) && m_process.write( &flags, sizeof( flags ) ) && m_process.write( names.data(), names.size() );
+		}
+
+		int buffer( const string &name, std::vector<float> &data, unsigned &width, unsigned &height )
+		{
+			std::shared_ptr<const Frame> frame;
+			{
+				std::lock_guard<std::mutex> lock( m_frameMutex );
+				frame = m_frame;
+			}
+			if( !frame )
+			{
+				return 0;
+			}
+			auto it = frame->buffers.find( name );
+			if( it == frame->buffers.end() )
+			{
+				return 0;
+			}
+			data = it->second.data;
+			width = frame->width;
+			height = frame->height;
+			return it->second.numChannels;
+		}
+
+		std::shared_ptr<const Frame> readFrame()
+		{
+			MessageHeader header;
+			FrameHeader frameHeader;
+			if( !m_process.read( &header, sizeof( header ) ) )
+			{
+				return nullptr;
+			}
+			if( header.magic != g_magic || header.type != g_frameMessage )
+			{
+				throw IECore::Exception( "Unexpected data from moonray_live" );
+			}
+			if( !m_process.read( &frameHeader, sizeof( frameHeader ) ) )
+			{
+				return nullptr;
+			}
+			auto result = std::make_shared<Frame>();
+			result->width = frameHeader.width;
+			result->height = frameHeader.height;
+			for( uint32_t i = 0; i < frameHeader.numBuffers; ++i )
+			{
+				BufferHeader bufferHeader;
+				if( !m_process.read( &bufferHeader, sizeof( bufferHeader ) ) )
+				{
+					return nullptr;
+				}
+				string name( bufferHeader.nameSize, '\0' );
+				Buffer buffer;
+				buffer.numChannels = bufferHeader.numChannels;
+				buffer.data.resize( (size_t)result->width * result->height * bufferHeader.numChannels );
+				if( !m_process.read( name.data(), name.size() ) || !m_process.read( buffer.data.data(), buffer.data.size() * sizeof( float ) ) )
+				{
+					return nullptr;
+				}
+				result->buffers[name] = std::move( buffer );
+			}
+			return result;
+		}
+
+		void frameLoop()
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			try
+			{
+				requestFrame();
+				while( auto frame = readFrame() )
+				{
+					{
+						std::lock_guard<std::mutex> lock( m_frameMutex );
+						m_frame = frame;
+					}
+					frameReceived();
+					requestFrame();
+				}
+			}
+			catch( const std::exception &e )
+			{
+				msg( Msg::Error, g_context, e.what() );
+				m_process.stop();
+			}
+			if( !displayStopping() )
+			{
+				msg( Msg::Error, g_context, "MoonRay's live render " + WindowsProcess::describeExitCode( m_process.exitCode() ) );
+			}
+			m_running = false;
+		}
+
+		void messageLoop()
+		{
+			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+			m_process.readMessages( [] ( const string &line ) { moonrayMessage( line, "" ); } );
+		}
+
+		WindowsProcess::Process m_process;
+		std::atomic<bool> m_running = true;
+		bool m_sceneSent = false;
+		bool m_denoiseReported = false;
+		uint32_t m_syncId = 0;
+
+		// We send the scene, and `m_frameThread` the requests.
+		std::mutex m_writeMutex;
+
+		std::mutex m_frameMutex;
+		std::shared_ptr<const Frame> m_frame;
+
+		std::thread m_messageThread;
+		std::thread m_frameThread;
+
+};
+
+#endif // _WIN32
 
 class MoonRayRenderer;
 
@@ -1932,8 +2350,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		~MoonRayRenderer() override
 		{
 			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
-#if IECOREMOONRAY_INTERACTIVE
-			m_arras.reset();
+			m_session.reset();
+#if IECOREMOONRAY_ARRAS
 			stopViewer();
 #endif
 			if( !m_sessionDirectory.empty() && !getenv( "GAFFERMOONRAY_KEEP_SCENE" ) )
@@ -3714,27 +4132,12 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			return result;
 		}
 
-#if !IECOREMOONRAY_INTERACTIVE
-
-		// Called with the lock held.
-		void renderInteractive()
-		{
-			if( !m_interactiveReported )
-			{
-				msg( Msg::Error, g_context, "Interactive MoonRay renders (in the Viewer and the Catalogue) aren't supported on Windows yet. Render to a file instead." );
-				m_interactiveReported = true;
-			}
-			m_context.commitAllChanges();
-		}
-
-#else
-
 		// Interactive renders
 		// ===================
 		//
 		// With `ieDisplay` outputs (Gaffer's Viewer, the Catalogue), the render
-		// runs in an Arras session (see ArrasSession). Without them, it shows in
-		// MoonRay's own viewer window, as follows.
+		// runs in an InteractiveSession. Without them, it shows in MoonRay's own
+		// viewer window (except on Windows, which doesn't have it), as follows.
 		//
 		// MoonRay's viewer, `moonray_gui`, renders `scene.rdlb` and applies
 		// `deltas.rdla` each time it changes. Edits go to the deltas file,
@@ -3747,7 +4150,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		// Called with the lock held.
 		void renderInteractive()
 		{
-			ArrasSession::Outputs displayOutputs;
+			InteractiveSession::Outputs displayOutputs;
 			for( const auto &[name, output] : m_outputs )
 			{
 				if( output->getType() == "ieDisplay" )
@@ -3758,24 +4161,35 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			if( !displayOutputs.empty() )
 			{
-				renderArras( displayOutputs );
+				renderDisplay( displayOutputs );
 				return;
 			}
 
-			if( m_arras )
-			{
-				// The display outputs were removed : go on in MoonRay's viewer.
-				m_arras.reset();
-			}
+			// The display outputs were removed.
+			m_session.reset();
+#if IECOREMOONRAY_ARRAS
 			renderViewer();
+#else
+			if( !m_interactiveReported )
+			{
+				msg( Msg::Warning, g_context, "Interactive renders need an output of type \"ieDisplay\" on Windows, which has no MoonRay viewer" );
+				m_interactiveReported = true;
+			}
+			m_context.commitAllChanges();
+#endif
 		}
 
 		// Called with the lock held.
-		void renderArras( const ArrasSession::Outputs &displayOutputs )
+		void renderDisplay( const InteractiveSession::Outputs &displayOutputs )
 		{
+#if IECOREMOONRAY_ARRAS
 			stopViewer();
+			using Session = ArrasSession;
+#else
+			using Session = LiveSession;
+#endif
 
-			ArrasSession::Settings settings;
+			InteractiveSession::Settings settings;
 			auto execMode = m_options.find( g_execModeOptionName );
 			if( execMode != m_options.end() )
 			{
@@ -3797,17 +4211,17 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				[] ( const auto &o ) { return o.second->getData() == "z" || o.second->getData() == "float Z"; }
 			);
 
-			if( m_arras && !( m_arras->settings() == settings ) )
+			if( m_session && ( !( m_session->settings() == settings ) || !m_session->running() ) )
 			{
 				// Process settings are fixed for a session : start another.
-				m_arras.reset();
+				m_session.reset();
 			}
 
-			if( !m_arras )
+			if( !m_session )
 			{
 				try
 				{
-					m_arras = std::make_unique<ArrasSession>( settings, m_messageHandler ? m_messageHandler : IECore::MessageHandler::currentHandler() );
+					m_session = std::make_unique<Session>( settings, m_messageHandler ? m_messageHandler : IECore::MessageHandler::currentHandler() );
 				}
 				catch( const std::exception &e )
 				{
@@ -3816,18 +4230,20 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				}
 			}
 
-			m_arras->outputs( displayOutputs );
-			m_arras->denoise( denoiseSettings() );
+			m_session->outputs( displayOutputs );
+			m_session->denoise( denoiseSettings() );
 			try
 			{
-				m_arras->update( m_context );
+				m_session->update( m_context );
 			}
 			catch( const std::exception &e )
 			{
-				msg( Msg::Error, g_context, fmt::format( "Arras : {}", e.what() ) );
+				msg( Msg::Error, g_context, fmt::format( "Updating the render : {}", e.what() ) );
 			}
 			m_context.commitAllChanges();
 		}
+
+#if IECOREMOONRAY_ARRAS
 
 		// Called with the lock held.
 		void renderViewer()
@@ -4066,7 +4482,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			stopOutputThread();
 		}
 
-#endif // IECOREMOONRAY_INTERACTIVE
+#endif // IECOREMOONRAY_ARRAS
 
 		// Called with the lock held.
 		void renderBatch()
@@ -4379,7 +4795,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		std::filesystem::path m_sessionDirectory;
 		string m_denoiseGuidesFile;
 		string m_denoiseEngine;
-#if IECOREMOONRAY_INTERACTIVE
+		std::unique_ptr<InteractiveSession> m_session;
+#if IECOREMOONRAY_ARRAS
 		string m_viewerOutput;
 		pid_t m_viewerPid = 0;
 		std::thread m_outputThread;
@@ -4389,7 +4806,6 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		std::mutex m_viewerReapMutex;
 		bool m_viewerReaped = false;
 		bool m_stopReaping = false;
-		std::unique_ptr<ArrasSession> m_arras;
 #else
 		bool m_interactiveReported = false;
 #endif

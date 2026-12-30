@@ -49,7 +49,7 @@ if %ERRORLEVEL% GEQ 8 echo Copying failed>&2 & exit /b 1
 
 if not defined MOONRAY_ROOT goto packaged
 rem MoonRay's programs, libraries and shaders, without its tests, scripts and development files.
-robocopy "%MOONRAY_ROOT%\bin" "%STAGE%\moonray\bin" *.dll moonray.exe rdl2_convert.exe rdl2_print.exe /XF pdevunit.dll /MT:8 /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%MOONRAY_ROOT%\bin" "%STAGE%\moonray\bin" *.dll moonray.exe moonray_live.exe rdl2_convert.exe rdl2_print.exe /XF pdevunit.dll /MT:8 /NFL /NDL /NJH /NJS /NP >nul
 if %ERRORLEVEL% GEQ 8 echo Copying MoonRay failed>&2 & exit /b 1
 robocopy "%MOONRAY_ROOT%\rdl2dso" "%STAGE%\moonray\rdl2dso" *.so *.proxy /MT:8 /NFL /NDL /NJH /NJS /NP >nul
 if %ERRORLEVEL% GEQ 8 echo Copying MoonRay's shaders failed>&2 & exit /b 1

@@ -34,6 +34,18 @@
 #
 ##########################################################################
 
+import os
+import pathlib
+
+def canRenderInteractively() :
+
+	# Renders shown in Gaffer run in an Arras session, or on Windows in
+	# `moonray_live`, which is beside MoonRay's `moonray`.
+	if os.name == "nt" :
+		moonRay = os.environ.get( "GAFFERMOONRAY_MOONRAY" )
+		return bool( moonRay ) and ( pathlib.Path( moonRay ).parent / "moonray_live.exe" ).is_file()
+	return bool( os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ) )
+
 from .ClassAlgoTest import ClassAlgoTest
 from .RendererTest import RendererTest
 

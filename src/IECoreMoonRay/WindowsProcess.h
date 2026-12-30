@@ -40,6 +40,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 
 namespace IECoreMoonRay
@@ -63,6 +64,40 @@ unsigned long run(
 	const std::string &commandLine, const std::map<std::string, std::string> &environment,
 	const std::function<void ( const std::string &line )> &lineCallback
 );
+
+/// A program that runs beside us : we write to its standard input, and read
+/// its standard output and its messages (stderr) from threads of our own. It
+/// is stopped with us, as `run()`'s is, and has a lower priority than we do.
+class Process
+{
+
+	public :
+
+		/// Starts it. Throws if that fails.
+		Process( const std::string &commandLine, const std::map<std::string, std::string> &environment );
+		/// Stops the program if it is still running. Any threads using
+		/// `read()` and `readMessages()` must have finished : see `stop()`.
+		~Process();
+
+		/// Writes all the data. Returns false if the program has ended.
+		bool write( const void *data, size_t size );
+		/// Reads exactly `size` bytes, waiting for them. Returns false if the
+		/// program ends first.
+		bool read( void *data, size_t size );
+		/// Passes on each line of its messages, until the program ends.
+		void readMessages( const std::function<void ( const std::string &line )> &lineCallback );
+
+		/// Stops the program, which makes the methods above return.
+		void stop();
+		/// Waits for the program to end, and returns its exit code.
+		unsigned long exitCode();
+
+	private :
+
+		struct Data;
+		std::unique_ptr<Data> m_data;
+
+};
 
 /// Describes how a program ended, eg "exited with status 1".
 std::string describeExitCode( unsigned long exitCode );

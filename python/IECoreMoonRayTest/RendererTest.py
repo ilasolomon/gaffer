@@ -56,6 +56,7 @@ import GafferTest
 import GafferScene
 
 import IECoreMoonRay
+import IECoreMoonRayTest
 
 class RendererTest( GafferTest.TestCase ) :
 
@@ -1627,7 +1628,7 @@ class RendererTest( GafferTest.TestCase ) :
 		# The same object : no second light was made.
 		self.assertEqual( rdla.count( 'DistantLight("light:/light' ), rdla.count( 'DistantLight("light:/light")' ) )
 
-	@unittest.skipIf( os.name == "nt", "MoonRay has no interactive renders on Windows yet" )
+	@unittest.skipIf( os.name == "nt", "MoonRay has no viewer on Windows" )
 	def testInteractive( self ) :
 
 		# A stand-in for moonray_gui : records its arguments and process id,
@@ -1714,14 +1715,13 @@ class RendererTest( GafferTest.TestCase ) :
 		errors = [ m.message for m in messageHandler.messages if m.level == IECore.Msg.Level.Error ]
 		self.assertEqual( errors, [ "viewer error" ] )
 
-	@unittest.skipIf( os.name != "nt", "Only Windows has no interactive renders" )
-	def testInteractiveIsReportedOnWindows( self ) :
+	@unittest.skipIf( os.name != "nt", "Only Windows has no viewer" )
+	def testInteractiveWithoutDisplayIsReportedOnWindows( self ) :
 
 		messageHandler = IECore.CapturingMessageHandler()
 		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
 			"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive, "", messageHandler
 		)
-		renderer.output( "beauty", IECoreScene.Output( "test", "ieDisplay", "rgba", {} ) )
 		sphere = renderer.object( "/sphere", IECoreScene.SpherePrimitive( 1 ), renderer.attributes( IECore.CompoundObject() ) )
 		renderer.render()
 		renderer.pause()
@@ -1730,11 +1730,11 @@ class RendererTest( GafferTest.TestCase ) :
 		del sphere, renderer
 
 		# Once, not for each edit.
-		errors = [ m.message for m in messageHandler.messages if m.level == IECore.Msg.Level.Error ]
-		self.assertEqual( len( errors ), 1 )
-		self.assertIn( "aren't supported on Windows", errors[0] )
+		warnings = [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ]
+		self.assertEqual( len( warnings ), 1 )
+		self.assertIn( "ieDisplay", warnings[0] )
 
-	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
+	@unittest.skipIf( not IECoreMoonRayTest.canRenderInteractively(), "MoonRay can't render interactively here" )
 	def testInteractiveArras( self ) :
 
 		# With `ieDisplay` outputs, the render runs in an Arras session and
@@ -1812,13 +1812,14 @@ class RendererTest( GafferTest.TestCase ) :
 		del sun
 		sun = light( 6.0 )
 		renderer.render()
-		self.assertAlmostEqual( centre( "moonRayArrasTest:beauty", beauty )[3] / beauty[3], 3, delta = 0.05 )
+		lit = centre( "moonRayArrasTest:beauty", beauty )
+		self.assertAlmostEqual( lit[3] / beauty[3], 3, delta = 0.05 )
 
 		# Removed objects are hidden.
 		renderer.pause()
 		del sphere
 		renderer.render()
-		self.assertEqual( centre( "moonRayArrasTest:beauty" ), [ 0, 0, 0, 0 ] )
+		self.assertEqual( centre( "moonRayArrasTest:beauty", lit ), [ 0, 0, 0, 0 ] )
 
 		del sun
 		del renderer
@@ -1826,11 +1827,13 @@ class RendererTest( GafferTest.TestCase ) :
 		errors = [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ]
 		self.assertEqual( errors, [] )
 
-	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
+	@unittest.skipIf( not IECoreMoonRayTest.canRenderInteractively(), "MoonRay can't render interactively here" )
 	def testInteractiveArrasInstancing( self ) :
 
-		def centre() :
-			# The centre pixel's RGBA once it has stopped changing.
+		def centre( expected ) :
+			# The centre pixel's RGBA once it is as expected and has stopped
+			# changing, or at the end : a busy machine can take a while to show
+			# an edit.
 			last = None
 			stableSince = time.time()
 			start = time.time()
@@ -1844,9 +1847,11 @@ class RendererTest( GafferTest.TestCase ) :
 				if value != last :
 					last = value
 					stableSince = time.time()
-				elif time.time() - stableSince > 1.5 :
+				elif time.time() - stableSince > 1.5 and expected( value ) :
 					return value
-			self.fail( "No stable image" )
+			if last is None :
+				self.fail( "No image" )
+			return last
 
 		messageHandler = IECore.CapturingMessageHandler()
 		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
@@ -1873,12 +1878,14 @@ class RendererTest( GafferTest.TestCase ) :
 			) } ) )
 		)
 
-		alpha = lambda : centre()[3]
-		def red() :
+		def assertAlpha( alpha ) :
+			self.assertAlmostEqual( centre( lambda c : abs( c[3] - alpha ) < 1e-5 )[3], alpha, places = 5 )
+
+		def assertRed() :
 			# The colour comes from a primitive variable, which MoonRay only
 			# loads when the material asks for it.
-			c = centre()
-			return c[0] > 0.1 and c[2] < 0.01
+			red = lambda c : c[0] > 0.1 and c[2] < 0.01
+			self.assertTrue( red( centre( red ) ) )
 
 		# Two instances of one prototype, one in view.
 		mesh = IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 16 ) )
@@ -1895,46 +1902,46 @@ class RendererTest( GafferTest.TestCase ) :
 		b = renderer.object( "/b", mesh, attributes )
 		b.transform( imath.M44f().translate( imath.V3f( 20, 0, 0 ) ) )
 		renderer.render()
-		self.assertAlmostEqual( alpha(), 1, places = 5 )
-		self.assertTrue( red() )
+		assertAlpha( 1 )
+		assertRed()
 
 		# Removing one instance leaves the other.
 		renderer.pause()
 		del a
 		renderer.render()
-		self.assertEqual( alpha(), 0 )
+		assertAlpha( 0 )
 
 		# Instances move, and keep the primitive variables their material reads.
 		renderer.pause()
 		b.transform( imath.M44f() )
 		renderer.render()
-		self.assertAlmostEqual( alpha(), 1, places = 5 )
-		self.assertTrue( red() )
+		assertAlpha( 1 )
+		assertRed()
 
 		# Unlinked from the light, the instance moves to a prototype of its own
 		# and goes dark; linked again, it is lit.
 		renderer.pause()
 		b.link( "lights", set() )
 		renderer.render()
-		self.assertAlmostEqual( alpha(), 1, places = 5 )
-		self.assertLess( centre()[0], 0.01 )
+		assertAlpha( 1 )
+		self.assertLess( centre( lambda c : c[0] < 0.01 )[0], 0.01 )
 
 		renderer.pause()
 		b.link( "lights", None )
 		renderer.render()
-		self.assertTrue( red() )
+		assertRed()
 
 		# With no instances left, the prototype leaves the scene; a new
 		# instance brings it back.
 		renderer.pause()
 		del b
 		renderer.render()
-		self.assertEqual( alpha(), 0 )
+		assertAlpha( 0 )
 
 		renderer.pause()
 		c = renderer.object( "/c", mesh, attributes )
 		renderer.render()
-		self.assertAlmostEqual( alpha(), 1, places = 5 )
+		assertAlpha( 1 )
 
 		del c, light, renderer
 
@@ -2824,11 +2831,11 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertLess( image["B"][left], 0.05 )
 		self.assertGreater( image["B"][right], image["B"][left] )
 
-	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
+	@unittest.skipIf( not IECoreMoonRayTest.canRenderInteractively(), "MoonRay can't render interactively here" )
 	def testInteractiveArrasAOVs( self ) :
 
-		def stable( handle, channel ) :
-			# The centre pixel once it has stopped changing.
+		def stable( handle, channel, previous = None ) :
+			# The centre pixel once it is no longer `previous`, and has stopped changing.
 			last = None
 			stableSince = time.time()
 			start = time.time()
@@ -2839,6 +2846,8 @@ class RendererTest( GafferTest.TestCase ) :
 					continue
 				size = image.dataWindow.size() + imath.V2i( 1 )
 				value = image[channel][( size.y // 2 ) * size.x + size.x // 2]
+				if value == previous :
+					continue
 				if value != last :
 					last = value
 					stableSince = time.time()
@@ -2893,7 +2902,7 @@ class RendererTest( GafferTest.TestCase ) :
 		renderer.pause()
 		output( "P", "point P" )
 		renderer.render()
-		self.assertAlmostEqual( stable( "moonRayArrasAOVTest:P", "P.B" ), -4, delta = 0.05 )
+		self.assertAlmostEqual( stable( "moonRayArrasAOVTest:P", "P.B", previous = 0 ), -4, delta = 0.05 )
 
 		del sphere, light, renderer
 
