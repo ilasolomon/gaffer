@@ -62,8 +62,9 @@ the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies 
 > [`archive/gaffer_moonray`](https://github.com/ilasolomon/gaffer/tree/archive/gaffer_moonray).
 > See [About this branch](#about-this-branch) below.
 >
-> **To download it** : packages for Linux (Gaffer, Cycles and OpenMoonRay) and Windows (Gaffer and Cycles, no MoonRay)
-> are on the [Gaffer[X] 2026.12.29 pre-release](https://github.com/ilasolomon/gaffer/releases/tag/gafferx-2026.12.29);
+> **To download it** : packages for Linux and Windows, with Gaffer, Cycles and OpenMoonRay, are on the
+> [Gaffer[X] 2026.12.30 release](https://github.com/ilasolomon/gaffer/releases/tag/gafferx-2026.12.30). On Windows,
+> MoonRay renders to files only (see [MoonRay on Windows](contrib/gafferx/README.md#moonray-on-windows));
 > RenderMan and Arnold are used from their own installs. Unpack anywhere and run `bin/gaffer` (Linux, glibc 2.34 or
 > later : Rocky / RHEL 9, Ubuntu 22.04, Debian 12 and later) or `bin\gaffer.cmd` (Windows 11, unzipped to a short path).
 >

@@ -333,6 +333,10 @@ makes `build\package\gafferx-<version>-windows.zip`, which runs from wherever it
 (`bin\gaffer.cmd`), with nothing else to install. `checkLibraries.py` first checks that every library in it finds
 the DLLs it needs, in the package or in Windows. GafferDelight (3Delight) and the HTML documentation aren't in it.
 
+If Gaffer was built with MoonRay, set `MOONRAY_ROOT` to the same MoonRay install to put it in the package too, and
+`GAFFERX_MOONRAY_LICENSES` to a folder with the licences of MoonRay and its libraries. That makes
+`gafferx-<version>-moonray-windows.zip`, which uses its own MoonRay without any setup.
+
 On 2026-12-28, on Windows 11 (i7-7700K, 64 GB, RTX 3060, 8 compilers), Cortex took 10 minutes and Gaffer 30.
 The package (409 MB) was unzipped elsewhere and run with an environment holding only what Windows sets, on the
 same PC (it hasn't been tried on another one) : IECoreMaterialXTest, GafferUSDTest, GafferCyclesTest (9 skipped)
