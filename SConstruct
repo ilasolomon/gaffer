@@ -1034,11 +1034,39 @@ if env["RENDERMAN_ROOT"] :
 # Code that includes scene_rdl2 headers must be compiled with the same
 # interface definitions that the client kit was built with (see
 # build/build-moonray-client.sh in gaffer_mtlx).
-moonRayDefines = [
-	"PLATFORM_UNIX", "PLATFORM_LINUX", "GL_GLEXT_PROTOTYPES=1",
-	"TBB_SUPPRESS_DEPRECATED_MESSAGES", "__cdecl=", "TBB_ONEAPI",
-	"BOOST_FILESYSTEM_VERSION=3",
-]
+if env["PLATFORM"] != "win32" :
+
+	moonRayDefines = [
+		"PLATFORM_UNIX", "PLATFORM_LINUX", "GL_GLEXT_PROTOTYPES=1",
+		"TBB_SUPPRESS_DEPRECATED_MESSAGES", "__cdecl=", "TBB_ONEAPI",
+		"BOOST_FILESYSTEM_VERSION=3",
+	]
+	moonRayCxxFlags = [ systemIncludeArgument, "$MOONRAY_ROOT/include", "-march=core-avx2", "-mavx" ]
+	moonRayLinkFlags = [ "-Wl,-rpath,$MOONRAY_ROOT/lib" ]
+	# Arras client, for interactive renders shown in Gaffer.
+	moonRayArrasLibs = [
+		"sdk", "client_api", "client_local", "client_receiver", "mcrt_messages", "message_api",
+		"arras4_log", "jsoncpp",
+	]
+
+else :
+
+	# Here MOONRAY_ROOT is a MoonRay install, built against Gaffer's
+	# dependencies : there is no separate client kit, and no Arras yet.
+	moonRayDefines = [
+		"PLATFORM_WINDOWS", "NOMINMAX", "WIN32_LEAN_AND_MEAN", "BOOST_ALL_NO_LIB",
+		"__SSE3__", "__SSSE3__", "__SSE4_1__", "__SSE4_2__", "_HAS_AUTO_PTR_ETC=1",
+		"GL_GLEXT_PROTOTYPES=1", "TBB_SUPPRESS_DEPRECATED_MESSAGES",
+		# `std::hash::result_type`, which C++20 removed and scene_rdl2 uses.
+		"_HAS_DEPRECATED_ADAPTOR_TYPEDEFS=1", "_SILENCE_CXX17_ADAPTOR_TYPEDEFS_DEPRECATION_WARNING",
+	]
+	moonRayCxxFlags = [
+		systemIncludeArgument, "$MOONRAY_ROOT/include",
+		systemIncludeArgument, "$MOONRAY_ROOT/include/scene_rdl2/common/platform/windows",
+		"/arch:AVX2", "/bigobj", "/Zc:preprocessor", "/D__PRETTY_FUNCTION__=__FUNCSIG__",
+	]
+	moonRayLinkFlags = []
+	moonRayArrasLibs = []
 
 ###############################################################################################
 # MaterialX shader generation function before we build it
@@ -1507,21 +1535,19 @@ libraries = {
 
 	"IECoreMoonRay" : {
 		"envAppends" : {
-			"CXXFLAGS" : [ systemIncludeArgument, "$MOONRAY_ROOT/include", "-march=core-avx2", "-mavx", '-DIECOREMOONRAY_CLIENT_ROOT=\\"$MOONRAY_ROOT\\"' ],
+			"CXXFLAGS" : moonRayCxxFlags + [ '-DIECOREMOONRAY_CLIENT_ROOT=\\"$MOONRAY_ROOT\\"' ],
 			"CPPDEFINES" : moonRayDefines,
 			"LIBPATH" : [ "$MOONRAY_ROOT/lib" ],
 			"LIBS" : [
 				"GafferScene", "IECoreScene$CORTEX_LIB_SUFFIX", "IECoreVDB$CORTEX_LIB_SUFFIX", "openvdb$VDB_LIB_SUFFIX",
 				"scene_rdl2", "render_logging", "render_util", "common_math", "common_platform",
-				# Arras client, for interactive renders shown in Gaffer.
-				"sdk", "client_api", "client_local", "client_receiver", "mcrt_messages", "message_api",
-				"arras4_log", "jsoncpp", "IECoreImage$CORTEX_LIB_SUFFIX",
+				"IECoreImage$CORTEX_LIB_SUFFIX",
 				# `.tx` texture cache.
 				"OpenImageIO$OIIO_LIB_SUFFIX", "OpenImageIO_Util$OIIO_LIB_SUFFIX",
 				# MaterialX node definitions.
 				"MaterialXCore", "MaterialXFormat",
-			],
-			"LINKFLAGS" : [ "-Wl,-rpath,$MOONRAY_ROOT/lib" ],
+			] + moonRayArrasLibs,
+			"LINKFLAGS" : moonRayLinkFlags,
 		},
 		"pythonEnvAppends" : {
 			"LIBS" : [ "IECoreMoonRay", "IECoreScene$CORTEX_LIB_SUFFIX" ],

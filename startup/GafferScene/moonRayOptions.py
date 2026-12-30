@@ -107,7 +107,8 @@ with IECore.IgnoredExceptions( ImportError ) :
 		"option:moonray:process:txCachePath", "description",
 		"""
 		Where the `.tx` textures are made, under each source's absolute path. Empty uses
-		`$GAFFERMOONRAY_TX_CACHE`, or `~/.cache/gaffermoonray/tx`. MoonRay must be able to read it
+		`$GAFFERMOONRAY_TX_CACHE`, or `~/.cache/gaffermoonray/tx` (`%LOCALAPPDATA%\\gaffermoonray\\tx`
+		on Windows). MoonRay must be able to read it
 		(it runs in the distrobox, which shares the home directory).
 		"""
 	)

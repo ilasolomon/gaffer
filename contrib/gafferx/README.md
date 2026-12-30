@@ -284,8 +284,8 @@ doesn't load (the dependency bundle's Python wants OpenSSL 1.1), in the package 
 
 ## Windows ##
 
-Gaffer[X] builds natively on Windows, **without MoonRay** (which has no Windows support), with the scripts in
-[`windows`](windows). They follow steps 5, 6, 9, 11 and 12 above; there is no container, and no jemalloc.
+Gaffer[X] builds natively on Windows, with the scripts in [`windows`](windows). They follow steps 5, 6, 9, 11
+and 12 above; there is no container, and no jemalloc. They don't build MoonRay : see [below](#moonray-on-windows).
 
 You need :
 - **Visual Studio 2022** or its Build Tools, with the C++ workload and a Windows SDK. Use toolset 14.44, the one
@@ -344,6 +344,17 @@ in Cycles. Known problems, from the build :
 - **RenderMan 27.2** : all the tests pass, but GafferRenderManTest crashed once, in an interactive XPU test, with
   another RenderMan suite running beside it.
 - **Arnold 7.4.5.2** : `ArnoldTextureBakeTest.testMerging` fails, without an Arnold licence.
+
+### MoonRay on Windows ###
+
+Experimental : Gaffer's render nodes can render to files with a native build of MoonRay, on the CPU. There are no
+interactive renders (in the Viewer or the Catalogue), and no denoising. The `windows` branches of the
+`cmake_modules`, `scene_rdl2`, `mcrt_denoise`, `moonray`, `moonshine` and `materialx_shaders` forks build with
+Visual Studio, but there is no script for it yet. They must be built against Gaffer's dependency bundle, and
+installed in one folder, with their other libraries (Lua, log4cplus, JsonCpp) in its `bin` and `include`.
+
+`MOONRAY_ROOT` names that folder, for `buildGaffer.bat` and when running Gaffer. Without it, Gaffer looks for a
+`moonray` folder in its own, and hides its MoonRay nodes if there is none.
 
 ## Updating ##
 

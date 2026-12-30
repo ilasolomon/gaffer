@@ -289,6 +289,33 @@ def setUpONNX() :
 
 setUpONNX()
 
+# MoonRay Setup
+# =============
+
+def setUpMoonRay() :
+
+	# On Linux, `contrib/gafferx/bin/gafferx` or the package's launcher does
+	# this. On Windows, MoonRay is a folder holding `bin` and `rdl2dso` : the
+	# one named by MOONRAY_ROOT, or `moonray` in Gaffer's own folder.
+
+	if sys.platform != "win32" :
+		return
+
+	moonRayRoot = pathlib.Path( os.environ.get( "MOONRAY_ROOT" ) or gafferRoot / "moonray" )
+	if not ( moonRayRoot / "bin" / "scene_rdl2.dll" ).exists() :
+		if os.environ.get( "MOONRAY_ROOT" ) :
+			sys.stderr.write( "ERROR : unable to find MoonRay in \"{}\".\n".format( moonRayRoot ) )
+		# Our MoonRay modules can't load without it.
+		os.environ["GAFFERMOONRAY_HIDE_UI"] = "1"
+		return
+
+	# Its libraries are only for our modules : MoonRay runs from its own folder.
+	appendToPath( moonRayRoot / "bin", "IECORE_DLL_DIRECTORIES" )
+	os.environ.setdefault( "GAFFERMOONRAY_MOONRAY", str( moonRayRoot / "bin" / "moonray.exe" ) )
+	os.environ.setdefault( "GAFFERMOONRAY_DSO_PATH", str( moonRayRoot / "rdl2dso" ) )
+
+setUpMoonRay()
+
 # RenderMan Setup
 # ===============
 

@@ -88,6 +88,12 @@ fs::path defaultDirectory()
 	{
 		base = x;
 	}
+#ifdef _WIN32
+	else if( const char *a = getenv( "LOCALAPPDATA" ); a && *a )
+	{
+		base = a;
+	}
+#endif
 	else if( const char *h = getenv( "HOME" ); h && *h )
 	{
 		base = fs::path( h ) / ".cache";

@@ -20,8 +20,9 @@ MATERIALX_ROOT = os.path.join( BUILD_DIR, "materialX" )
 # arnold\7.4...), so building again with another version adds it beside the first.
 ARNOLD_ROOT = os.environ.get( "ARNOLD_ROOT", "" )
 RENDERMAN_ROOT = os.environ.get( "RENDERMAN_ROOT", "" )
-# MoonRay doesn't build on Windows.
-MOONRAY_ROOT = ""
+# A MoonRay install built against this dependency bundle. With forward slashes, as it goes into a
+# C++ string.
+MOONRAY_ROOT = os.environ.get( "MOONRAY_ROOT", "" ).replace( "\\", "/" )
 DELIGHT_ROOT = ""
 ONNX_ROOT = ""
 

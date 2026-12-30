@@ -97,6 +97,12 @@ class RendererTest( GafferTest.TestCase ) :
 		renderer.light( "/light", None, renderer.attributes( IECore.CompoundObject( { "moonray:light" : light } ) ) )
 
 	@staticmethod
+	def __quoted( path ) :
+
+		# As `.rdla` files write it, with Windows' backslashes escaped.
+		return '"{}"'.format( str( path ).replace( "\\", "\\\\" ) )
+
+	@staticmethod
 	def __block( rdla, objectName ) :
 
 		start = rdla.index( '("{}") {{'.format( objectName ) )
@@ -1621,6 +1627,7 @@ class RendererTest( GafferTest.TestCase ) :
 		# The same object : no second light was made.
 		self.assertEqual( rdla.count( 'DistantLight("light:/light' ), rdla.count( 'DistantLight("light:/light")' ) )
 
+	@unittest.skipIf( os.name == "nt", "MoonRay has no interactive renders on Windows yet" )
 	def testInteractive( self ) :
 
 		# A stand-in for moonray_gui : records its arguments and process id,
@@ -1706,6 +1713,26 @@ class RendererTest( GafferTest.TestCase ) :
 
 		errors = [ m.message for m in messageHandler.messages if m.level == IECore.Msg.Level.Error ]
 		self.assertEqual( errors, [ "viewer error" ] )
+
+	@unittest.skipIf( os.name != "nt", "Only Windows has no interactive renders" )
+	def testInteractiveIsReportedOnWindows( self ) :
+
+		messageHandler = IECore.CapturingMessageHandler()
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive, "", messageHandler
+		)
+		renderer.output( "beauty", IECoreScene.Output( "test", "ieDisplay", "rgba", {} ) )
+		sphere = renderer.object( "/sphere", IECoreScene.SpherePrimitive( 1 ), renderer.attributes( IECore.CompoundObject() ) )
+		renderer.render()
+		renderer.pause()
+		sphere.transform( imath.M44f().translate( imath.V3f( 1, 0, 0 ) ) )
+		renderer.render()
+		del sphere, renderer
+
+		# Once, not for each edit.
+		errors = [ m.message for m in messageHandler.messages if m.level == IECore.Msg.Level.Error ]
+		self.assertEqual( len( errors ), 1 )
+		self.assertIn( "aren't supported on Windows", errors[0] )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
 	def testInteractiveArras( self ) :
@@ -1960,7 +1987,7 @@ class RendererTest( GafferTest.TestCase ) :
 			( "output:beauty:denoiseNormal", [ '["denoiser_input"] = "as normal"', '["result"] = "state variable"' ] ),
 		] :
 			block = self.__block( rdla, name )
-			self.assertIn( '["file_name"] = "{}"'.format( guides ), block )
+			self.assertIn( '["file_name"] = {}'.format( self.__quoted( guides ) ), block )
 			for e in expected :
 				self.assertIn( e, block )
 		# Denoising options aren't SceneVariables, which would reject them.
@@ -1985,6 +2012,7 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertNotIn( "denoise", rdla )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	@unittest.skipIf( os.name == "nt", "MoonRay is built without a denoiser on Windows" )
 	def testBatchDenoise( self ) :
 
 		def render( denoise ) :
@@ -2796,6 +2824,7 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertLess( image["B"][left], 0.05 )
 		self.assertGreater( image["B"][right], image["B"][left] )
 
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
 	def testInteractiveArrasAOVs( self ) :
 
 		def stable( handle, channel ) :
@@ -2945,7 +2974,7 @@ class RendererTest( GafferTest.TestCase ) :
 		del renderer
 
 		def cached( name ) :
-			return cache / ( textures / name ).relative_to( "/" ).with_name( name + ".tx" )
+			return cache / ( textures / name ).relative_to( textures.anchor ).with_name( name + ".tx" )
 
 		for name in [ "green.png", "tile.1001.png", "tile.1002.png" ] :
 			tx = cached( name )
@@ -2997,7 +3026,7 @@ class RendererTest( GafferTest.TestCase ) :
 		self.__textureScene( renderer, self.temporaryDirectory() / "test.exr", textures )
 		renderer.render()
 		del renderer
-		self.assertIn( '"{}"'.format( textures / "green.png" ), fileName.read_text() )
+		self.assertIn( self.__quoted( textures / "green.png" ), fileName.read_text() )
 		self.assertFalse( cache.exists() )
 
 		# So do renders with `autoTx` off.
@@ -3055,7 +3084,7 @@ class RendererTest( GafferTest.TestCase ) :
 
 		geometry = self.__block( rdla, "geometry:/smoke" )
 		self.assertIn( 'VdbGeometry("geometry:/smoke")', rdla )
-		self.assertIn( '["model"] = "{}"'.format( vdbFileName ), geometry )
+		self.assertIn( '["model"] = {}'.format( self.__quoted( vdbFileName ) ), geometry )
 		# "density", the default, which the file leaves out.
 		self.assertNotIn( '["density_grid"]', geometry )
 
@@ -3244,9 +3273,15 @@ class RendererTest( GafferTest.TestCase ) :
 
 		# What MoonRay printed last is shown as an error when it fails.
 
-		script = self.temporaryDirectory() / "failingMoonRay.sh"
-		script.write_text( "#!/bin/sh\necho 'terminate called after throwing an instance of std::runtime_error'\necho '  what():  something broke'\nkill -ABRT $$\n" )
-		script.chmod( 0o755 )
+		if os.name == "nt" :
+			script = self.temporaryDirectory() / "failing MoonRay.cmd"
+			script.write_text( "@echo off\necho terminate called after throwing an instance of std::runtime_error\necho   what():  something broke>&2\nexit 3\n" )
+			end = "exited with status 3"
+		else :
+			script = self.temporaryDirectory() / "failingMoonRay.sh"
+			script.write_text( "#!/bin/sh\necho 'terminate called after throwing an instance of std::runtime_error'\necho '  what():  something broke'\nkill -ABRT $$\n" )
+			script.chmod( 0o755 )
+			end = "was stopped by signal 6"
 
 		previous = os.environ.get( "GAFFERMOONRAY_MOONRAY" )
 		os.environ["GAFFERMOONRAY_MOONRAY"] = str( script )
@@ -3267,9 +3302,52 @@ class RendererTest( GafferTest.TestCase ) :
 
 		errors = [ m.message for m in messageHandler.messages if m.level == IECore.Msg.Level.Error ]
 		self.assertEqual( len( errors ), 1 )
-		self.assertIn( "was stopped by signal 6", errors[0] )
+		self.assertIn( end, errors[0] )
 		self.assertIn( "what():  something broke", errors[0] )
 		self.assertIn( "terminate called after throwing", errors[0] )
+
+	@unittest.skipIf( os.name != "nt", "Tests how MoonRay is run on Windows" )
+	def testRunOnWindows( self ) :
+
+		# A stand-in for MoonRay, which records its arguments and environment.
+
+		directory = self.temporaryDirectory() / "with spaces & more"
+		directory.mkdir()
+		script = directory / "standIn.py"
+		script.write_text( "import json, os, sys\nprint( 'Error: ' + json.dumps( [ sys.argv[1:], { k : os.environ.get( k ) for k in ( 'OCIO', 'PYTHONPATH', 'PATH' ) } ] ) )\n" )
+		launcher = directory / "standIn.cmd"
+		python = pathlib.Path( os.environ["GAFFER_ROOT"] ) / "bin" / "python.exe"
+		launcher.write_text( '@"{}" "%~dp0standIn.py" %*\n'.format( python ) )
+
+		previous = os.environ.get( "GAFFERMOONRAY_MOONRAY" )
+		os.environ["GAFFERMOONRAY_MOONRAY"] = str( launcher )
+		try :
+			messageHandler = IECore.CapturingMessageHandler()
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "", messageHandler
+			)
+			renderer.output( "beauty", IECoreScene.Output( str( directory / "test.exr" ), "exr", "rgba", {} ) )
+			renderer.option( "moonray:process:execMode", IECore.StringData( "scalar" ) )
+			renderer.option( "moonray:process:threads", IECore.IntData( 2 ) )
+			renderer.render()
+			del renderer
+		finally :
+			if previous is None :
+				del os.environ["GAFFERMOONRAY_MOONRAY"]
+			else :
+				os.environ["GAFFERMOONRAY_MOONRAY"] = previous
+
+		errors = [ m.message for m in messageHandler.messages if m.level == IECore.Msg.Level.Error ]
+		self.assertEqual( len( errors ), 1, errors )
+		arguments, environment = json.loads( errors[0] )
+		self.assertEqual( arguments[0], "-in" )
+		self.assertEqual( pathlib.Path( arguments[1] ).suffix, ".rdlb" )
+		self.assertEqual( arguments[4:], [ "-info", "-exec_mode", "scalar", "-threads", "2" ] )
+		# The temporary scene is removed.
+		self.assertFalse( pathlib.Path( arguments[1] ).exists() )
+		self.assertIsNone( environment["OCIO"] )
+		self.assertIsNone( environment["PYTHONPATH"] )
+		self.assertEqual( environment["PATH"], os.environ["PATH"] )
 
 if __name__ == "__main__":
 	unittest.main()

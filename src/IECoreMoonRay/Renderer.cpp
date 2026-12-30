@@ -41,6 +41,7 @@
 #include "OutputAlgo.h"
 #include "ShaderNetworkAlgo.h"
 #include "TextureCache.h"
+#include "WindowsProcess.h"
 
 #include "IECoreMoonRay/ClassAlgo.h"
 
@@ -68,6 +69,15 @@
 #include "scene_rdl2/scene/rdl2/RenderOutput.h"
 #include "scene_rdl2/scene/rdl2/Utils.h"
 
+// Interactive renders need Arras or MoonRay's viewer (see `renderInteractive()`),
+// and neither runs on Windows yet.
+#ifdef _WIN32
+	#define IECOREMOONRAY_INTERACTIVE 0
+#else
+	#define IECOREMOONRAY_INTERACTIVE 1
+#endif
+
+#if IECOREMOONRAY_INTERACTIVE
 #include "arras4_log/Logger.h"
 #include "client/api/SessionDefinition.h"
 #include "mcrt_dataio/client/receiver/ClientReceiverFb.h"
@@ -76,6 +86,7 @@
 #include "mcrt_messages/RDLMessage.h"
 #include "message_api/Object.h"
 #include "sdk/sdk.h"
+#endif
 
 #include "fmt/format.h"
 
@@ -98,6 +109,9 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -106,6 +120,7 @@
 #include <unistd.h>
 
 extern char **environ;
+#endif
 
 using namespace std;
 using namespace Imath;
@@ -316,10 +331,13 @@ class FailureOutput
 		}
 
 		// Describes how the process with `status` (from `waitpid()` or
-		// `pclose()`) ended, and the output kept.
+		// `pclose()`, or its exit code on Windows) ended, and the output kept.
 		string describe( int status ) const
 		{
 			string result;
+#ifdef _WIN32
+			result = WindowsProcess::describeExitCode( status );
+#else
 			if( status == -1 )
 			{
 				result = "could not be waited for";
@@ -345,6 +363,7 @@ class FailureOutput
 			{
 				result = fmt::format( "ended with status {}", status );
 			}
+#endif
 
 			if( !m_lines.empty() )
 			{
@@ -366,6 +385,10 @@ class FailureOutput
 
 string shellQuote( const string &s )
 {
+#ifdef _WIN32
+	// There is no shell : MoonRay parses the command line.
+	return WindowsProcess::quote( s );
+#else
 	string result = "'";
 	for( char c : s )
 	{
@@ -379,6 +402,7 @@ string shellQuote( const string &s )
 		}
 	}
 	return result + "'";
+#endif
 }
 
 } // namespace
@@ -752,6 +776,8 @@ IE_CORE_DECLAREPTR( MoonRayAttributes )
 
 namespace
 {
+
+#if IECOREMOONRAY_INTERACTIVE
 
 //////////////////////////////////////////////////////////////////////////
 // ArrasSession
@@ -1473,6 +1499,8 @@ class ArrasSession
 
 };
 
+#endif // IECOREMOONRAY_INTERACTIVE
+
 class MoonRayRenderer;
 
 // State shared by a geometry or light and the renderer. Objects outlive their
@@ -1904,8 +1932,10 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		~MoonRayRenderer() override
 		{
 			const IECore::MessageHandler::Scope s( m_messageHandler.get() );
+#if IECOREMOONRAY_INTERACTIVE
 			m_arras.reset();
 			stopViewer();
+#endif
 			if( !m_sessionDirectory.empty() && !getenv( "GAFFERMOONRAY_KEEP_SCENE" ) )
 			{
 				std::error_code ec;
@@ -3684,6 +3714,21 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			return result;
 		}
 
+#if !IECOREMOONRAY_INTERACTIVE
+
+		// Called with the lock held.
+		void renderInteractive()
+		{
+			if( !m_interactiveReported )
+			{
+				msg( Msg::Error, g_context, "Interactive MoonRay renders (in the Viewer and the Catalogue) aren't supported on Windows yet. Render to a file instead." );
+				m_interactiveReported = true;
+			}
+			m_context.commitAllChanges();
+		}
+
+#else
+
 		// Interactive renders
 		// ===================
 		//
@@ -4021,6 +4066,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			stopOutputThread();
 		}
 
+#endif // IECOREMOONRAY_INTERACTIVE
+
 		// Called with the lock held.
 		void renderBatch()
 		{
@@ -4045,14 +4092,42 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			std::filesystem::path defaultOutputPath = scenePath;
 			defaultOutputPath.replace_extension( ".exr" );
 			command = shellQuote( command ) + " -in " + shellQuote( scenePath.string() ) + " -out " + shellQuote( defaultOutputPath.string() ) + " -info";
+			string denoiserMode;
 			if( !m_denoiseGuidesFile.empty() )
 			{
 				// The denoiser MoonRay uses for RenderOutputs with `denoise` on.
 				static const std::map<string, string> g_modes = { { "optix", "optix" }, { "oidn", "oidn" }, { "oidnCPU", "oidn_cpu" }, { "oidnCUDA", "oidn_cuda" } };
 				auto mode = g_modes.find( m_denoiseEngine );
-				command = "MOONRAY_DENOISER_MODE=" + ( mode != g_modes.end() ? mode->second : string( "oidn" ) ) + " " + command;
+				denoiserMode = mode != g_modes.end() ? mode->second : string( "oidn" );
 			}
-			command += processArguments() + " 2>&1";
+			command += processArguments();
+
+			FailureOutput failureOutput;
+			auto addOutput = [&] ( const string &line ) {
+				if( m_denoiseGuidesFile.empty() || line.find( m_denoiseGuidesFile ) == string::npos )
+				{
+					failureOutput.add( line, defaultOutputPath.string() );
+				}
+			};
+
+#ifdef _WIN32
+			msg( Msg::Info, g_context, "Running : " + command );
+
+			// Gaffer's Python paths and OCIO config are for Gaffer, not MoonRay
+			// (`contrib/gafferx/bin/moonray.sh` clears them on Linux).
+			std::map<string, string> environment = { { "OCIO", "" }, { "PYTHONPATH", "" }, { "PYTHONHOME", "" } };
+			if( !denoiserMode.empty() )
+			{
+				environment["MOONRAY_DENOISER_MODE"] = denoiserMode;
+			}
+			const int status = static_cast<int>( WindowsProcess::run( command, environment, addOutput ) );
+			const bool succeeded = status == 0;
+#else
+			if( !denoiserMode.empty() )
+			{
+				command = "MOONRAY_DENOISER_MODE=" + denoiserMode + " " + command;
+			}
+			command += " 2>&1";
 
 			msg( Msg::Info, g_context, "Running : " + command );
 
@@ -4062,16 +4137,13 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				throw IECore::Exception( "Failed to run MoonRay : " + command );
 			}
 			char buffer[4096];
-			FailureOutput failureOutput;
 			while( fgets( buffer, sizeof( buffer ), pipe ) )
 			{
-				if( !m_denoiseGuidesFile.empty() && strstr( buffer, m_denoiseGuidesFile.c_str() ) )
-				{
-					continue;
-				}
-				failureOutput.add( buffer, defaultOutputPath.string() );
+				addOutput( buffer );
 			}
 			const int status = pclose( pipe );
+			const bool succeeded = status != -1 && WIFEXITED( status ) && WEXITSTATUS( status ) == 0;
+#endif
 
 			std::error_code ec;
 			std::filesystem::remove( defaultOutputPath, ec );
@@ -4088,7 +4160,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				msg( Msg::Info, g_context, "Kept scene : " + scenePath.string() );
 			}
 
-			if( status == -1 || !WIFEXITED( status ) || WEXITSTATUS( status ) != 0 )
+			if( !succeeded )
 			{
 				const string description = failureOutput.describe( status );
 				msg( Msg::Error, g_context, "MoonRay " + description );
@@ -4173,7 +4245,28 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 				std::filesystem::remove( tmpFileName, ec );
 				return;
 			}
+#ifdef _WIN32
+			// Windows can't replace a file that is open, as Gaffer has it when it
+			// is viewing the image. But we can write to it.
+			std::error_code ec;
+			std::filesystem::rename( tmpFileName, fileName, ec );
+			if( ec )
+			{
+				bool copied = false;
+				{
+					std::ifstream in( tmpFileName, std::ios::binary );
+					std::ofstream out( fileName, std::ios::binary | std::ios::trunc );
+					copied = in && out && out << in.rdbuf() && out.flush();
+				}
+				if( !copied )
+				{
+					msg( Msg::Warning, g_context, fmt::format( "Can't write \"{}\" with its IDs converted : {}", fileName, ec.message() ) );
+				}
+				std::filesystem::remove( tmpFileName, ec );
+			}
+#else
 			std::filesystem::rename( tmpFileName, fileName );
+#endif
 		}
 
 		const RenderType m_renderType;
@@ -4284,9 +4377,10 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 		// Interactive renders.
 		std::filesystem::path m_sessionDirectory;
-		string m_viewerOutput;
 		string m_denoiseGuidesFile;
 		string m_denoiseEngine;
+#if IECOREMOONRAY_INTERACTIVE
+		string m_viewerOutput;
 		pid_t m_viewerPid = 0;
 		std::thread m_outputThread;
 		std::atomic<bool> m_stopOutput = false;
@@ -4295,10 +4389,13 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		std::mutex m_viewerReapMutex;
 		bool m_viewerReaped = false;
 		bool m_stopReaping = false;
+		std::unique_ptr<ArrasSession> m_arras;
+#else
+		bool m_interactiveReported = false;
+#endif
 		bool m_outputsReported = false;
 		// RenderOutputs for `ieDisplay` outputs, by object name.
 		std::map<string, ConstOutputPtr> m_displayRenderOutputs;
-		std::unique_ptr<ArrasSession> m_arras;
 
 		static Renderer::TypeDescription<MoonRayRenderer> g_typeDescription;
 

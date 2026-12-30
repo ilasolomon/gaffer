@@ -278,7 +278,8 @@ if os.environ.get( "GAFFERRENDERMAN_HIDE_UI", "" ) != "1" :
 
 		] )
 
-if os.environ.get( "GAFFERMOONRAY_HIDE_UI", "" ) != "1" :
+# Windows has no interactive MoonRay renders yet.
+if os.environ.get( "GAFFERMOONRAY_HIDE_UI", "" ) != "1" and os.name != "nt" :
 
 	with IECore.IgnoredExceptions( ImportError ) :
 

@@ -52,7 +52,11 @@
 #include <cmath>
 #include <filesystem>
 
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 using namespace std;
 using namespace Imath;
@@ -133,6 +137,12 @@ std::filesystem::path domeCacheDirectory()
 	{
 		base = x;
 	}
+#ifdef _WIN32
+	else if( const char *a = getenv( "LOCALAPPDATA" ); a && *a )
+	{
+		base = a;
+	}
+#endif
 	else if( const char *h = getenv( "HOME" ); h && *h )
 	{
 		base = std::filesystem::path( h ) / ".cache";

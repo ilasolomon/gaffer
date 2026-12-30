@@ -133,12 +133,18 @@ IECore::ConstStringVectorDataPtr ClassAlgo::classNames()
 	static ConstStringVectorDataPtr g_names = [] {
 		StringVectorDataPtr result = new StringVectorData;
 		std::error_code ec;
-		// The DSO path may hold several directories separated by ':'.
+		// The DSO path may hold several directories separated by ':' (';' on
+		// Windows, where paths start with a drive).
+#ifdef _WIN32
+		const char separator = ';';
+#else
+		const char separator = ':';
+#endif
 		string paths = dsoPath();
 		size_t start = 0;
 		while( start <= paths.size() )
 		{
-			size_t end = paths.find( ':', start );
+			size_t end = paths.find( separator, start );
 			if( end == string::npos ) end = paths.size();
 			const string dir = paths.substr( start, end - start );
 			start = end + 1;

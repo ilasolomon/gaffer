@@ -71,7 +71,8 @@ class TextureCache
 		/// Defaults to true.
 		void setEnabled( bool enabled );
 		/// An empty path uses the default : `$GAFFERMOONRAY_TX_CACHE`, or
-		/// `${XDG_CACHE_HOME:-$HOME/.cache}/gaffermoonray/tx`.
+		/// `${XDG_CACHE_HOME:-$HOME/.cache}/gaffermoonray/tx`
+		/// (`%LOCALAPPDATA%\gaffermoonray\tx` on Windows).
 		void setDirectory( const std::string &directory );
 
 		/// True if the attribute holds a texture path that should be mapped :
