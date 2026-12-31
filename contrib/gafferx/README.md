@@ -351,6 +351,9 @@ in Cycles. Known problems, from the build :
 
 ### MoonRay on Windows ###
 
+> **Newer than the 2026.12.30 release** : live rendering, denoising and GPU rendering on Windows are only in this
+> branch so far. The Windows package of that release renders to files, on the CPU.
+
 Experimental : a native build of MoonRay. Batch renders run `moonray.exe`.
 Interactive renders, in the Viewer and the Catalogue, run `moonray_live.exe`, a small program of the `moonray` fork
 that receives the scene and its edits from Gaffer and sends images back; on Linux, Arras does that. It runs at a
