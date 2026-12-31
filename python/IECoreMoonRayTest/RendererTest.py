@@ -1827,6 +1827,100 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertEqual( errors, [] )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
+	def testInteractiveArrasBackground( self ) :
+
+		# The Viewer hides a USD DomeLight from the camera by default, and can
+		# show it with an opaque image instead. A light edit, which sets the
+		# light's `visible_in_camera` again, keeps it hidden.
+
+		handle = "moonRayArrasBackgroundTest:beauty"
+
+		def pixels( previous = None ) :
+			# The corner and centre pixels, once they have moved off `previous`
+			# and then stopped changing.
+			last = None
+			stableSince = time.time()
+			start = time.time()
+			while time.time() - start < 60 :
+				time.sleep( 0.1 )
+				image = IECoreImage.ImageDisplayDriver.storedImage( handle )
+				if image is None :
+					continue
+				size = image.dataWindow.size() + imath.V2i( 1 )
+				value = [
+					[ image[c][i] for c in ( "R", "A" ) ]
+					for i in ( 0, ( size.y // 2 ) * size.x + size.x // 2 )
+				]
+				if previous is not None and value == previous :
+					stableSince = time.time()
+					continue
+				previous = None
+				if value != last :
+					last = value
+					stableSince = time.time()
+				elif time.time() - stableSince > 3 :
+					return value
+			self.fail( "No stable image" )
+
+		def dome( intensity ) :
+			return renderer.light(
+				"/dome", None,
+				renderer.attributes( IECore.CompoundObject( { "light" : IECoreScene.ShaderNetwork(
+					shaders = { "l" : IECoreScene.Shader( "DomeLight", "light", { "intensity" : intensity } ) },
+					output = ( "l", "out" )
+				) } ) )
+			)
+
+		messageHandler = IECore.CapturingMessageHandler()
+		renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+			"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Interactive, "", messageHandler
+		)
+		renderer.output(
+			"beauty",
+			IECoreScene.Output(
+				"beauty", "ieDisplay", "rgba",
+				{ "driverType" : "ImageDisplayDriver", "handle" : handle, "updateInteractively" : True }
+			)
+		)
+		camera = IECoreScene.Camera()
+		camera.setResolution( imath.V2i( 64, 48 ) )
+		renderer.camera( "/camera", camera, renderer.attributes( IECore.CompoundObject() ) ).transform(
+			imath.M44f().translate( imath.V3f( 0, 0, 5 ) )
+		)
+		renderer.option( "camera", IECore.StringData( "/camera" ) )
+		renderer.option( "moonray:background", IECore.StringData( "hidden" ) )
+
+		sphere = renderer.object( "/sphere", IECoreScene.MeshPrimitive.createSphere( 1, divisions = imath.V2i( 32 ) ), renderer.attributes( IECore.CompoundObject() ) )
+		light = dome( 0.5 )
+		renderer.render()
+
+		( corner, centre ) = pixels()
+		self.assertEqual( corner, [ 0, 0 ] )
+		self.assertGreater( centre[0], 0.05 )
+		self.assertAlmostEqual( centre[1], 1, places = 5 )
+
+		renderer.pause()
+		renderer.option( "moonray:background", IECore.StringData( "opaque" ) )
+		renderer.render()
+		( corner, centre ) = pixels( [ corner, centre ] )
+		self.assertAlmostEqual( corner[0], 0.5, delta = 0.01 )
+		self.assertEqual( corner[1], 1 )
+
+		renderer.pause()
+		renderer.option( "moonray:background", IECore.StringData( "hidden" ) )
+		del light
+		light = dome( 1.0 )
+		renderer.render()
+		( corner, centre ) = pixels( [ corner, centre ] )
+		self.assertEqual( corner, [ 0, 0 ] )
+
+		del sphere, light
+		del renderer
+
+		errors = [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ]
+		self.assertEqual( errors, [] )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ), "GAFFERMOONRAY_ARRAS_PATH not set" )
 	def testInteractiveArrasInstancing( self ) :
 
 		def centre() :
@@ -3187,6 +3281,47 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertLess( len( covered ), len( alpha ) )
 		self.assertTrue( any( red[i] > green[i] + 0.01 for i in covered ) )
 		self.assertEqual( alpha[0], 0 )
+
+	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testBackground( self ) :
+
+		# `moonray:background` "hidden" keeps the lights at infinity out of the
+		# camera's view, so the background is empty, and they still light the
+		# scene. "opaque" only changes interactive displays.
+
+		results = {}
+		for background in ( None, "visible", "hidden", "opaque" ) :
+			with self.subTest( background = background ) :
+				imageFileName = self.temporaryDirectory() / "test{}.exr".format( background )
+				renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "" )
+				self.__addScene( renderer, imageFileName )
+				if background is not None :
+					renderer.option( "moonray:background", IECore.StringData( background ) )
+				light = IECoreScene.ShaderNetwork(
+					shaders = { "l" : IECoreScene.Shader( "EnvLight", "moonray:light", { "intensity" : 0.5, "visible_in_camera" : True } ) },
+					output = ( "l", "out" )
+				)
+				renderer.light( "/visibleLight", None, renderer.attributes( IECore.CompoundObject( { "moonray:light" : light } ) ) )
+				with IECore.CapturingMessageHandler() as mh :
+					renderer.render()
+					del renderer
+				self.assertEqual( [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+
+				image = IECore.Reader.create( str( imageFileName ) ).read()
+				size = image.dataWindow.size() + imath.V2i( 1 )
+				centre = ( size.y // 2 ) * size.x + size.x // 2
+				results[background] = ( image["R"][0], image["A"][0], image["R"][centre], image["A"][centre] )
+
+		for background in ( None, "visible", "opaque" ) :
+			corner, cornerAlpha, centre, centreAlpha = results[background]
+			self.assertAlmostEqual( corner, 0.5, delta = 0.01 )
+			self.assertEqual( cornerAlpha, 0 )
+
+		corner, cornerAlpha, centre, centreAlpha = results["hidden"]
+		self.assertEqual( ( corner, cornerAlpha ), ( 0, 0 ) )
+		self.assertEqual( centreAlpha, 1 )
+		# The sphere is lit by both lights as before.
+		self.assertAlmostEqual( centre, results["visible"][2], delta = 0.05 * results["visible"][2] )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
 	def testCameraVisibleLightInLPEs( self ) :

@@ -116,6 +116,24 @@ with IECore.IgnoredExceptions( ImportError ) :
 	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "plugValueWidget:type", "GafferUI.PathPlugValueWidget" )
 	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "path:leaf", False )
 
+	Gaffer.Metadata.registerValue( "option:moonray:background", "defaultValue", "visible" )
+	Gaffer.Metadata.registerValue( "option:moonray:background", "label", "Background" )
+	Gaffer.Metadata.registerValue(
+		"option:moonray:background", "description",
+		"""
+		How the camera sees the lights at infinity (EnvLight, DistantLight), whose colour MoonRay leaves
+		out of the alpha. Visible : as MoonRay renders them. Hidden : not seen directly (they still light
+		the scene and show in reflections), so the background is empty and the alpha matches the colour,
+		as with Cycles' transparent film. Opaque : seen, and interactive renders (the Viewer, the
+		Catalogue) get an alpha of 1, as a final render looks; batch renders write the alpha as Visible
+		does. The Viewer's own MoonRay settings choose Hidden or Opaque.
+		"""
+	)
+	Gaffer.Metadata.registerValue( "option:moonray:background", "layout:section", "Global Toggles" )
+	Gaffer.Metadata.registerValue( "option:moonray:background", "presetNames", IECore.StringVectorData( [ "Visible", "Hidden", "Opaque" ] ) )
+	Gaffer.Metadata.registerValue( "option:moonray:background", "presetValues", IECore.StringVectorData( [ "visible", "hidden", "opaque" ] ) )
+	Gaffer.Metadata.registerValue( "option:moonray:background", "plugValueWidget:type", "GafferUI.PresetsPlugValueWidget" )
+
 	# Denoising, handled by the Renderer.
 
 	Gaffer.Metadata.registerValue( "option:moonray:denoise:enabled", "defaultValue", False )

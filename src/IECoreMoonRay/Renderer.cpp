@@ -166,6 +166,21 @@ const InternedString g_denoiseEnabledOptionName( "moonray:denoise:enabled" );
 const InternedString g_denoiseEngineOptionName( "moonray:denoise:engine" );
 const InternedString g_denoiseGuidesOptionName( "moonray:denoise:guides" );
 
+// How the camera sees the lights at infinity (EnvLight, DistantLight), which
+// MoonRay leaves out of the alpha : "visible" (MoonRay's own way), "hidden"
+// (not seen directly, so the background is empty, as with Cycles' transparent
+// film) or "opaque" (seen, and interactive displays get an alpha of 1, as a
+// final render looks). The Viewer hides them by default : over its own
+// background, their colour at the alpha's soft edges gives a light outline.
+const InternedString g_backgroundOptionName( "moonray:background" );
+
+enum class Background
+{
+	Visible,
+	Hidden,
+	Opaque
+};
+
 struct DenoiseSettings
 {
 	bool enabled = false;
@@ -975,6 +990,12 @@ class ArrasSession
 
 		// Denoises the beauty displayed, with the guides the scene's
 		// RenderOutputs mark as denoiser inputs.
+		// Gives the displayed beauty an alpha of 1 (see `g_backgroundOptionName`).
+		void opaque( bool opaque )
+		{
+			m_opaque = opaque;
+		}
+
 		void denoise( const DenoiseSettings &denoise )
 		{
 			using Fb = mcrt_dataio::ClientReceiverFb;
@@ -1293,6 +1314,13 @@ class ArrasSession
 				{
 					continue;
 				}
+				if( m_opaque )
+				{
+					for( size_t i = 3, n = (size_t)width * height * 4; i < n; i += 4 )
+					{
+						rgba[i] = 1.0f;
+					}
+				}
 
 				if( outputsChanged || V2i( width, height ) != m_driverSize )
 				{
@@ -1483,6 +1511,7 @@ class ArrasSession
 		std::atomic<int> m_frames = 0;
 		string m_denoiseEngine;
 		bool m_denoiseErrorReported = false;
+		std::atomic<bool> m_opaque = false;
 
 		std::mutex m_outputsMutex;
 		Outputs m_outputs;
@@ -2806,6 +2835,8 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 			auto defaultMaterial = createOrGet( "DwaBaseMaterial", "__defaultMaterial" )->asA<rdl2::Material>();
 			auto layer = createOrGet( "Layer", "__layer" )->asA<rdl2::Layer>();
 
+			updateBackgroundVisibility();
+
 			// Rebuilt only when needed, so interactive edits to lights and shaders
 			// don't send the layer again.
 			if( m_membershipChanged )
@@ -3036,7 +3067,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 				for( const auto &[name, value] : m_options )
 				{
-					if( name == g_execModeOptionName || name == g_threadsOptionName || startsWith( name.string(), g_denoisePrefix ) )
+					if( name == g_execModeOptionName || name == g_threadsOptionName || name == g_backgroundOptionName || startsWith( name.string(), g_denoisePrefix ) )
 					{
 						continue;
 					}
@@ -3291,6 +3322,71 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 		// USD PortalLights guide the sampling of a DomeLight, which USD leaves
 		// implicit : MoonRay's PortalLights name theirs. Points those without one at
 		// the scene's EnvLight. Called with `m_mutex` held.
+		// Called with the lock held.
+		Background background() const
+		{
+			auto it = m_options.find( g_backgroundOptionName );
+			if( it == m_options.end() )
+			{
+				return Background::Visible;
+			}
+			auto d = reportedCast<const StringData>( it->second.get(), "option", it->first );
+			if( !d || d->readable() == "" || d->readable() == "visible" )
+			{
+				return Background::Visible;
+			}
+			if( d->readable() == "hidden" )
+			{
+				return Background::Hidden;
+			}
+			if( d->readable() == "opaque" )
+			{
+				return Background::Opaque;
+			}
+			msg( Msg::Warning, g_context, fmt::format( "Unknown background \"{}\", using \"visible\"", d->readable() ) );
+			return Background::Visible;
+		}
+
+		// Hides the lights at infinity from the camera for `Background::Hidden`,
+		// and otherwise gives them their own `visible_in_camera` again. Run on
+		// every render, since a light edit sets the light's parameters again.
+		// Called with the lock held.
+		void updateBackgroundVisibility()
+		{
+			const bool hidden = background() == Background::Hidden;
+			for( const auto &entry : m_lights )
+			{
+				rdl2::Light *light = entry->light;
+				const string &className = light->getSceneClass().getName();
+				if( className != "EnvLight" && className != "DistantLight" )
+				{
+					continue;
+				}
+				rdl2::Int value = light->getSceneClass().getAttribute( "visible_in_camera" )->getDefaultValue<rdl2::Int>();
+				const Shader *shader = entry->network ? entry->network->outputShader() : nullptr;
+				if( hidden )
+				{
+					value = 0;
+				}
+				else if( shader )
+				{
+					if( auto d = shader->parametersData()->member<IntData>( "visible_in_camera" ) )
+					{
+						value = d->readable();
+					}
+					else if( auto b = shader->parametersData()->member<BoolData>( "visible_in_camera" ) )
+					{
+						value = b->readable() ? 1 : 0;
+					}
+				}
+				if( light->get<rdl2::Int>( "visible_in_camera" ) != value )
+				{
+					rdl2::SceneObject::UpdateGuard guard( light );
+					light->set( "visible_in_camera", value );
+				}
+			}
+		}
+
 		void connectPortals( const vector<rdl2::Light *> &lights )
 		{
 			vector<rdl2::Light *> envLights;
@@ -3818,6 +3914,7 @@ class MoonRayRenderer final : public IECoreScenePreview::Renderer
 
 			m_arras->outputs( displayOutputs );
 			m_arras->denoise( denoiseSettings() );
+			m_arras->opaque( background() == Background::Opaque );
 			try
 			{
 				m_arras->update( m_context );
