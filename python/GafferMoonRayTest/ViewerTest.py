@@ -87,9 +87,10 @@ class ViewerTest( GafferTest.TestCase ) :
 		settings["in"].setInput( script["options"]["out"] )
 
 		def moonRayOptions() :
+			# Without the background, which the Viewer always sets (checked below).
 			return {
 				k[len("option:moonray:"):] : v.value for k, v in settings["out"].globals().items()
-				if k.startswith( "option:moonray:" )
+				if k.startswith( "option:moonray:" ) and k != "option:moonray:background"
 			}
 
 		# "From Scene" by default : the scene's own options pass through.
@@ -123,7 +124,22 @@ class ViewerTest( GafferTest.TestCase ) :
 			self.assertEqual( moonRayOptions()["denoise:enabled"], True )
 			self.assertEqual( moonRayOptions()["denoise:engine"], engine )
 
-		for name in ( "pixelSamples", "maxDepth", "execMode", "denoise" ) :
+		# Background : hidden by default, and shown as an opaque image, whatever
+		# the scene says.
+		def background() :
+			return settings["out"].globals()["option:moonray:background"].value
+
+		self.assertEqual( settings["background"].getValue(), "hidden" )
+		self.assertEqual( background(), "hidden" )
+		options["moonray:background"]["enabled"].setValue( True )
+		options["moonray:background"]["value"].setValue( "visible" )
+		self.assertEqual( background(), "hidden" )
+		settings["background"].setValue( "opaque" )
+		self.assertEqual( background(), "opaque" )
+		self.assertEqual( Gaffer.Metadata.value( settings["background"], "preset:Shown" ), "opaque" )
+		self.assertEqual( Gaffer.Metadata.value( settings["background"], "preset:Hidden" ), "hidden" )
+
+		for name in ( "pixelSamples", "maxDepth", "execMode", "denoise", "background" ) :
 			self.assertEqual( Gaffer.Metadata.value( settings[name], "layout:section" ), "Settings" )
 			self.assertEqual( Gaffer.Metadata.value( settings[name], "plugValueWidget:type" ), "GafferUI.PresetsPlugValueWidget" )
 
