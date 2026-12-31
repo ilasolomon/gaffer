@@ -813,7 +813,8 @@ scene and in exported USD; the translation happens only inside the backend.
 - **A MoonRay build** with `BUILD_MATERIALX_SHADERS=ON`. The backend relies on fixes to OpenMoonRay that
   are on the [`gaffer_moonray-2026.51`](https://github.com/ilasolomon/openmoonray/tree/gaffer_moonray-2026.51)
   branch of the personal fork [ilasolomon/openmoonray](https://github.com/ilasolomon/openmoonray) and the branches of
-  the same name in its forked submodules (moonray, scene_rdl2, arras4_core, materialx_shaders; the branch's
+  the same name in its forked submodules (moonray, scene_rdl2, arras4_core, moonshine, materialx_shaders, mcrt_denoise,
+  cmake_modules; the branch's
   `.gitmodules` points at them and at OpenMoonRay for the others, so `git clone --recursive` works). The 2026.29
   versions (`gaffer_moonray`) are not published : image node `gamma` input, UDIM sampling, `texcoord` v sign, untiled textures (PNG, JPEG) accepted
   and read in 1024 pixel tiles, an `ND_viewdirection_vector3` node.

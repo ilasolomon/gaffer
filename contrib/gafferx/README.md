@@ -19,7 +19,7 @@ shading, rendering in Cycles, OpenMoonRay, RenderMan and Arnold. The scripts nam
 | Dependencies | [GafferHQ/dependencies 12.0.0a5](https://github.com/GafferHQ/dependencies/releases/tag/12.0.0a5) | Gaffer's prebuilt libraries (USD, OIIO, OSL, MaterialX 1.39.5, Cycles 5.1...). Downloaded, not built |
 | Cortex | [ilasolomon/cortex `mtlx-usd-10.8`](https://github.com/ilasolomon/cortex/tree/mtlx-usd-10.8) | Cortex 10.8.0.0a2 with our USD and MaterialX fixes. Only its `IECoreUSD` module replaces the bundle's |
 | jemalloc 3.6.0 | [jemalloc 3.6.0](https://github.com/jemalloc/jemalloc/releases/tag/3.6.0) | The bundle's allocator, rebuilt so that it doesn't crash with glibc 2.39 |
-| OpenMoonRay 2026.51 | [ilasolomon/openmoonray `gaffer_moonray-2026.51`](https://github.com/ilasolomon/openmoonray/tree/gaffer_moonray-2026.51) | MoonRay with the fixes the backend needs (in forks of moonray, scene_rdl2, arras4_core, moonshine and materialx_shaders) |
+| OpenMoonRay 2026.51 | [ilasolomon/openmoonray `gaffer_moonray-2026.51`](https://github.com/ilasolomon/openmoonray/tree/gaffer_moonray-2026.51) | MoonRay with the fixes the backend needs (in forks of moonray, scene_rdl2, arras4_core, moonshine, materialx_shaders, mcrt_denoise and cmake_modules) |
 | MoonRay client kit | the same OpenMoonRay checkout | The part of MoonRay that runs inside Gaffer (scene library, shader declarations, Arras client), built against Gaffer's libraries |
 
 MoonRay and Gaffer can't share a process : MoonRay is built on its own stack of libraries (the VFX
@@ -367,7 +367,7 @@ the GPU but shades on the CPU, and traces shadow rays on the GPU only when `enab
 on by default in Gaffer, for cut-out and transparent shadows). With an RTX 3060 and an i7-7700K, two test scenes
 took 10% and 26% less time with it off; with it on, one took 7% less and the other 22% more.
 
-The `windows` branches of the `cmake_modules`, `scene_rdl2`, `mcrt_denoise`, `moonray`, `moonshine` and `materialx_shaders` forks build with
+The `gaffer_moonray-2026.51` branches of the `cmake_modules`, `scene_rdl2`, `mcrt_denoise`, `moonray`, `moonshine` and `materialx_shaders` forks build with
 Visual Studio, but there is no script for it yet. They must be built against Gaffer's dependency bundle, and
 installed in one folder, with their other libraries (Lua, log4cplus, JsonCpp) in its `bin` and `include`. For
 denoising and GPU rendering, configure `mcrt_denoise` with `MCRTDENOISE_USE_OIDN` and `MOONRAY_USE_OPTIX`, and
