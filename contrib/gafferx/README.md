@@ -351,15 +351,25 @@ in Cycles. Known problems, from the build :
 
 ### MoonRay on Windows ###
 
-Experimental : a native build of MoonRay, on the CPU and without denoising. Batch renders run `moonray.exe`.
+Experimental : a native build of MoonRay. Batch renders run `moonray.exe`.
 Interactive renders, in the Viewer and the Catalogue, run `moonray_live.exe`, a small program of the `moonray` fork
 that receives the scene and its edits from Gaffer and sends images back; on Linux, Arras does that. It runs at a
 lower priority than Gaffer, so another renderer working at the same time slows it down a lot. There is no MoonRay
 viewer (`moonray_gui`) : interactive renders need an `ieDisplay` output.
 
+Denoising works in both, with Open Image Denoise (on the CPU or an NVIDIA GPU) or OptiX, if MoonRay is built with
+them. `moonray_live.exe` denoises the beauty itself, but not the first, coarse passes after an edit. GPU rendering
+(the *XPU* execution mode) and OptiX denoising need an NVIDIA GPU and driver 570 or newer. MoonRay traces rays on
+the GPU but shades on the CPU, and traces shadow rays on the GPU only when `enable_presence_shadows` is off (it is
+on by default in Gaffer, for cut-out and transparent shadows). With an RTX 3060 and an i7-7700K, two test scenes
+took 10% and 26% less time with it off; with it on, one took 7% less and the other 22% more.
+
 The `windows` branches of the `cmake_modules`, `scene_rdl2`, `mcrt_denoise`, `moonray`, `moonshine` and `materialx_shaders` forks build with
 Visual Studio, but there is no script for it yet. They must be built against Gaffer's dependency bundle, and
-installed in one folder, with their other libraries (Lua, log4cplus, JsonCpp) in its `bin` and `include`.
+installed in one folder, with their other libraries (Lua, log4cplus, JsonCpp) in its `bin` and `include`. For
+denoising and GPU rendering, configure `mcrt_denoise` with `MCRTDENOISE_USE_OIDN` and `MOONRAY_USE_OPTIX`, and
+`moonray` with `MOONRAY_USE_OPTIX` (Open Image Denoise 2.3.3, CUDA 12.8 and the OptiX 7.6 headers), and put Open
+Image Denoise's DLLs and `cudart64_12.dll` in `bin` too.
 
 `MOONRAY_ROOT` names that folder, for `buildGaffer.bat` and when running Gaffer. Without it, Gaffer looks for a
 `moonray` folder in its own, and hides its MoonRay nodes if there is none.

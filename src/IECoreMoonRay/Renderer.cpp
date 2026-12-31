@@ -278,7 +278,20 @@ Msg::Level moonrayMessage( const string &output, const string &hiddenOutput, str
 		return Msg::Invalid;
 	}
 
+	// MoonRay ends "Starting render prep..." with a carriage return only, so
+	// the next message arrives on the same line.
 	std::smatch match;
+	const size_t carriageReturn = line.rfind( '\r' );
+	if( carriageReturn != string::npos )
+	{
+		const string last = line.substr( carriageReturn + 1 );
+		if( std::regex_match( last, match, g_level ) )
+		{
+			moonrayMessage( line.substr( 0, carriageReturn ), hiddenOutput );
+			return moonrayMessage( last, hiddenOutput, text );
+		}
+	}
+
 	if( std::regex_match( line, match, g_level ) )
 	{
 		const string level = match[1];
@@ -1650,11 +1663,10 @@ class LiveSession : public InteractiveSession
 
 		void denoise( const DenoiseSettings &denoise ) override
 		{
-			if( denoise.enabled && !m_denoiseReported )
-			{
-				msg( Msg::Warning, g_context, "Denoising isn't supported on Windows yet" );
-				m_denoiseReported = true;
-			}
+			// `moonray_live`'s numbers for the denoisers. Sent by `update()`.
+			static const std::map<string, uint32_t> g_denoisers = { { "optix", 1 }, { "oidn", 2 }, { "oidnCPU", 3 }, { "oidnCUDA", 4 } };
+			auto it = g_denoisers.find( denoise.engine );
+			m_denoise = !denoise.enabled ? 0 : it != g_denoisers.end() ? it->second : 2;
 		}
 
 		void update( rdl2::SceneContext &context ) override
@@ -1663,12 +1675,12 @@ class LiveSession : public InteractiveSession
 			writer.setDeltaEncoding( m_sceneSent );
 			string manifest, payload;
 			writer.toBytes( manifest, payload );
-			if( m_sceneSent && payload.empty() )
+			if( m_sceneSent && payload.empty() && m_denoise == m_denoiseSent )
 			{
-				// An empty message would restart the render.
 				return;
 			}
-			const SceneHeader scene = { ++m_syncId, 0, manifest.size() };
+			const SceneHeader scene = { ++m_syncId, m_denoise, manifest.size() };
+			m_denoiseSent = m_denoise;
 			const MessageHeader header = { g_magic, g_sceneMessage, sizeof( scene ) + manifest.size() + payload.size() };
 			{
 				std::lock_guard<std::mutex> lock( m_writeMutex );
@@ -1727,7 +1739,7 @@ class LiveSession : public InteractiveSession
 		struct SceneHeader
 		{
 			uint32_t syncId;
-			uint32_t unused;
+			uint32_t denoise;
 			uint64_t manifestSize;
 		};
 
@@ -1903,7 +1915,8 @@ class LiveSession : public InteractiveSession
 		WindowsProcess::Process m_process;
 		std::atomic<bool> m_running = true;
 		bool m_sceneSent = false;
-		bool m_denoiseReported = false;
+		uint32_t m_denoise = 0;
+		uint32_t m_denoiseSent = 0;
 		uint32_t m_syncId = 0;
 
 		// We send the scene, and `m_frameThread` the requests.

@@ -776,7 +776,8 @@ scene and in exported USD; the translation happens only inside the backend.
 - Interactive : the Arras client denoises the beauty it receives (not the first pass of an edit, to keep it
   responsive), with OIDN on the CPU, or OptiX when the client kit is built with it (with `OPTIX_ROOT`, see
   `contrib/gafferx`; it needs the host's CUDA 12 runtime). In a kit without OptiX, choosing it warns once and
-  the beauty shows undenoised. The Viewer's MoonRay settings have a *Denoise* menu (From Scene, Off, OIDN,
+  the beauty shows undenoised. On Windows `moonray_live` denoises instead, in the same way (see
+  `contrib/gafferx`). The Viewer's MoonRay settings have a *Denoise* menu (From Scene, Off, OIDN,
   OptiX).
 
 **Interactive rendering, in Gaffer's Viewer**

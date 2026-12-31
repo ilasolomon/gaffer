@@ -53,6 +53,9 @@ robocopy "%MOONRAY_ROOT%\bin" "%STAGE%\moonray\bin" *.dll moonray.exe moonray_li
 if %ERRORLEVEL% GEQ 8 echo Copying MoonRay failed>&2 & exit /b 1
 robocopy "%MOONRAY_ROOT%\rdl2dso" "%STAGE%\moonray\rdl2dso" *.so *.proxy /MT:8 /NFL /NDL /NJH /NJS /NP >nul
 if %ERRORLEVEL% GEQ 8 echo Copying MoonRay's shaders failed>&2 & exit /b 1
+rem The GPU's programs, if MoonRay was built with OptiX.
+if exist "%MOONRAY_ROOT%\shaders" robocopy "%MOONRAY_ROOT%\shaders" "%STAGE%\moonray\shaders" *.ptx /NFL /NDL /NJH /NJS /NP >nul
+if %ERRORLEVEL% GEQ 8 echo Copying MoonRay's GPU programs failed>&2 & exit /b 1
 robocopy "%GAFFERX_MOONRAY_LICENSES%" "%STAGE%\doc\licenses\moonray" /E /NFL /NDL /NJH /NJS /NP >nul
 if %ERRORLEVEL% GEQ 8 echo Copying MoonRay's licences failed>&2 & exit /b 1
 

@@ -213,10 +213,10 @@ class ViewerTest( GafferTest.TestCase ) :
 		self.assertEqual( [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ], [] )
 
 	@unittest.skipIf( not IECoreMoonRayTest.canRenderInteractively(), "MoonRay can't render interactively here" )
-	@unittest.skipIf( os.name == "nt", "MoonRay is built without a denoiser on Windows" )
+	@unittest.skipIf( not IECoreMoonRayTest.canDenoise(), "MoonRay is built without Open Image Denoise" )
 	def testDenoise( self ) :
 
-		# The Viewer's beauty is denoised by the Arras client, guided by the
+		# The Viewer's beauty is denoised (by the Arras client or `moonray_live`), guided by the
 		# albedo and normal RenderOutputs the renderer adds.
 
 		s = Gaffer.ScriptNode()

@@ -46,6 +46,23 @@ def canRenderInteractively() :
 		return bool( moonRay ) and ( pathlib.Path( moonRay ).parent / "moonray_live.exe" ).is_file()
 	return bool( os.environ.get( "GAFFERMOONRAY_ARRAS_PATH" ) )
 
+def canDenoise() :
+
+	# Only our Windows builds may lack Open Image Denoise.
+	moonRay = os.environ.get( "GAFFERMOONRAY_MOONRAY" )
+	return os.name != "nt" or bool( moonRay ) and ( pathlib.Path( moonRay ).parent / "OpenImageDenoise.dll" ).is_file()
+
+def canRenderOnGPU() :
+
+	# Our Windows builds have the GPU's programs beside MoonRay's `bin`, when
+	# they are built with OptiX. An NVIDIA driver is needed too.
+	moonRay = os.environ.get( "GAFFERMOONRAY_MOONRAY" )
+	return (
+		os.name == "nt" and bool( moonRay ) and
+		( pathlib.Path( moonRay ).parents[1] / "shaders" / "OptixGPUPrograms.ptx" ).is_file() and
+		( pathlib.Path( os.environ["SystemRoot"] ) / "System32" / "nvcuda.dll" ).is_file()
+	)
+
 from .ClassAlgoTest import ClassAlgoTest
 from .RendererTest import RendererTest
 

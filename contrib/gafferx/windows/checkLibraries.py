@@ -23,6 +23,9 @@ windowsLibraries = {
 	).split()
 } | { "winspool.drv" }
 
+# From the NVIDIA driver. Open Image Denoise tries its CUDA part, and does without it if it doesn't load.
+driverLibraries = { "nvcuda.dll" }
+
 rendererLibraries = {
 	"arnold" : { "ai.dll" },
 	"renderman" : { "libprman.dll", "libpxrcore.dll", "librix.dll", "libloadprman.dll" },
@@ -85,7 +88,7 @@ for binary in binaries :
 	relative = os.path.relpath( binary, root )
 	renderer = rendererLibraries.get( relative.split( os.sep )[0].lower(), set() )
 	for library in imports( binary ) :
-		if library in present or library in windowsLibraries or library.startswith( ( "api-ms-win-", "ext-ms-" ) ) :
+		if library in present or library in windowsLibraries or library in driverLibraries or library.startswith( ( "api-ms-win-", "ext-ms-" ) ) :
 			continue
 		( external if library in renderer else missing ).setdefault( library, [] ).append( relative )
 

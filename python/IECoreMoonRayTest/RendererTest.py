@@ -2019,7 +2019,7 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertNotIn( "denoise", rdla )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
-	@unittest.skipIf( os.name == "nt", "MoonRay is built without a denoiser on Windows" )
+	@unittest.skipIf( not IECoreMoonRayTest.canDenoise(), "MoonRay is built without Open Image Denoise" )
 	def testBatchDenoise( self ) :
 
 		def render( denoise ) :
@@ -2054,6 +2054,38 @@ class RendererTest( GafferTest.TestCase ) :
 			return sum( abs( r[y*64+x] - r[y*64+x+1] ) for y in range( 16, 32 ) for x in range( 24, 40 ) )
 		self.assertLess( roughness( denoised ), roughness( noisy ) * 0.5 )
 		self.assertAlmostEqual( sum( denoised["R"] ), sum( noisy["R"] ), delta = sum( noisy["R"] ) * 0.03 )
+
+	@unittest.skipIf( not IECoreMoonRayTest.canRenderOnGPU(), "MoonRay can't render on a GPU here" )
+	def testBatchGPU( self ) :
+
+		# Rays are traced on the GPU, and the image is the CPU's.
+
+		def render( execMode, presenceShadows ) :
+			imageFileName = self.temporaryDirectory() / "test{}{}.exr".format( execMode, presenceShadows )
+			messageHandler = IECore.CapturingMessageHandler()
+			renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+				"MoonRay", GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "", messageHandler
+			)
+			self.__addScene( renderer, imageFileName )
+			renderer.option( "moonray:process:execMode", IECore.StringData( execMode ) )
+			renderer.option( "moonray:enable_presence_shadows", IECore.BoolData( presenceShadows ) )
+			renderer.render()
+			del renderer
+			self.assertEqual( [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ], [] )
+			utilization = [ m.message for m in messageHandler.messages if "GPU bundled intersection ray utilization" in m.message ]
+			self.assertEqual( len( utilization ), 1 )
+			return IECore.Reader.create( str( imageFileName ) ).read(), float( utilization[0].split( "=" )[1].strip( " %\r\n" ) )
+
+		for presenceShadows in ( True, False ) :
+			with self.subTest( presenceShadows = presenceShadows ) :
+				cpu, cpuUtilization = render( "vector", presenceShadows )
+				gpu, gpuUtilization = render( "xpu", presenceShadows )
+				self.assertEqual( cpuUtilization, 0 )
+				self.assertGreater( gpuUtilization, 0 )
+				self.assertGreater( sum( cpu["R"] ), 0 )
+				for channel in "RGBA" :
+					difference = sum( abs( a - b ) for a, b in zip( cpu[channel], gpu[channel] ) )
+					self.assertLess( difference, sum( cpu[channel] ) * 0.01 )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
 	def testBatchAOVs( self ) :
