@@ -68,6 +68,9 @@ the Lion by Alex Liu, Zhelong Xu and Andrea Weidlich. Use of the assets implies 
 > RenderMan and Arnold are used from their own installs. Unpack anywhere and run `bin/gaffer` (Linux, glibc 2.34 or
 > later : Rocky / RHEL 9, Ubuntu 22.04, Debian 12 and later) or `bin\gaffer.cmd` (Windows 11, unzipped to a short path).
 >
+> **To learn what it adds and how to use it**, read the [Gaffer[X] wiki](https://github.com/ilasolomon/gaffer/wiki) :
+> getting started, MaterialX shading, the look-dev workflow, each renderer, MoonRay and the interface changes.
+>
 > **To build it**, with MoonRay, follow [Building Gaffer[X]](contrib/gafferx/README.md) : step by step
 > instructions and scripts, from a fresh Linux machine to a running build.
 
@@ -217,7 +220,9 @@ more commits :
   default, as in Arnold and RenderMan : when `cycles:shader:displacement_method` isn't set it is `true`
   for MaterialX `displacement` nodes (Cycles' own displacement keeps Cycles' `bump` default). Arnold's
   `disp_height`, `disp_padding` and subdivision attributes apply as usual. RenderMan already converted float `displacement` to
-  `PxrDisplace`; vector3 isn't supported there.
+  `PxrDisplace`; `ND_displacement_vector3` now renders there too, as a `PxrDispTransform` in tangent space (x along
+  dPdu, y along dPdv, z along N, as in MaterialX) feeding `PxrDisplace`'s `dispVector`. Displaced meshes without `N`
+  get smooth vertex normals, so their faces no longer come apart, and per-face-set displacements are used.
 - MaterialX volumes render in Cycles. `mtlx:volume` is used as the volume shader (it was a surface
   shader fallback), and the MaterialX volume nodes are converted to Cycles' own : `anisotropic_vdf` and
   `absorption_vdf` to `volume_coefficients`, `volume` and `add_vdf` to `add_closure`, `mix_vdf` to
@@ -835,11 +840,12 @@ scene and in exported USD; the translation happens only inside the backend.
   container, that is a script entering the container, which must stop the process there on SIGTERM.
   Unset, `execComp` is looked up on the `PATH`. Not used on Windows, where these renders run the
   `moonray_live.exe` beside `GAFFERMOONRAY_MOONRAY`.
-- Linux only. Built with GCC 14.2.1 in a Rocky Linux 9 container against the 12.0.0a5 dependency bundle,
+- Linux and Windows. MoonRay on Windows differs a little : see
+  [MoonRay on Windows](contrib/gafferx/README.md#moonray-on-windows). On Linux it is built with GCC 14.2.1 in a Rocky Linux 9 container against the 12.0.0a5 dependency bundle,
   run on Linux Mint 22 (glibc 2.39). OpenMoonRay 2026.51 (CPU and XPU) is built in the same container and, since
   2026-12-23, runs on the host as it is (its libraries resolve through its run paths and the host's system
-  libraries); before, it ran in the container. On 2026-12-23 IECoreMoonRayTest (45) and GafferMoonRayTest (42, 3
-  skipped) pass, with MoonRay on the host. With the 1.7.8.0 build
+  libraries); before, it ran in the container. On 2026-12-31 IECoreMoonRayTest (67, 3 skipped) and GafferMoonRayTest
+  (45, 3 skipped) pass, with MoonRay on the host. With the 1.7.8.0 build
   (Cortex 10.7.4.0 bundle), the bundle's jemalloc 3.6.0 could crash once MoonRay's libraries were loaded (TLS
   recursion in `__tls_get_addr`) and was rebuilt with `-ftls-model=initial-exec`; the 12.0.0a5 bundle's
   unchanged jemalloc hasn't crashed in the tests or the overview render.
