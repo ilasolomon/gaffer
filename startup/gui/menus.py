@@ -253,6 +253,8 @@ if (
 		nodeMenu.append( "/RenderMan/Display Filter", GafferRenderMan.RenderManDisplayFilter, searchText = "RenderManDisplayFilter" )
 		nodeMenu.append( "/RenderMan/Sample Filter", GafferRenderMan.RenderManSampleFilter, searchText = "RenderManSampleFilter" )
 
+		GafferRenderManUI.CacheMenu.appendDefinitions( scriptWindowMenu, "/Tools/RenderMan" )
+
 	except Exception as m :
 
 		stacktrace = traceback.format_exc()
@@ -273,6 +275,8 @@ if (
 
 		nodeMenu.append( "/MoonRay/Options", GafferMoonRay.MoonRayOptions, searchText = "MoonRayOptions" )
 		nodeMenu.append( "/MoonRay/Attributes", GafferMoonRay.MoonRayAttributes, searchText = "MoonRayAttributes" )
+
+		GafferMoonRayUI.CacheMenu.appendDefinitions( scriptWindowMenu, "/Tools/MoonRay" )
 
 	except Exception as m :
 

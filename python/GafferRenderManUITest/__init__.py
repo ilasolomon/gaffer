@@ -37,5 +37,6 @@
 from .DocumentationTest import DocumentationTest
 from .RenderManShaderUITest import RenderManShaderUITest
 from .ConfigTest import ConfigTest
+from .CacheMenuTest import CacheMenuTest
 
 __import__( "IECore" ).loadConfig( "GAFFER_STARTUP_PATHS", subdirectory = "GafferRenderManUITest" )

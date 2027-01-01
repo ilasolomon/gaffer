@@ -41,7 +41,7 @@ import tempfile
 import pathlib
 
 import GafferUI
-import GafferScene
+import GafferSceneUI
 
 def appendDefinitions( menuDefinition, prefix = "" ) :
 
@@ -86,58 +86,22 @@ def __convertedTextures( directory ) :
 # deleted. Only files laid out as `TextureAlgo` writes them are deleted.
 def deleteConvertedTextures( directory ) :
 
-	files = __convertedTextures( directory )
-	for f in files :
-		f.unlink()
-	for d in { f.parent for f in files } :
-		if not any( d.iterdir() ) :
-			d.rmdir()
-	return len( files )
-
-def __runningRenders( scriptNode ) :
-
-	return [
-		node for node in GafferScene.InteractiveRender.RecursiveRange( scriptNode )
-		if node["state"].getValue() != node.State.Stopped
-	]
+	return GafferSceneUI.TextureCacheMenu.deleteFiles( __convertedTextures( directory ), directory ) if directory is not None else 0
 
 def __reloadTextures( menu ) :
 
 	scriptNode = menu.ancestor( GafferUI.ScriptWindow ).scriptNode()
 	# Renders that aren't Cycles ignore the command. Renders started later
 	# read the textures afresh anyway.
-	for node in __runningRenders( scriptNode ) :
+	for node in GafferSceneUI.TextureCacheMenu.runningRenders( scriptNode ) :
 		node.command( "cycles:reloadTextures" )
 
 def __purgeConvertedTextures( menu ) :
 
 	scriptWindow = menu.ancestor( GafferUI.ScriptWindow )
 	directory = textureCacheDirectory()
-	files = __convertedTextures( directory )
-	if not files :
-		GafferUI.ConfirmationDialogue(
-			"Converted Textures",
-			"There are no converted textures in {}.".format( directory if directory is not None else "the cache : GAFFERCYCLES_TEXTURE_CACHE is empty" ),
-			cancelLabel = None,
-		).waitForConfirmation( parentWindow = scriptWindow )
-		return
-
-	if __runningRenders( scriptWindow.scriptNode() ) :
-		GafferUI.ConfirmationDialogue(
-			"Converted Textures",
-			"Stop the running renders first : they may still be reading the converted textures.",
-			cancelLabel = None,
-		).waitForConfirmation( parentWindow = scriptWindow )
-		return
-
-	size = sum( f.stat().st_size for f in files )
-	dialogue = GafferUI.ConfirmationDialogue(
-		"Purge Converted Textures",
-		"Delete {} converted textures ({:.1f} GB) from {} ?\n\n"
-		"They can't be recovered, but Cycles makes them again when they are next rendered.".format(
-			len( files ), size / 1e9, directory
-		),
-		confirmLabel = "Purge",
+	GafferSceneUI.TextureCacheMenu.purge(
+		scriptWindow, "Cycles", __convertedTextures( directory ), [ directory ] if directory is not None else [],
+		lambda : deleteConvertedTextures( directory ),
+		notes = "" if directory is not None else "GAFFERCYCLES_TEXTURE_CACHE is empty, so textures aren't converted."
 	)
-	if dialogue.waitForConfirmation( parentWindow = scriptWindow ) :
-		deleteConvertedTextures( directory )

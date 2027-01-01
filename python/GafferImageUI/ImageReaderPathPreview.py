@@ -41,6 +41,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 
 import IECore
 
@@ -151,10 +152,74 @@ def _txmake() :
 	txmake = os.path.join( rmanTree, "bin", "txmake.exe" if os.name == "nt" else "txmake" )
 	return txmake if os.path.isfile( txmake ) else None
 
+## The folder where the TIFF copies of RenderMan `.tex` files are kept.
+def previewCacheDirectory() :
+
+	return os.path.join( tempfile.gettempdir(), "gafferTexPreview-" + getpass.getuser() )
+
+## The most space the copies take : the least recently used are deleted
+# beyond it.
+previewCacheLimit = 1024 ** 3
+
+# Copies are named by a hash of their source, and written under a name of
+# their own first (with a process and thread id).
+__previewName = re.compile( r"^[0-9a-f]{40}(\.\d+\.\d+)?\.tif$" )
+
+## The files in the preview cache, as `( path, stat )` pairs. Only files
+# named as `_readableFileName()` names them are included.
+def previewCacheFiles() :
+
+	directory = previewCacheDirectory()
+	try :
+		names = os.listdir( directory )
+	except OSError :
+		return []
+
+	result = []
+	for name in names :
+		if not __previewName.match( name ) :
+			continue
+		path = os.path.join( directory, name )
+		try :
+			stat = os.lstat( path )
+		except OSError :
+			continue
+		if os.path.isfile( path ) and not os.path.islink( path ) :
+			result.append( ( path, stat ) )
+
+	return result
+
+## Deletes the preview cache's files, least recently used first, until they
+# take no more than `limit` bytes. Files being written, and `keep`, stay.
+# Returns how many were deleted.
+def trimPreviewCache( limit = 0, keep = None ) :
+
+	files = sorted( previewCacheFiles(), key = lambda f : f[1].st_mtime )
+	total = sum( f[1].st_size for f in files )
+	deleted = 0
+	for path, stat in files :
+		if total <= limit :
+			break
+		if path == keep :
+			continue
+		if __previewName.match( os.path.basename( path ) ).group( 1 ) and time.time() - stat.st_mtime < 3600 :
+			# Probably still being written.
+			continue
+		try :
+			os.remove( path )
+		except OSError :
+			# Open in another preview (on Windows), or already gone.
+			continue
+		total -= stat.st_size
+		deleted += 1
+
+	return deleted
+
 ## Returns a file name OpenImageIO can read for `fileName`. That is
 # `fileName` itself, except for a RenderMan `.tex` file, which is converted
 # to a tiled TIFF by RenderMan's `txmake`. The TIFF is kept in a cache
-# folder, and made again when the `.tex` file changes.
+# folder, and made again when the `.tex` file changes. The cache is kept
+# within `previewCacheLimit` by deleting the least recently used copies.
 def _readableFileName( fileName ) :
 
 	if not _isRenderManTexture( fileName ) :
@@ -169,9 +234,14 @@ def _readableFileName( fileName ) :
 		"{}:{}:{}".format( os.path.abspath( fileName ), stat.st_mtime_ns, stat.st_size ).encode( "utf-8" )
 	).hexdigest()
 
-	directory = os.path.join( tempfile.gettempdir(), "gafferTexPreview-" + getpass.getuser() )
+	directory = previewCacheDirectory()
 	result = os.path.join( directory, key + ".tif" )
 	if os.path.exists( result ) :
+		try :
+			# Recently used, for `trimPreviewCache()`.
+			os.utime( result )
+		except OSError :
+			pass
 		return result
 
 	os.makedirs( directory, exist_ok = True )
@@ -189,6 +259,7 @@ def _readableFileName( fileName ) :
 		raise RuntimeError( "txmake could not convert \"{}\" : {}".format( fileName, process.stdout.strip() ) )
 
 	os.replace( partial, result )
+	trimPreviewCache( previewCacheLimit, keep = result )
 	return result
 
 ## Returns the file name to give an ImageReader for `path`, and the frames

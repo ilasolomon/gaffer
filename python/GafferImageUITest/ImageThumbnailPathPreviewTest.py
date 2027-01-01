@@ -36,6 +36,7 @@
 
 import os
 import subprocess
+import tempfile
 import time
 import unittest
 
@@ -107,10 +108,61 @@ class ImageThumbnailPathPreviewTest( GafferUITest.TestCase ) :
 		with open( fileName, "rb" ) as f :
 			self.assertIn( f.read( 2 ), ( b"\xce\xfa", b"\xfa\xce" ) )
 
+	def __useTemporaryPreviewCache( self ) :
+
+		# So that tests never touch the user's own preview cache.
+		directory = self.temporaryDirectory() / "temp"
+		directory.mkdir()
+		self.addCleanup( setattr, tempfile, "tempdir", tempfile.tempdir )
+		tempfile.tempdir = directory.as_posix()
+		self.assertTrue( GafferImageUI.ImageReaderPathPreview.previewCacheDirectory().startswith( directory.as_posix() ) )
+
+	def testTrimPreviewCache( self ) :
+
+		self.__useTemporaryPreviewCache()
+		previews = GafferImageUI.ImageReaderPathPreview
+		directory = previews.previewCacheDirectory()
+		os.makedirs( directory )
+
+		def write( name, size, age ) :
+			path = os.path.join( directory, name )
+			with open( path, "wb" ) as f :
+				f.write( b"x" * size )
+			t = time.time() - age
+			os.utime( path, ( t, t ) )
+			return path
+
+		oldest = write( "a" * 40 + ".tif", 100, 300 )
+		middle = write( "b" * 40 + ".tif", 100, 200 )
+		newest = write( "c" * 40 + ".tif", 100, 100 )
+		# Being written : left alone.
+		partial = write( "d" * 40 + ".123.456.tif", 10, 400 )
+		# Not ours : left alone and not counted.
+		other = write( "notes.tif", 1000, 500 )
+
+		self.assertEqual( sorted( f[0] for f in previews.previewCacheFiles() ), sorted( [ oldest, middle, newest, partial ] ) )
+
+		# The least recently used go first.
+		self.assertEqual( previews.trimPreviewCache( 150 ), 2 )
+		self.assertEqual( sorted( os.listdir( directory ) ), sorted( os.path.basename( p ) for p in ( newest, partial, other ) ) )
+
+		self.assertEqual( previews.trimPreviewCache( 0, keep = newest ), 0 )
+		self.assertTrue( os.path.exists( newest ) )
+		self.assertEqual( previews.trimPreviewCache( 0 ), 1 )
+		self.assertEqual( sorted( os.listdir( directory ) ), sorted( os.path.basename( p ) for p in ( partial, other ) ) )
+
+		# An old partial file was left by a process that stopped.
+		t = time.time() - 7200
+		os.utime( partial, ( t, t ) )
+		self.assertEqual( previews.trimPreviewCache( 0 ), 1 )
+		self.assertEqual( os.listdir( directory ), [ os.path.basename( other ) ] )
+
 	@unittest.skipIf( not os.environ.get( "RMANTREE" ), "RMANTREE not set" )
 	def testRenderManTexture( self ) :
 
 		# RenderMan's own `.tex` format is previewed through a TIFF made by `txmake`.
+
+		self.__useTemporaryPreviewCache()
 
 		fileName = self.temporaryDirectory() / "orange.tex"
 		self.__writeRenderManTexture( fileName, 128, 64, ( 1.0, 0.5, 0.0 ) )
@@ -129,6 +181,18 @@ class ImageThumbnailPathPreviewTest( GafferUITest.TestCase ) :
 
 		converted = _Preview._readableFileName( fileName.as_posix() )
 		self.assertEqual( _Preview._readableFileName( fileName.as_posix() ), converted )
+
+		# The cache is kept within its limit, but the copy just made stays.
+		limit = GafferImageUI.ImageReaderPathPreview.previewCacheLimit
+		self.addCleanup( setattr, GafferImageUI.ImageReaderPathPreview, "previewCacheLimit", limit )
+		GafferImageUI.ImageReaderPathPreview.previewCacheLimit = 0
+		other = self.temporaryDirectory() / "other.tex"
+		self.__writeRenderManTexture( other, 16, 16, ( 0.0, 1.0, 0.0 ) )
+		otherConverted = _Preview._readableFileName( other.as_posix() )
+		self.assertTrue( os.path.exists( otherConverted ) )
+		self.assertFalse( os.path.exists( converted ) )
+		GafferImageUI.ImageReaderPathPreview.previewCacheLimit = limit
+		converted = _Preview._readableFileName( fileName.as_posix() )
 		self.__writeRenderManTexture( fileName, 32, 32, ( 0.0, 0.0, 1.0 ) )
 		os.utime( fileName, ns = ( os.stat( converted ).st_mtime_ns + 10 ** 9, ) * 2 )
 		self.assertNotEqual( _Preview._readableFileName( fileName.as_posix() ), converted )
@@ -170,6 +234,8 @@ class ImageThumbnailPathPreviewTest( GafferUITest.TestCase ) :
 
 	@unittest.skipIf( not os.environ.get( "RMANTREE" ), "RMANTREE not set" )
 	def testRenderManTextureDetails( self ) :
+
+		self.__useTemporaryPreviewCache()
 
 		fileName = self.temporaryDirectory() / "orange.tex"
 		self.__writeRenderManTexture( fileName, 128, 64, ( 1.0, 0.5, 0.0 ) )

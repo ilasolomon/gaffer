@@ -108,8 +108,8 @@ with IECore.IgnoredExceptions( ImportError ) :
 		"""
 		Where the `.tx` textures are made, under each source's absolute path. Empty uses
 		`$GAFFERMOONRAY_TX_CACHE`, or `~/.cache/gaffermoonray/tx` (`%LOCALAPPDATA%\\gaffermoonray\\tx`
-		on Windows). MoonRay must be able to read it
-		(it runs in the distrobox, which shares the home directory).
+		on Windows). *Tools > MoonRay > Cache > Purge Converted Textures...* deletes them, in the
+		default directory and in those set here in the open script.
 		"""
 	)
 	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "layout:section", "Process" )

@@ -41,6 +41,7 @@ from .MoonRayOptionsTest import MoonRayOptionsTest
 from .MoonRayAttributesTest import MoonRayAttributesTest
 from .MoonRayRenderTest import MoonRayRenderTest
 from .ViewerTest import ViewerTest
+from .CacheMenuTest import CacheMenuTest
 
 if __name__ == "__main__":
 	import unittest

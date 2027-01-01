@@ -40,5 +40,6 @@ from . import MoonRayShaderUI
 from . import MoonRayLightUI
 from . import MoonRayOptionsUI
 from . import MoonRayAttributesUI
+from . import CacheMenu
 
 __import__( "IECore" ).loadConfig( "GAFFER_STARTUP_PATHS", subdirectory = "GafferMoonRayUI" )

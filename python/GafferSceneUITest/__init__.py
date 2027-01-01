@@ -68,6 +68,7 @@ from .AttributeEditorTest import AttributeEditorTest
 from .CatalogueUITest import CatalogueUITest
 from .BasicInspectorTest import BasicInspectorTest
 from .VisibilityColumnTest import VisibilityColumnTest
+from .TextureCacheMenuTest import TextureCacheMenuTest
 from .TransformInspectorTest import TransformInspectorTest
 from .PrimitiveVariableInspectorTest import PrimitiveVariableInspectorTest
 from .OutputsUITest import OutputsUITest

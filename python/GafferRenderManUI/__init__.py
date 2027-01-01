@@ -47,5 +47,6 @@ from . import RenderManOutputFilterUI
 from . import RenderManDisplayFilterUI
 from . import RenderManSampleFilterUI
 from . import _WorldOriginAdaptorUI
+from . import CacheMenu
 
 __import__( "IECore" ).loadConfig( "GAFFER_STARTUP_PATHS", subdirectory = "GafferRenderManUI" )
