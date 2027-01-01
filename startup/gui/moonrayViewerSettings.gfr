@@ -84,7 +84,7 @@ Gaffer.Metadata.registerValue( __children["ViewerSettings"]["denoise"], 'nodule:
 Gaffer.Metadata.registerValue( __children["ViewerSettings"]["denoise"], 'layout:section', 'Settings' )
 Gaffer.Metadata.registerValue( __children["ViewerSettings"]["denoise"], 'layout:index', 5 )
 Gaffer.Metadata.registerValue( __children["ViewerSettings"]["denoise"], 'label', 'Denoise' )
-Gaffer.Metadata.registerValue( __children["ViewerSettings"]["denoise"], 'description', 'Denoises the beauty the Viewer shows, as the render refines (not the first pass), guided by the albedo and normals. OIDN uses its best device (the CPU in our build). OptiX needs an NVIDIA GPU and a MoonRay client built with OptiX. AOVs aren\'t denoised. "From Scene" uses the scene\'s own `moonray:denoise` options.' )
+Gaffer.Metadata.registerValue( __children["ViewerSettings"]["denoise"], 'description', 'Denoises the beauty the Viewer shows, as the render refines (not the first pass), guided by the albedo and normals. OIDN uses the CPU or, on Windows, an NVIDIA GPU if there is one. OptiX needs an NVIDIA GPU and a MoonRay client built with OptiX. AOVs aren\'t denoised. "From Scene" uses the scene\'s own `moonray:denoise` options.' )
 Gaffer.Metadata.registerValue( __children["ViewerSettings"]["denoise"], 'plugValueWidget:type', 'GafferUI.PresetsPlugValueWidget' )
 Gaffer.Metadata.registerValue( __children["ViewerSettings"]["denoise"], 'preset:From Scene', 'fromScene' )
 Gaffer.Metadata.registerValue( __children["ViewerSettings"]["denoise"], 'preset:Off', 'off' )
