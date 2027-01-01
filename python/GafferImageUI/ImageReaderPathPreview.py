@@ -34,8 +34,13 @@
 #
 ##########################################################################
 
+import getpass
+import hashlib
 import os
 import re
+import subprocess
+import tempfile
+import threading
 
 import IECore
 
@@ -75,6 +80,12 @@ class ImageReaderPathPreview( GafferUI.PathPreviewWidget ) :
 		if fileName is None :
 			return
 
+		try :
+			fileName = _readableFileName( fileName )
+		except RuntimeError :
+			# The ImageReader reports the failure in the Viewer.
+			pass
+
 		self.__script["ImageReader"]["fileName"].setValue( fileName )
 
 		if frames :
@@ -107,7 +118,78 @@ def _isImage( path ) :
 	else :
 		ext = str(path).split( "." )[-1]
 
-	return ext in GafferImage.ImageReader.supportedExtensions()
+	# RenderMan's `.tex` files are previewed through `_readableFileName()`.
+	return ext in GafferImage.ImageReader.supportedExtensions() or ext == "tex"
+
+## Raised by `_readableFileName()` when RenderMan's `txmake` isn't available.
+class _NeedsTxmake( RuntimeError ) :
+
+	pass
+
+## Returns True if `fileName` is a `.tex` file in RenderMan's own texture
+# format, which OpenImageIO can't read. A `.tex` file that is really a TIFF
+# or OpenEXR file (as `txmake -format` can make) is read as it is.
+def _isRenderManTexture( fileName ) :
+
+	if not fileName.lower().endswith( ".tex" ) :
+		return False
+
+	try :
+		with open( fileName, "rb" ) as f :
+			magic = f.read( 2 )
+	except OSError :
+		return False
+
+	return magic in ( b"\xce\xfa", b"\xfa\xce" )
+
+def _txmake() :
+
+	rmanTree = os.environ.get( "RMANTREE" )
+	if not rmanTree :
+		return None
+
+	txmake = os.path.join( rmanTree, "bin", "txmake.exe" if os.name == "nt" else "txmake" )
+	return txmake if os.path.isfile( txmake ) else None
+
+## Returns a file name OpenImageIO can read for `fileName`. That is
+# `fileName` itself, except for a RenderMan `.tex` file, which is converted
+# to a tiled TIFF by RenderMan's `txmake`. The TIFF is kept in a cache
+# folder, and made again when the `.tex` file changes.
+def _readableFileName( fileName ) :
+
+	if not _isRenderManTexture( fileName ) :
+		return fileName
+
+	txmake = _txmake()
+	if txmake is None :
+		raise _NeedsTxmake( "RenderMan .tex files need RenderMan's txmake to preview. Set RMANTREE." )
+
+	stat = os.stat( fileName )
+	key = hashlib.sha1(
+		"{}:{}:{}".format( os.path.abspath( fileName ), stat.st_mtime_ns, stat.st_size ).encode( "utf-8" )
+	).hexdigest()
+
+	directory = os.path.join( tempfile.gettempdir(), "gafferTexPreview-" + getpass.getuser() )
+	result = os.path.join( directory, key + ".tif" )
+	if os.path.exists( result ) :
+		return result
+
+	os.makedirs( directory, exist_ok = True )
+	# Written to a name of its own, so that previews converting the same file
+	# at the same time don't read each other's partial files.
+	partial = os.path.join( directory, "{}.{}.{}.tif".format( key, os.getpid(), threading.get_ident() ) )
+	process = subprocess.run(
+		[ txmake, "-format", "tiff", fileName, partial ],
+		stdout = subprocess.PIPE, stderr = subprocess.STDOUT, text = True,
+		creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+	)
+	if process.returncode != 0 or not os.path.exists( partial ) :
+		if os.path.exists( partial ) :
+			os.remove( partial )
+		raise RuntimeError( "txmake could not convert \"{}\" : {}".format( fileName, process.stdout.strip() ) )
+
+	os.replace( partial, result )
+	return result
 
 ## Returns the file name to give an ImageReader for `path`, and the frames
 # to show, or `None` if it is not a sequence. UDIM sets give their first tile,

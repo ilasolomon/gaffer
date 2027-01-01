@@ -34,6 +34,8 @@
 #
 ##########################################################################
 
+import os
+import subprocess
 import time
 import unittest
 
@@ -92,6 +94,92 @@ class ImageThumbnailPathPreviewTest( GafferUITest.TestCase ) :
 		self.assertEqual( ( image.width(), image.height() ), ( 32, 32 ) )
 		self.assertAlmostEqual( image.pixelColor( 16, 16 ).red(), round( 255 * 0.18 ** ( 1 / 2.2 ) ), delta = 2 )
 		self.assertEqual( info, "64 x 64  \u00b7  RGBA  \u00b7  half" )
+
+	def __writeRenderManTexture( self, fileName, width, height, values ) :
+
+		source = fileName.with_suffix( ".tif" )
+		self.__writeImage( source, width, height, values )
+		subprocess.check_call(
+			[ os.path.join( os.environ["RMANTREE"], "bin", "txmake" ), "-format", "pixar", source.as_posix(), fileName.as_posix() ],
+			stdout = subprocess.DEVNULL
+		)
+		source.unlink()
+		with open( fileName, "rb" ) as f :
+			self.assertIn( f.read( 2 ), ( b"\xce\xfa", b"\xfa\xce" ) )
+
+	@unittest.skipIf( not os.environ.get( "RMANTREE" ), "RMANTREE not set" )
+	def testRenderManTexture( self ) :
+
+		# RenderMan's own `.tex` format is previewed through a TIFF made by `txmake`.
+
+		fileName = self.temporaryDirectory() / "orange.tex"
+		self.__writeRenderManTexture( fileName, 128, 64, ( 1.0, 0.5, 0.0 ) )
+
+		self.assertTrue( _Preview._isImage( Gaffer.FileSystemPath( fileName ) ) )
+
+		image, info = _Preview._computeThumbnail( fileName.as_posix(), 64, withInfo = True )
+		self.assertEqual( ( image.width(), image.height() ), ( 64, 32 ) )
+		colour = image.pixelColor( 32, 16 )
+		self.assertEqual( colour.red(), 255 )
+		self.assertAlmostEqual( colour.green(), 128, delta = 2 )
+		self.assertEqual( colour.blue(), 0 )
+		self.assertTrue( info.startswith( "128 x 64" ), info )
+
+		# The conversion is kept, and made again when the file changes.
+
+		converted = _Preview._readableFileName( fileName.as_posix() )
+		self.assertEqual( _Preview._readableFileName( fileName.as_posix() ), converted )
+		self.__writeRenderManTexture( fileName, 32, 32, ( 0.0, 0.0, 1.0 ) )
+		os.utime( fileName, ns = ( os.stat( converted ).st_mtime_ns + 10 ** 9, ) * 2 )
+		self.assertNotEqual( _Preview._readableFileName( fileName.as_posix() ), converted )
+		image, info = _Preview._computeThumbnail( fileName.as_posix(), 64, withInfo = False )
+		self.assertEqual( image.pixelColor( 16, 16 ).blue(), 255 )
+
+		# Without `txmake`, previews say what's needed.
+
+		rmanTree = os.environ.pop( "RMANTREE" )
+		try :
+			with self.assertRaisesRegex( _Preview._NeedsTxmake, "RMANTREE" ) :
+				_Preview._readableFileName( fileName.as_posix() )
+		finally :
+			os.environ["RMANTREE"] = rmanTree
+
+		# A `.tex` file that is really a TIFF, as `txmake` makes by default, is
+		# read as it is.
+
+		tiff = self.temporaryDirectory() / "plain.tex"
+		subprocess.check_call(
+			[ os.path.join( os.environ["RMANTREE"], "bin", "txmake" ), converted, tiff.as_posix() ],
+			stdout = subprocess.DEVNULL
+		)
+		self.assertEqual( _Preview._readableFileName( tiff.as_posix() ), tiff.as_posix() )
+		image, info = _Preview._computeThumbnail( tiff.as_posix(), 64, withInfo = True )
+		self.assertEqual( image.pixelColor( 32, 16 ).red(), 255 )
+		self.assertTrue( info.startswith( "128 x 64" ), info )
+		details = self.__fileDetails( tiff )
+		self.assertEqual( details["Resolution"], "128 × 64" )
+
+	def __fileDetails( self, fileName ) :
+
+		preview = GafferUI.FileDetailsPathPreview( Gaffer.FileSystemPath( fileName ) )
+		# Wait for the preview's own background load, so that it doesn't
+		# outlive the test on its loading thread.
+		column = preview._FileDetailsPathPreview__column
+		self.__waitFor( lambda : len( column ) > 0 )
+		return dict( preview._load() )
+
+	@unittest.skipIf( not os.environ.get( "RMANTREE" ), "RMANTREE not set" )
+	def testRenderManTextureDetails( self ) :
+
+		fileName = self.temporaryDirectory() / "orange.tex"
+		self.__writeRenderManTexture( fileName, 128, 64, ( 1.0, 0.5, 0.0 ) )
+
+		details = self.__fileDetails( fileName )
+		self.assertEqual( details["Format"], "RenderMan texture (pixar)" )
+		self.assertEqual( details["Resolution"], "128 × 64" )
+		self.assertEqual( details["Channels"], "3" )
+		self.assertIn( "MIP levels", details["Layout"] )
+		self.assertNotIn( "Error", details )
 
 	def testThumbnailPreview( self ) :
 

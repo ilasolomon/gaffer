@@ -272,6 +272,7 @@ class USDShaderUITest( GafferUITest.TestCase ) :
 				self.assertEqual( Gaffer.Metadata.value( plug, "path:bookmarks" ), "texture" )
 				self.assertTrue( Gaffer.Metadata.value( plug, "path:leaf" ) )
 				self.assertIn( "exr", Gaffer.Metadata.value( plug, "fileSystemPath:extensions" ).split() )
+				self.assertIn( "tex", Gaffer.Metadata.value( plug, "fileSystemPath:extensions" ).split() )
 
 				widget = GafferUI.PlugValueWidget.create( plug )
 				self.assertIsInstance( widget, GafferUI.FileSystemPathPlugValueWidget )

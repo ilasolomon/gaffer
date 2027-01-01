@@ -478,8 +478,10 @@ def __textureExtensions( plug ) :
 	if not __isTextureFile( plug ) :
 		return None
 
+	# Plus RenderMan's `.tex` files, which RenderMan renders MaterialX
+	# textures from as they are.
 	import GafferImage
-	return " ".join( GafferImage.OpenImageIOReader.supportedExtensions() )
+	return " ".join( GafferImage.OpenImageIOReader.supportedExtensions() + [ "tex" ] )
 
 def __textureExtensionsLabel( plug ) :
 

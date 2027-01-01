@@ -54,7 +54,7 @@ from Qt import QtCore
 from Qt import QtGui
 from Qt import QtWidgets
 
-from .ImageReaderPathPreview import _isImage, _fileNameAndFrames, _udimTiles
+from .ImageReaderPathPreview import _isImage, _fileNameAndFrames, _udimTiles, _readableFileName, _NeedsTxmake
 
 # Lightweight image previews for file browsers, drawn without OpenGL. Use the
 # "Image" preview when a full Viewer is wanted. Thumbnails are read with
@@ -148,7 +148,7 @@ class ImageThumbnailPathPreview( GafferUI.PathPreviewWidget ) :
 			self.__updateLazily()
 		elif isinstance( result, Exception ) :
 			self.__thumbnail.setPixmap( None )
-			self.__thumbnail.setMessage( "Unable to read image" )
+			self.__thumbnail.setMessage( str( result ) if isinstance( result, _NeedsTxmake ) else "Unable to read image" )
 			self.__info.setText( "" )
 		elif result[0] == self.__fileName :
 			self.__display( result[1] )
@@ -294,6 +294,7 @@ def _backgroundScript() :
 # the file. May be called on any thread.
 def _computeThumbnail( fileName, size, withInfo ) :
 
+	fileName = _readableFileName( fileName )
 	imageInput = OpenImageIO.ImageInput.open( fileName )
 	if imageInput is None :
 		raise RuntimeError( OpenImageIO.geterror() )

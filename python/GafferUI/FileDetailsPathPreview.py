@@ -183,7 +183,11 @@ def __imageDetails( fileName ) :
 
 	imageInput = OpenImageIO.ImageInput.open( fileName )
 	if imageInput is None :
-		return [ ( "Error", OpenImageIO.geterror() ) ]
+		error = OpenImageIO.geterror()
+		if fileName.lower().endswith( ".tex" ) :
+			# RenderMan's own format, which OpenImageIO can't read.
+			return __renderManTextureDetails( fileName )
+		return [ ( "Error", error ) ]
 
 	try :
 		spec = imageInput.spec()
@@ -209,6 +213,51 @@ def __imageDetails( fileName ) :
 	colorSpace = spec.getattribute( "oiio:ColorSpace" )
 	if colorSpace :
 		result.append( ( "Colour space", colorSpace ) )
+
+	return result
+
+## The details of a RenderMan `.tex` file, as RenderMan's `txinfo` gives them.
+def __renderManTextureDetails( fileName ) :
+
+	import subprocess
+
+	rmanTree = os.environ.get( "RMANTREE" )
+	txinfo = os.path.join( rmanTree, "bin", "txinfo.exe" if os.name == "nt" else "txinfo" ) if rmanTree else None
+	if not txinfo or not os.path.isfile( txinfo ) :
+		return [ ( "Format", "RenderMan texture" ), ( "Details", "Set RMANTREE to read them with RenderMan's txinfo" ) ]
+
+	process = subprocess.run(
+		[ txinfo, fileName ],
+		stdout = subprocess.PIPE, stderr = subprocess.STDOUT, text = True, timeout = 30,
+		creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+	)
+	text = process.stdout
+
+	def field( name ) :
+		m = re.search( r"^{}:\s*(.+?)\s*$".format( re.escape( name ) ), text, re.MULTILINE )
+		return m.group( 1 ) if m else None
+
+	result = [ ( "Format", "RenderMan texture ({})".format( field( "Format" ) or "unknown" ) ) ]
+
+	resolutions = re.search( r"^Resolutions:\s*\[(\d+) x (\d+)\] to \[(\d+) x (\d+)\]", text, re.MULTILINE )
+	if resolutions :
+		minWidth, minHeight, width, height = ( int( v ) for v in resolutions.groups() )
+		result.append( ( "Resolution", "{} × {}".format( width, height ) ) )
+	channels = field( "Channels" )
+	if channels :
+		result.append( ( "Channels", channels ) )
+	textureType = field( "Type" )
+	if textureType :
+		result.append( ( "Texture", textureType ) )
+	if resolutions :
+		levels = max( width, height ).bit_length() - max( minWidth, minHeight ).bit_length() + 1
+		result.append( ( "Layout", "Tiled, {} MIP levels".format( levels ) if levels > 1 else "Tiled, no MIP levels" ) )
+	wrap = [ field( "s mode" ), field( "t mode" ) ]
+	if all( wrap ) :
+		result.append( ( "Wrap", ", ".join( w.lower() for w in wrap ) ) )
+
+	if len( result ) == 1 :
+		result.append( ( "Error", text.strip() or "txinfo could not read the file" ) )
 
 	return result
 
