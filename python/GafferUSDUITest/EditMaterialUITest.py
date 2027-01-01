@@ -68,6 +68,15 @@ class EditMaterialUITest( GafferUITest.TestCase ) :
 		Gaffer.Metadata.registerValue( node, "noduleLayout:customGadget:addButtonLeft:visible", True )
 		self.assertTrue( visible( "Left" ) )
 
+	def testNodeEditorPlugCreatorHidden( self ) :
+
+		# Box's Node Editor plug creator (the `+` in the Settings tab) is hidden too.
+
+		for node in ( GafferUSD.EditMaterial(), GafferUSD.EditMaterials() ) :
+			self.assertEqual( Gaffer.Metadata.value( node, "layout:customWidget:addButton:widgetType" ), "", type( node ).__name__ )
+
+		self.assertEqual( Gaffer.Metadata.value( Gaffer.Box(), "layout:customWidget:addButton:widgetType" ), "GafferUI.PlugCreationWidget" )
+
 	def testUpstreamChangedWidget( self ) :
 
 		fileName = self.temporaryDirectory() / "material.usda"

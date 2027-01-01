@@ -70,6 +70,8 @@ Gaffer.Metadata.registerNode(
 	"noduleLayout:customGadget:addButtonBottom:visible", False,
 	"noduleLayout:customGadget:addButtonLeft:visible", False,
 	"noduleLayout:customGadget:addButtonRight:visible", False,
+	# And the Node Editor's, as on the other MaterialX Boxes.
+	"layout:customWidget:addButton:widgetType", "",
 
 	"layout:customWidget:upstreamChanged:widgetType", "GafferUSDUI.EditMaterialUI._UpstreamChangedWidget",
 	"layout:customWidget:upstreamChanged:index", 2,
