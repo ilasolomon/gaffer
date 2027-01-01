@@ -3034,11 +3034,11 @@ class RendererTest( GafferTest.TestCase ) :
 
 		self.assertEqual( [ m.message for m in messageHandler.messages if m.level <= IECore.Msg.Level.Warning ], [] )
 
-	def __writeTextures( self ) :
+	def __writeTextures( self, directoryName = "textures" ) :
 
 		import OpenImageIO
 
-		directory = self.temporaryDirectory() / "textures"
+		directory = self.temporaryDirectory() / directoryName
 		directory.mkdir()
 
 		def write( name, colour, texture = False ) :
@@ -3149,6 +3149,30 @@ class RendererTest( GafferTest.TestCase ) :
 		self.assertEqual( os.path.getmtime( cached( "green.png" ) ), mtime )
 
 	@unittest.skipIf( not os.environ.get( "GAFFERMOONRAY_MOONRAY" ), "GAFFERMOONRAY_MOONRAY not set" )
+	def testNonASCIIFileNames( self ) :
+
+		for name in ( "ünï cödé", "Жук", "日本語" ) :
+			with self.subTest( name = name ) :
+
+				textures = self.__writeTextures( name )
+				imageFileName = textures / ( name + ".exr" )
+				renderer = self.__renderer( GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch, "" )
+				renderer.option( "moonray:process:txCachePath", IECore.StringData( str( self.temporaryDirectory() / "cache" / name ) ) )
+				self.__textureScene( renderer, imageFileName, textures )
+				with IECore.CapturingMessageHandler() as mh :
+					renderer.render()
+				del renderer
+
+				# The scene has a missing texture, which is the only one to warn about.
+				warnings = [ m.message for m in mh.messages if m.level <= IECore.Msg.Level.Warning and "missing.png" not in m.message ]
+				self.assertEqual( warnings, [] )
+
+				# Green, from the background's texture.
+				self.assertTrue( imageFileName.is_file() )
+				image = IECore.Reader.create( str( imageFileName ) ).read()
+				self.assertGreater( image["G"][0], 0.5 )
+				self.assertLess( image["R"][0], 0.01 )
+
 	def testTextureCacheDisabled( self ) :
 
 		textures = self.__writeTextures()

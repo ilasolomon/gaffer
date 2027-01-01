@@ -2237,11 +2237,18 @@ if exeEnv["PLATFORM"] == "win32" :
 		# Using 4MB stack to match TBB's default thread stack size.
 		# We read this value in `Application`, so it can be changed
 		# here and will propagate to TBB threads.
-		LINKFLAGS = [ "-Stack:" + str( 4 * 1024 * 1024 ) ],
+		# The manifest makes UTF-8 the code page, for file names.
+		LINKFLAGS = [
+			"-Stack:" + str( 4 * 1024 * 1024 ),
+			"/MANIFEST:EMBED",
+			"/MANIFESTINPUT:" + exeEnv.File( "bin/__private/gaffer.manifest" ).path,
+		],
 
 	)
 
 gafferExecutable = exeEnv.Program( "$BUILD_DIR/bin/__private/gaffer", "bin/__private/gaffer.cpp")
+if exeEnv["PLATFORM"] == "win32" :
+	exeEnv.Depends( gafferExecutable, "bin/__private/gaffer.manifest" )
 env.Alias( "buildCore", gafferExecutable )
 
 #########################################################################################################

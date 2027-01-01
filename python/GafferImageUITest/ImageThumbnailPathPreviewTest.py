@@ -39,6 +39,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 import OpenImageIO
 
@@ -48,6 +49,7 @@ import GafferUITest
 import GafferImageUI
 
 from GafferImageUI import ImageThumbnailPathPreview as _Preview
+from GafferUI import _ASCIIFileName
 
 class ImageThumbnailPathPreviewTest( GafferUITest.TestCase ) :
 
@@ -246,6 +248,35 @@ class ImageThumbnailPathPreviewTest( GafferUITest.TestCase ) :
 		self.assertEqual( details["Channels"], "3" )
 		self.assertIn( "MIP levels", details["Layout"] )
 		self.assertNotIn( "Error", details )
+
+	@unittest.skipIf( not os.environ.get( "RMANTREE" ), "RMANTREE not set" )
+	def testRenderManTextureNonASCIIName( self ) :
+
+		self.__useTemporaryPreviewCache()
+
+		# RenderMan's tools can't open such files themselves on Windows. They are
+		# given a short name, or a copy on drives that don't have those.
+
+		shortFileName = _ASCIIFileName._shortFileName
+		for name, short in (
+			( "日本語", shortFileName ),
+			( "ünï", lambda f : f if f.isascii() else None ),
+		) :
+			with self.subTest( name = name ) :
+
+				plain = self.temporaryDirectory() / "orange.tex"
+				self.__writeRenderManTexture( plain, 128, 64, ( 1.0, 0.5, 0.0 ) )
+				fileName = self.temporaryDirectory() / ( name + ".tex" )
+				plain.rename( fileName )
+
+				with unittest.mock.patch.object( _ASCIIFileName, "_shortFileName", short ) :
+					image, info = _Preview._computeThumbnail( fileName.as_posix(), 64, withInfo = True )
+					details = self.__fileDetails( fileName )
+
+				self.assertEqual( ( image.width(), image.height() ), ( 64, 32 ) )
+				self.assertEqual( image.pixelColor( 32, 16 ).red(), 255 )
+				self.assertEqual( details["Resolution"], "128 × 64" )
+				self.assertNotIn( "Error", details )
 
 	def testThumbnailPreview( self ) :
 

@@ -67,6 +67,36 @@ class FileSystemPathTest( GafferTest.TestCase ) :
 			self.assertTrue( p.isValid() )
 			self.assertFalse( p.isLeaf() )
 
+	def testNonASCIINames( self ) :
+
+		for name in ( "ünï cödé", "Жук", "日本語" ) :
+			with self.subTest( name = name ) :
+
+				directory = self.temporaryDirectory() / name
+				directory.mkdir()
+				for fileName in ( "a.txt", "b_1001.tex", "b_1002.tex", "c.0001.dat", "c.0002.dat" ) :
+					( directory / ( name + fileName ) ).write_text( "hello", encoding = "utf-8" )
+
+				d = Gaffer.FileSystemPath( directory )
+				self.assertTrue( d.isValid() )
+				self.assertFalse( d.isLeaf() )
+				self.assertEqual( { c[-1] for c in d.children() }, { f.name for f in directory.iterdir() } )
+
+				p = Gaffer.FileSystemPath( directory / ( name + "a.txt" ) )
+				self.assertEqual( p[-1], name + "a.txt" )
+				self.assertTrue( p.isValid() )
+				self.assertTrue( p.isLeaf() )
+				self.assertEqual( p.property( "fileSystem:size" ), 5 )
+				self.assertNotEqual( p.property( "fileSystem:owner" ), "" )
+				self.assertGreater( p.property( "fileSystem:modificationTime" ), datetime.datetime( 2020, 1, 1 ) )
+				self.assertEqual( p.standardPath(), directory / ( name + "a.txt" ) )
+
+				p = Gaffer.FileSystemPath( directory / ( name + "b_<UDIM>.tex" ) )
+				self.assertEqual( p.property( "fileSystem:udimTiles" ), "1001-1002" )
+
+				d = Gaffer.FileSystemPath( directory, includeSequences = True )
+				self.assertIn( name + "c.####.dat", { c[-1] for c in d.children() } )
+
 	def testIsLeaf( self ) :
 
 		path = Gaffer.FileSystemPath( "/this/path/doesnt/exist" )

@@ -1004,6 +1004,36 @@ class ScriptNodeTest( GafferTest.TestCase ) :
 		self.assertEqual( s2["variables"][p.getName()]["value"].getValue(), 20 )
 		self.assertEqual( s2.context().get( "test" ), 20 )
 
+	def testNonASCIIFileNames( self ) :
+
+		for name in ( "ünï cödé", "Жук", "日本語" ) :
+			with self.subTest( name = name ) :
+
+				directory = self.temporaryDirectory() / name
+				directory.mkdir()
+
+				s = Gaffer.ScriptNode()
+				s["b"] = Gaffer.Box()
+				s["b"]["n"] = Gaffer.Node()
+				s["b"]["user"]["p"] = Gaffer.StringPlug( defaultValue = "", flags = Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic )
+				s["b"]["user"]["p"].setValue( name )
+				s["fileName"].setValue( directory / ( name + ".gfr" ) )
+				s.save()
+				self.assertEqual( [ f.name for f in directory.iterdir() ], [ name + ".gfr" ] )
+
+				s2 = Gaffer.ScriptNode()
+				s2["fileName"].setValue( directory / ( name + ".gfr" ) )
+				s2.load()
+				self.assertEqual( s2["b"]["user"]["p"].getValue(), name )
+				self.assertEqual( s2.context()["script:name"], name )
+
+				s["b"].exportForReference( directory / ( name + ".grf" ) )
+				self.assertTrue( ( directory / ( name + ".grf" ) ).is_file() )
+				s["r"] = Gaffer.Reference()
+				s["r"].load( directory / ( name + ".grf" ) )
+				self.assertIn( "n", s["r"] )
+				self.assertEqual( s["r"].fileName(), directory / ( name + ".grf" ) )
+
 	def testFileNameVariables( self ) :
 
 		s = Gaffer.ScriptNode()

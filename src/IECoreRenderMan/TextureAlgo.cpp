@@ -55,6 +55,13 @@
 
 #include "fmt/format.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
+
 #include <algorithm>
 #include <memory>
 #include <mutex>
@@ -110,6 +117,35 @@ fs::path txmake()
 #endif
 }
 
+#ifdef _WIN32
+
+// On Windows, `txmake` can't open files whose path has characters outside
+// ASCII. Returns a path for an existing file or folder that it can open : the
+// same path if it is ASCII, or else its short ("8.3") name. Returns an empty
+// path if there isn't one, since not all drives have short names.
+fs::path asciiPath( const fs::path &path )
+{
+	auto isASCII = [] ( const fs::path &p ) {
+		return std::all_of( p.native().begin(), p.native().end(), [] ( wchar_t c ) { return c < 128; } );
+	};
+
+	if( isASCII( path ) )
+	{
+		return path;
+	}
+
+	vector<wchar_t> buffer( GetShortPathNameW( path.c_str(), nullptr, 0 ) + 1 );
+	const DWORD size = GetShortPathNameW( path.c_str(), buffer.data(), (DWORD)buffer.size() );
+	if( !size || size >= buffer.size() )
+	{
+		return fs::path();
+	}
+	const fs::path result( buffer.data() );
+	return isASCII( result ) ? result : fs::path();
+}
+
+#endif
+
 std::mutex g_mutex;
 // Guarded by `g_mutex`.
 unordered_map<string, shared_ptr<std::mutex>> g_fileMutexes;
@@ -156,7 +192,26 @@ bool convert( const fs::path &source, const fs::path &destination, bool environm
 	fs::create_directories( destination.parent_path(), ec );
 	// Write to a temporary file and rename, so that other processes sharing the
 	// cache never see a partially written texture.
-	const fs::path temporary = destination.parent_path() / fs::unique_path( destination.filename().string() + ".%%%%%%%%.tmp" );
+	fs::path temporary = destination.parent_path() / fs::unique_path( destination.filename().string() + ".%%%%%%%%.tmp" );
+	fs::path readableSource = source;
+
+#ifdef _WIN32
+	fs::path sourceCopy;
+	const fs::path asciiDirectory = asciiPath( destination.parent_path() );
+	if( !asciiDirectory.empty() )
+	{
+		if( asciiPath( destination ) != destination )
+		{
+			temporary = asciiDirectory / fs::unique_path( "%%%%%%%%%%%%%%%%.tmp" );
+		}
+		readableSource = asciiPath( source );
+		if( readableSource.empty() )
+		{
+			readableSource = sourceCopy = asciiDirectory / fs::unique_path( "%%%%%%%%%%%%%%%%.source" + source.extension().string() );
+			fs::copy_file( source, sourceCopy, ec );
+		}
+	}
+#endif
 
 	vector<string> arguments;
 	if( environment )
@@ -176,7 +231,7 @@ bool convert( const fs::path &source, const fs::path &destination, bool environm
 			arguments.insert( arguments.end(), { "-smode", sWrap, "-tmode", tWrap } );
 		}
 	}
-	arguments.push_back( source.string() );
+	arguments.push_back( readableSource.string() );
 	arguments.push_back( temporary.string() );
 
 	int exitCode = -1;
@@ -197,6 +252,15 @@ bool convert( const fs::path &source, const fs::path &destination, bool environm
 	{
 		output = e.what();
 	}
+
+#ifdef _WIN32
+	if( !sourceCopy.empty() )
+	{
+		fs::remove( sourceCopy, ec );
+	}
+	// Not in our code page, so it may not be valid UTF-8.
+	std::replace_if( output.begin(), output.end(), [] ( unsigned char c ) { return c > 127; }, '?' );
+#endif
 
 	if( exitCode != 0 || !fs::exists( temporary ) )
 	{

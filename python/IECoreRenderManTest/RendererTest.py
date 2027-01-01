@@ -1109,6 +1109,62 @@ class RendererTest( GafferTest.TestCase ) :
 					len( list( cache.glob( "*/grey.{}.tex".format( extension ) ) ) ), 1
 				)
 
+	def testTextureConversionNonASCIINames( self ) :
+
+		# On Windows, `txmake` can't open files with such names itself.
+
+		cache = self.temporaryDirectory() / "textureCache ünï 日本語"
+		os.environ["GAFFERRENDERMAN_TEXTURE_CACHE"] = str( cache )
+
+		for name in ( "ünï", "Жук", "日本語" ) :
+			with self.subTest( name = name ) :
+
+				directory = self.temporaryDirectory() / name
+				directory.mkdir()
+				texture = directory / ( name + ".exr" )
+				image = OpenImageIO.ImageBuf( OpenImageIO.ImageSpec( 16, 16, 3, OpenImageIO.FLOAT ) )
+				OpenImageIO.ImageBufAlgo.fill( image, ( 0.5, 0.5, 0.5 ) )
+				image.write( str( texture ) )
+
+				renderer = GafferScene.Private.IECoreScenePreview.Renderer.create(
+					self.renderer,
+					GafferScene.Private.IECoreScenePreview.Renderer.RenderType.Batch
+				)
+
+				fileName = directory / ( name + "Output.exr" )
+				renderer.output( "test", IECoreScene.Output( str( fileName ), "exr", "rgba", {} ) )
+
+				renderer.object(
+					"sphere",
+					IECoreScene.SpherePrimitive(),
+					renderer.attributes( IECore.CompoundObject( {
+						"mtlx:surface" : IECoreScene.ShaderNetwork(
+							shaders = {
+								"image" : IECoreScene.Shader( "ND_image_color3", "shader", { "file" : str( texture ) } ),
+								"surface" : IECoreScene.Shader(
+									"ND_standard_surface_surfaceshader", "surface",
+									{ "base" : 0.0, "specular" : 0.0, "emission" : 1.0 }
+								),
+							},
+							connections = [ ( ( "image", "out" ), ( "surface", "emission_color" ) ) ],
+							output = "surface",
+						),
+					} ) )
+				).transform( imath.M44f().translate( imath.V3f( 0, 0, -3 ) ) )
+
+				renderer.render()
+				del renderer
+
+				self.assertTrue( fileName.is_file() )
+				image = OpenImageIO.ImageBuf( str( fileName ) )
+				for channel in range( 3 ) :
+					self.assertAlmostEqual( image.getpixel( 320, 240, 0 )[channel], 0.5, delta = 0.01 )
+
+				# Only the converted texture is left.
+				converted = list( cache.glob( "*/{}.exr.tex".format( name ) ) )
+				self.assertEqual( len( converted ), 1 )
+				self.assertEqual( list( converted[0].parent.iterdir() ), converted )
+
 	def testMaterialXImageWrapModes( self ) :
 
 		# A plane with UVs from -0.5 to 1.5 shows a texture of four colours and

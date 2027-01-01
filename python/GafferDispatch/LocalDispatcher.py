@@ -331,7 +331,8 @@ class LocalDispatcher( GafferDispatch.Dispatcher ) :
 			platformKW = { "start_new_session" : True } if os.name != "nt" else {}
 			process = subprocess.Popen(
 				args,
-				text = True, stdout = subprocess.PIPE, stderr = subprocess.STDOUT,
+				# Programs run by tasks may not write UTF-8, particularly on Windows.
+				text = True, errors = "replace", stdout = subprocess.PIPE, stderr = subprocess.STDOUT,
 				shell = os.name == "nt" and self.__environmentCommand, env = env,
 				**platformKW,
 			)

@@ -102,6 +102,26 @@ class ImageWriterTest( GafferImageTest.ImageTestCase ) :
 		self.assertIn( "B", channelNames )
 		self.assertNotIn( "A", channelNames )
 
+	def testNonASCIIFileNames( self ) :
+
+		constant = GafferImage.Constant()
+		constant["format"].setValue( GafferImage.Format( 32, 16 ) )
+
+		for name in ( "ünï cödé", "Жук", "日本語" ) :
+			for extension in ( "exr", "png", "tif" ) :
+				with self.subTest( name = name, extension = extension ) :
+
+					fileName = self.temporaryDirectory() / name / "{}.{}".format( name, extension )
+					writer = GafferImage.ImageWriter()
+					writer["in"].setInput( constant["out"] )
+					writer["fileName"].setValue( fileName )
+					writer["task"].execute()
+					self.assertTrue( fileName.is_file() )
+
+					reader = GafferImage.ImageReader()
+					reader["fileName"].setValue( fileName )
+					self.assertEqual( reader["out"]["format"].getValue(), constant["format"].getValue() )
+
 	def testAcceptsInput( self ) :
 
 		w = GafferImage.ImageWriter()

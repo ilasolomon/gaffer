@@ -1102,6 +1102,34 @@ class LocalDispatcherTest( GafferTest.TestCase ) :
 		self.assertIn( "Hello stderr!", messages )
 		self.assertIn( "Hello stdout!", messages )
 
+	def testSubprocessMessagesNotUTF8( self ) :
+
+		# As written by programs using the Windows code page, for instance.
+
+		script = Gaffer.ScriptNode()
+		script["command"] = GafferDispatch.PythonCommand()
+		script["command"]["command"].setValue( inspect.cleandoc(
+			r"""
+			import sys
+			sys.stdout.buffer.write( b"caf\xe9\n" )
+			sys.stdout.buffer.write( "caf\u00e9\n".encode( "utf-8" ) )
+			sys.stdout.buffer.write( b"Goodbye\n" )
+			"""
+		) )
+
+		script["dispatcher"] = self.__createLocalDispatcher()
+		script["dispatcher"]["executeInBackground"].setValue( True )
+		script["dispatcher"]["tasks"][0].setInput( script["command"]["task"] )
+		script["dispatcher"]["task"].execute()
+		script["dispatcher"].jobPool().waitForAll()
+
+		job = script["dispatcher"].jobPool().jobs()[0]
+		self.assertEqual( job.status(), job.Status.Complete )
+		messages = { m.message for m in job.messages() }
+		self.assertIn( "caf\ufffd", messages )
+		self.assertIn( "caf\u00e9", messages )
+		self.assertIn( "Goodbye", messages )
+
 	def testMessageLevels( self ) :
 
 		script = Gaffer.ScriptNode()

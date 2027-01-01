@@ -47,6 +47,7 @@ import IECore
 
 import Gaffer
 import GafferUI
+from GafferUI._ASCIIFileName import _asciiFileName, _shortFileName
 
 import GafferImage
 
@@ -247,12 +248,13 @@ def _readableFileName( fileName ) :
 	os.makedirs( directory, exist_ok = True )
 	# Written to a name of its own, so that previews converting the same file
 	# at the same time don't read each other's partial files.
-	partial = os.path.join( directory, "{}.{}.{}.tif".format( key, os.getpid(), threading.get_ident() ) )
-	process = subprocess.run(
-		[ txmake, "-format", "tiff", fileName, partial ],
-		stdout = subprocess.PIPE, stderr = subprocess.STDOUT, text = True,
-		creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-	)
+	partial = os.path.join( _shortFileName( directory ) or directory, "{}.{}.{}.tif".format( key, os.getpid(), threading.get_ident() ) )
+	with _asciiFileName( fileName ) as readableName :
+		process = subprocess.run(
+			[ txmake, "-format", "tiff", readableName, partial ],
+			stdout = subprocess.PIPE, stderr = subprocess.STDOUT, text = True, errors = "replace",
+			creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+		)
 	if process.returncode != 0 or not os.path.exists( partial ) :
 		if os.path.exists( partial ) :
 			os.remove( partial )

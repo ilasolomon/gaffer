@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Makes UTF-8 the code page of `gaffer.exe` (from Windows 10 1903). Gaffer, and
+  most of the libraries it uses, keep file names in UTF-8, but the C++ standard
+  library, Boost and the C runtime read `char` strings in the process' code page.
+  Without this, files with names outside ASCII can't be found, read or written.
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>

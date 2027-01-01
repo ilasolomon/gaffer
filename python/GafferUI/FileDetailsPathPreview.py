@@ -44,6 +44,8 @@ import imath
 import Gaffer
 import GafferUI
 
+from ._ASCIIFileName import _asciiFileName
+
 ## Shows the details of a file : its type, size and modification time, plus
 # what can be read cheaply from its contents. That is the resolution and
 # tiling of images, the materials in MaterialX documents and the default
@@ -226,11 +228,12 @@ def __renderManTextureDetails( fileName ) :
 	if not txinfo or not os.path.isfile( txinfo ) :
 		return [ ( "Format", "RenderMan texture" ), ( "Details", "Set RMANTREE to read them with RenderMan's txinfo" ) ]
 
-	process = subprocess.run(
-		[ txinfo, fileName ],
-		stdout = subprocess.PIPE, stderr = subprocess.STDOUT, text = True, timeout = 30,
-		creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-	)
+	with _asciiFileName( fileName ) as readableName :
+		process = subprocess.run(
+			[ txinfo, readableName ],
+			stdout = subprocess.PIPE, stderr = subprocess.STDOUT, text = True, errors = "replace", timeout = 30,
+			creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+		)
 	text = process.stdout
 
 	def field( name ) :
