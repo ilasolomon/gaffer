@@ -53,13 +53,20 @@ def runningRenders( scriptNode ) :
 	]
 
 ## Deletes `files`, then the folders that are left empty, up to but not
-# including `root` (a folder or list of folders). Returns how many files
-# were deleted.
+# including `root` (a folder or list of folders). Files that can't be deleted,
+# as on Windows when another program has them open, are left. Returns how
+# many files were deleted.
 def deleteFiles( files, root ) :
 
 	roots = { pathlib.Path( r ) for r in ( root if isinstance( root, ( list, tuple, set ) ) else [ root ] ) }
+	deleted = 0
 	for f in files :
-		f.unlink()
+		try :
+			f.unlink()
+			deleted += 1
+		except OSError :
+			# In use, not ours to delete, or already gone.
+			pass
 
 	for d in sorted( { f.parent for f in files }, key = lambda p : len( p.parts ), reverse = True ) :
 		while d not in roots and any( d.is_relative_to( r ) for r in roots ) :
@@ -70,7 +77,7 @@ def deleteFiles( files, root ) :
 				break
 			d = d.parent
 
-	return len( files )
+	return deleted
 
 ## Asks the user whether to delete `files`, the converted textures that
 # `rendererName` made in `directories`, and deletes them with
@@ -106,6 +113,14 @@ def purge( scriptWindow, rendererName, files, directories, deleteFunction, notes
 	)
 	if dialogue.waitForConfirmation( parentWindow = scriptWindow ) :
 		deleteFunction()
+		remaining = sum( 1 for f in files if f.exists() )
+		if remaining :
+			GafferUI.ConfirmationDialogue(
+				"Converted Textures",
+				"{} of the {} converted textures couldn't be deleted. They may be in use by "
+				"another program, or by a render that was stopped a moment ago.".format( remaining, len( files ) ),
+				cancelLabel = None,
+			).waitForConfirmation( parentWindow = scriptWindow )
 		return True
 
 	return False

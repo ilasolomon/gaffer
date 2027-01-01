@@ -110,6 +110,9 @@ with IECore.IgnoredExceptions( ImportError ) :
 		`$GAFFERMOONRAY_TX_CACHE`, or `~/.cache/gaffermoonray/tx` (`%LOCALAPPDATA%\\gaffermoonray\\tx`
 		on Windows). *Tools > MoonRay > Cache > Purge Converted Textures...* deletes them, in the
 		default directory and in those set here in the open script.
+
+		> Caution : Choose a directory used only for this cache. The purge can't tell your own files
+		> with names like `albedo.png.tx` from the ones made here, and would delete them too.
 		"""
 	)
 	Gaffer.Metadata.registerValue( "option:moonray:process:txCachePath", "layout:section", "Process" )

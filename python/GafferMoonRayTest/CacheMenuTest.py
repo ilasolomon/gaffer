@@ -35,6 +35,7 @@
 ##########################################################################
 
 import os
+import sys
 import pathlib
 import unittest
 
@@ -61,9 +62,16 @@ class CacheMenuTest( GafferUITest.TestCase ) :
 
 		self.__setEnv( "GAFFERMOONRAY_TX_CACHE", None )
 		self.__setEnv( "XDG_CACHE_HOME", None )
+		self.__setEnv( "LOCALAPPDATA", None )
 		self.__setEnv( "HOME", "/home/someone" )
 		self.assertEqual( GafferMoonRayUI.CacheMenu.txCacheDirectory(), pathlib.Path( "/home/someone/.cache/gaffermoonray/tx" ) )
 		self.assertEqual( GafferMoonRayUI.CacheMenu.domeCacheDirectory(), pathlib.Path( "/home/someone/.cache/gaffermoonray/dome" ) )
+
+		# LOCALAPPDATA is used on Windows only, before HOME.
+		self.__setEnv( "LOCALAPPDATA", "/local" )
+		base = pathlib.Path( "/local" if sys.platform == "win32" else "/home/someone/.cache" )
+		self.assertEqual( GafferMoonRayUI.CacheMenu.txCacheDirectory(), base / "gaffermoonray" / "tx" )
+		self.assertEqual( GafferMoonRayUI.CacheMenu.domeCacheDirectory(), base / "gaffermoonray" / "dome" )
 
 		self.__setEnv( "XDG_CACHE_HOME", "/caches" )
 		self.assertEqual( GafferMoonRayUI.CacheMenu.txCacheDirectory(), pathlib.Path( "/caches/gaffermoonray/tx" ) )
